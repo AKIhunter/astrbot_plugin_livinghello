@@ -2203,7 +2203,7 @@
     { key: "expression_forbid_phrases", label: "口头禅禁忌", type: "list", placeholder: "行吧，我认, 这谁啊" },
   ];
   const INTEGRATION_FIELDS = [
-    { key: "integrate_livingemotion_catchup", label: "启用爬楼配合", type: "bool" },
+    { key: "integrate_livingemotion_catchup", label: "与 LivingEmotion 协作（补发由 LE 执行）", type: "bool" },
   ];
   const UNDERSTANDING_FIELDS = [
     { key: "understand_expand_forward", label: "展开合并转发", type: "bool" },
@@ -2327,7 +2327,7 @@
         "选「1~2 随机」：每处独立随机，像手打出来的，节奏不整齐。",
       ],
     },
-    integrate_livingemotion_catchup: { desc: "从回复有效期扣除 LE 在本事件上报的爬楼准备耗时；不控制 LE 是否爬楼。", ex: "总年龄60秒、LE准备45秒，有效年龄15秒；未上报时不扣除。" },
+    integrate_livingemotion_catchup: { desc: "从回复有效期扣除 LivingEmotion 本事件上报的准备耗时；历史补发与主动消息由 LE 执行，此处不控制是否补发。", ex: "总年龄60秒、LE准备45秒，有效年龄15秒；未上报时不扣除。" },
     understand_expand_forward: { desc: "收到合并转发时展开里面的内容再理解，而不是只看到「合并转发」四个字。", ex: "开启：转发里的 10 条消息都会被读到；关闭只按标题判断。" },
     understand_forward_max_nodes: { desc: "展开转发时最多读多少条，防止超大转发把输入撑爆。", ex: "设 50 条：转发里有 300 条也只读前 50 条。" },
     understand_forward_max_depth: { desc: "转发里套转发时最多往下钻几层；0 表示不继续展开嵌套。", ex: "设 2 层：A 转发 B、B 转发 C，读到 C 就停。" },
@@ -2359,7 +2359,7 @@
     reply_mention_enabled: {on:"群聊首条正文使用平台原生 @ 提醒当前发送者，可与引用同时使用。",off:"不添加自动 @；正文原有对其他人的 @ 保留。",setup:"回复行为 → 回复方式；需先开启回复方式管理，私聊不适用。"},
     expression_strip_emoji: {on:"清理正文 Emoji 和颜文字，不删除原生图片、表情包。",off:"保留模型正文的 Emoji 和颜文字。",setup:"回复行为 → 回复方式；需开启回复方式管理，私聊还需开启复用。"},
     expression_punct_cleanup: {on:"将聊天标点替换为空格间隔，代码、网址、数字和表格保留。",off:"正文标点原样发送。",setup:"回复行为 → 回复方式 → 标点空格数；普通回复与工具发送均适用。"},
-    integrate_livingemotion_catchup: {on:"从本轮回复有效年龄扣除 LE 上报的实际爬楼准备耗时。",off:"不扣除 LE 准备耗时；LE 自身爬楼功能仍独立。",setup:"功能耦合 → 接入 LivingEmotion；是否爬楼在 LE 配置页设置。"},
+    integrate_livingemotion_catchup: {on:"从本轮回复有效年龄扣除 LE 上报的实际准备耗时；补发由 LE 自己按可发送时段执行。",off:"不扣除 LE 准备耗时；LE 的补发行为不受此处影响。",setup:"功能耦合 → 接入 LivingEmotion；补发与主动消息在 LE 配置页设置。"},
     understand_expand_forward: {on:"LH 展开合并转发，保留原作者，并遵守条数与深度预算。",off:"LH 不读取转发内部聊天。",setup:"内容理解 → 转发条数、层数与摘录阈值。"},
     understand_card_parse: {on:"LH 本地解析卡片标题、来源与地址，不访问链接正文。",off:"LH 只保留收到卡片的提示。",setup:"内容理解 → 分享卡片解析。"},
     understand_image_enabled: {on:"运行 LH 图片理解，OCR 提供文字证据，视觉模型补充画面。",off:"不运行此理解链路，图片交给宿主或配套插件；判定看图仍独立。",setup:"内容理解 → 图片理解模型；共用视觉模型在判定参数页设置。"},
@@ -2768,7 +2768,7 @@
     if (host.id === "integrationFields") {
       const button = document.createElement("button");
       button.type = "button"; button.className = "coupling-action";
-      button.textContent = "爬楼是什么";
+      button.textContent = "补发是怎么算的";
       button.addEventListener("click", () => openCouplingHelp("catchup"));
       row.appendChild(button);
     }
@@ -2918,7 +2918,7 @@
     overview: {title: "功能耦合", text: "在这里选择 LivingHello 要接入的插件能力。插件加载并就绪后才能启用；修改开关后点击保存。接入状态会随插件启停更新。"},
     livingemotion: {title: "LivingEmotion", text: "获取当前会话的情绪、好感度和爬楼背景，遵循 LivingEmotion 自身的工作模式与爬楼配置。开启接入不会改变它的工作模式，也不会强制开启爬楼。"},
     livingmemory: {title: "LivingMemory", text: "获取当前会话授权范围内的记忆，并允许按需检索和主动回忆；实际可用内容仍由 LivingMemory 的权限与配置决定。"},
-    catchup: {title: "爬楼是什么", text: "爬楼是 LivingEmotion 的醒来动作：睡眠期消息只入库、不回复；自然醒后，在醒来窗口内读取这一夜的未读，挑出点名找你、还没回过、也没超时的消息补答。私聊直接补答；群聊按本插件黑白灰名单判定。\n\n黑名单不读不发；灰名单只静默读、不主动发；白名单外同样只读不发。只有全放行的群才会收到醒来招呼和历史补答。\n\n关闭「启用爬楼配合」只影响本插件是否为爬楼预留回复时限。爬楼本身由 LivingEmotion 独立运行，不受此处控制。"},
+    catchup: {title: "爬楼是什么", text: "爬楼是 LivingEmotion 的醒来动作：睡眠期消息只入库、不回复；自然醒后，在醒来窗口内读取这一夜的未读，挑出点名找你、还没回过、也没超时的消息补答。私聊直接补答；群聊按本插件黑白灰名单判定。\n\n黑名单不读不发；灰名单只静默读、不主动发；白名单外同样只读不发。只有全放行的群才会收到醒来招呼和历史补答。\n\n关闭「与 LivingEmotion 协作」只影响本插件是否为 LE 的准备耗时预留回复时限。历史补发与主动消息都由 LivingEmotion 独立执行，不受此处控制。"},
   };
   function openCouplingHelp(topic) {
     const help = COUPLING_HELP[topic];
@@ -2932,7 +2932,7 @@
         : (item.reason || "请安装并启用插件") + (currentConfig(key) === true ? "；已保存的开启设置当前不生效。" : "。"));
     }
     nativeHelp(help.title, {desc:text, ...(SWITCH_HELP["coupling_"+topic+"_enabled"] ||
-      {setup:topic==="catchup" ? "功能耦合 → 启用爬楼配合；LE 配置页设置爬楼窗口与补答。" : "功能耦合页选择接入能力，保存后生效。"})});
+      {setup:topic==="catchup" ? "功能耦合 → 与 LivingEmotion 协作；补发时机与额度在 LE 配置页设置。" : "功能耦合页选择接入能力，保存后生效。"})});
   }
 
   function renderCoupling() {
