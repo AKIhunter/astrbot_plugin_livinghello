@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2.11.3 - 2026-11-29
+
+### 🔧 变更
+
+- **历史补发归 LivingEmotion**：断线恢复不再重放原消息（`recovery_replay_enabled` 默认关闭；需要回退旧行为时显式打开）。本插件只负责被动回复与判定。
+- 功能耦合契约新增 `livinghello.catchup-status.v1`，声明补发由 LivingEmotion 执行、本插件只上报状态；`cooperation.owners` 增加 `proactive_delivery` 与 `history_reply`。
+
 ## 2.11.2 - 2026-11-28
 
 ### 🔧 改进

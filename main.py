@@ -247,8 +247,19 @@ class Main(Star):
             "contract": "livinghello.cooperation.v1",
             "owners": {"message_policy": "livinghello", "image_delivery": "livinghello",
                        "emotion_state": "livingemotion", "promise_schedule": "livingemotion",
-                       "promise_completion": "livingemotion"},
+                       "promise_completion": "livingemotion",
+                       "proactive_delivery": "livingemotion",
+                       "history_reply": "livingemotion"},
             "deferred_image_delivery": "livinghello.deferred-image-delivery.v1",
+        }
+        # 补发/爬楼归 LivingEmotion：本插件只声明状态，不再自己发历史消息。
+        integrations = result.get("integrations") or {}
+        livingemotion = integrations.get("livingemotion") or {}
+        result["catchup"] = {
+            "contract": "livinghello.catchup-status.v1",
+            "owner": "livingemotion",
+            "lh_executes": False,
+            "le_connected": livingemotion.get("effective") is True,
         }
         return result
 

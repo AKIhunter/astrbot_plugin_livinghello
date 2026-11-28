@@ -24,6 +24,11 @@ class RecoveryReplay:
         self.closed = False
 
     def remember(self, event):
+        # 历史补发归 LivingEmotion（主动行为统一出口）：本插件不再保留待重放
+        # 的原消息。recover() 对空队列只会把该会话记为 UNAVAILABLE，不会发东西。
+        # 需要临时回退旧行为时，把 recovery_replay_enabled 设为 true。
+        if self.plugin.config.get("recovery_replay_enabled", False) is not True:
+            return
         outage = self.plugin._outage().current_event
         if self.closed or outage is None or event.get_extra(KEY):
             return

@@ -208,6 +208,9 @@ def gate_config(**overrides):
         "duplicate_window_seconds": 0,
         "apply_to_private": False,
         "reply_early_ack_seconds": 0,
+        # 历史补发默认归 LivingEmotion（生产配置不含此键即为 False）。
+        # 恢复链路的旧用例仍按开启来验证，避免把已停用的代码路径测成死码。
+        "recovery_replay_enabled": True,
     }
     config.update(overrides)
     return config
