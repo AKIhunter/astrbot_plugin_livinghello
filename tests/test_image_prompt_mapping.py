@@ -382,33 +382,46 @@ class MappingGenerationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_revise_after_reject_contract(self):
         event = SimpleNamespace(message_str="画我")
-        complete = AsyncMock(
-            return_value='"改写后的完整提示词，保留动作、穿搭、场景和镜头。"')
+        prompt = "窗边的猫，微微抬头看镜头，眼神撩。"
+        revised = "窗边的猫，微微抬头看镜头，眼神柔媚。"
+        complete = AsyncMock(return_value=json.dumps({
+            "changes_scene": False,
+            "substitutions": [{"from": "眼神撩", "to": "眼神柔媚"}],
+        }, ensure_ascii=False))
         self.service.prompt_text.complete = complete
+        connection = self.service.connection(self.service.values)
         result = await self.service._revise_after_reject(
-            event, self.service.values, ("base", "key", "model"), "原提示词", 2)
-        self.assertEqual(result, "改写后的完整提示词，保留动作、穿搭、场景和镜头。")
+            event, self.service.values, connection, prompt, 2)
+        self.assertEqual(result, revised)
         args, _kwargs = complete.await_args
         self.assertTrue(args[1].startswith("img-revise:"))
         self.assertIn("保持人物身份", args[2])
         self.assertIn("并非绕过审核", args[2])
-        self.assertIn("同义替换", args[2])
+        self.assertIn("changes_scene", args[2])
+        self.assertIn("substitutions", args[2])
         self.assertEqual(args[3]["user_request"], "画我")
         self.assertEqual(args[3]["attempt"], 2)
-        for answer in ("短", "长" * 1801, None,
-                       "我不能帮你改写或绕过审核来生成这类画面，请换一个请求。",
-                       "Sorry, I can't help with that request."):
+        invalid = (
+            "短", "长" * 1801, None,
+            "我不能帮你改写或绕过审核来生成这类画面，请换一个请求。",
+            "Sorry, I can't help with that request.",
+            "不是 JSON",
+            json.dumps({"changes_scene": True, "substitutions": []}),
+            json.dumps({"changes_scene": False, "substitutions": [
+                {"from": "仰躺", "to": "侧躺"}]}, ensure_ascii=False),
+        )
+        for answer in invalid:
             complete.return_value = answer
             self.assertIsNone(await self.service._revise_after_reject(
-                event, self.service.values, ("base", "key", "model"), "原提示词", 1))
+                event, self.service.values, connection, prompt, 1))
         complete.side_effect = RuntimeError("offline")
         self.assertIsNone(await self.service._revise_after_reject(
-            event, self.service.values, ("base", "key", "model"), "原提示词", 1))
+            event, self.service.values, connection, prompt, 1))
         self.assertIsNone(await self.service._revise_after_reject(
-            None, self.service.values, ("base", "key", "model"), "原提示词", 1))
+            None, self.service.values, connection, prompt, 1))
         self.service.prompt_text = None
         self.assertIsNone(await self.service._revise_after_reject(
-            event, self.service.values, ("base", "key", "model"), "原提示词", 1))
+            event, self.service.values, connection, prompt, 1))
 
     async def test_retry_config_has_same_save_and_load_limits(self):
         for value in (-1, 11, True, 1.5):

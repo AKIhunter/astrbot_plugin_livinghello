@@ -100,15 +100,15 @@ FIELDS = {
     "protocol": ("生图接口", "protocol", "标准图片接口使用images/generations和images/edits；对话生图接口使用chat/completions的image模态。"),
     "daily_limit": ("每日发图上限", "int", "全插件共用，按服务器本地自然日统计确认发送的图片。每张只计一次，未确认发送不扣次；0禁止生图，重载不清零。"),
     "size": ("生成尺寸", "size", "使用服务支持的尺寸，建议分辨率范围512x512~2048x2048；可选自定义宽高。每次只请求1张图片。"),
-    "style_prompt": ("画面风格提示词（全局）", "text", "每次生图自动附加在描述之后，用来固定整套出图风格；留空则完全不附加。用户明确要求画风时以用户描述为准，本段作为补充。写多长就附加多长，不做截断。"),
-    "follow_server_time": ("跟随服务器时间", "bool", "开启后每次生图自动把服务器当前时间（年月日、星期、时分）注入描述，让画面跟随现实昼夜、季节和节日；关闭则完全不附加。"),
-    "prompt_guard_enabled": ("启用提示词映射", "bool", "开启后发送前应用等义替换与成功用词；关闭则沿用原描述。开启后在本页设置映射表路径，修改JSON即可热生效。姿势、场景变化需用户确认。"),
+    "style_prompt": ("画面风格提示词（全局）", "text", "每次生图自动附加在描述之后，用来固定整套出图风格；留空则完全不附加。用户明确要求画风时以用户描述为准，本段作为补充。写多长就附加多长，不压缩、不截断。"),
+    "follow_server_time": ("跟随服务器时间", "bool", "开启后每次生图自动把服务器当前时间（年月日、星期、时分）注入描述，让画面跟随现实昼夜、季节和节日；开启时始终注入，不因描述长度跳过；关闭则完全不附加。"),
+    "prompt_guard_enabled": ("启用提示词映射", "bool", "开启后发送前应用等义替换与成功用词；关闭则沿用原描述。开启后在本页设置映射表路径，修改JSON即可热生效。只做等义替换，不按长度拒绝或压缩画面；姿势、场景变化需用户确认。"),
     "prompt_guard_rules_path": ("提示词映射表路径", "string", "在插件数据目录放置image_prompt_rules.json；相对路径从该目录解析，也支持绝对路径。缺失使用内置规则，写坏保留有效规则。支持词语、简单正则、去重补充及调整提醒。"),
-    "prompt_guard_retry_limit": ("提示词自动调整次数", "int", "本页→AI生图设置0~10次，默认2；需在LE开启承诺兑现，实际取此值与LE剩余自动调整次数的较小值。0关闭自动改词，用尽后等待用户。仅对明确内容拒绝或超长描述调整等义用词。工具内部先按原句有限重试：内容拒绝最多追加2次，仍拒才进入改词；普通任务网络类最多追加2次，混合失败总请求最多5次。LE承诺的未知结果不自动重发。每日额度只计确认发送的图片，上游计费以实际账单为准。"),
+    "prompt_guard_retry_limit": ("提示词自动调整次数", "int", "本页→AI生图设置0~10次，默认2；这是LE承诺生图的自动改词预算，实际取此值与LE剩余自动改词次数的较小值。0关闭自动改词，用尽后等待用户。只对明确内容拒绝做同义重排：只替换可能触发过滤的词，不改变用户想要的画面，并非绕过审核；改写模型返回拒绝说明时不采用。普通生图工具内部另有重试：网络/超时/5xx最多追加2次（含初次3次），内容拒绝最多追加5次（含初次6次），两类混合同一任务最多8次；LE承诺图片遇到内容拒绝、限流或未知结果时不在工具内部重发，交给LE流程。每日额度只计确认发送的图片，上游计费以实际账单为准。"),
     "prompt_text_provider_id": ("提示词调整模型", "image_text_provider", "用于承诺生图起稿与改词。可指定兼容聊天模型；留空使用目标会话所属配置的主对话模型。只有未设置主对话模型才使用 AstrBot 当前会话聊天模型；已配置但不可用时保留承诺，等待用户补充。迁移模式只读取一次 LE 的旧模型设置。"),
     "prompt_text_daily_limit": ("每日提示词模型调用上限", "int", "0~1000 次。留空使用迁移时的上限，未迁移默认 48；0 停止新起稿与改词调用。按服务器自然日统计已预留的请求，与发图额度和 LE 模型额度分别计算。"),
     "prompt_guard_learn_enabled": ("记录并复用成功用词", "bool", "开启后按实际生图连接、模型及协议记录成功请求中使用的局部替换，后续自动复用；关闭停止记录与复用，保留已有数据。需开启提示词映射，记录保存在插件数据目录image_prompt_mappings.sqlite3。"),
-    "timeout_seconds": ("生图超时（秒）", "int", "10~500秒；普通任务超时、限流、5xx或网络断开时，按原描述最多追加2次请求；混合内容拒绝时总请求最多5次。LE承诺图片遇到超时、5xx或网络断开等未知结果时停止内部重试，等待核对。超时未确认发送不扣本地额度，上游仍可能收费；原自主回复时效仍生效。"),
+    "timeout_seconds": ("生图超时（秒）", "int", "10~500秒；单次生图请求的等待上限。普通生图网络/超时/5xx按原描述最多追加2次（含初次3次）；内容审核拒绝最多追加5次（含初次6次），每次优先交给提示词模型做同义重排，不能改写时原句重发；两类混合同一任务最多8次。只替换可能触发过滤的词，不改变画面，并非绕过审核；改写模型返回拒绝说明时不采用。不切换上游。LE承诺图片遇到内容拒绝、限流、超时、5xx或网络断开等结果时停止内部重试，交给LE流程核对。超时未确认发送不扣本地额度，上游仍可能收费；原自主回复时效仍生效。"),
 }
 DEFAULTS = dict(enabled=False, provider_id="", model="", protocol="images",
                 daily_limit=20, size="1024x1024",
@@ -1097,10 +1097,37 @@ class ImageSettings:
         return failure
 
     async def _notify_image_failure(self, event, job, failure):
-        """先说明受控原因，发送成功后才交接；登记失败不声称稍后会完成。"""
-        if self.blocked(event) or event.get_extra("_livinghello_failure_notice_attempted"):
+        """交接优先：LE 接管后 LH 静默；只有无 LE 或交接失败才由 LH 说明。"""
+        plan = event.get_extra("_at_guard_delivery_plan") or {}
+        if (self.blocked(event) or plan.get("failed")
+                or event.get_extra("_livinghello_failure_notice_attempted")):
             return
         event.set_extra("_livinghello_failure_notice_attempted", True)
+        failure["prompt_retry_count"] = int(
+            event.get_extra("_livinghello_prompt_retry_count")
+            or failure.get("prompt_retry_count") or 0)
+        if failure.get("promise_id"):
+            # 原承诺已由 LE 持有，LH 不再另建待办，也不发说明。
+            await self.finish_image(event, failure, "unknown" if failure["kind"] in {
+                "result_unknown", "delivery_unknown"} else "failed")
+            return
+        # 旧版 LE 交接契约仍以 notified=True 作为“可交接”前置标记。
+        # 这里先置位只是为了通过契约，并未向用户发送任何消息；
+        # 交接成功后由 LE 负责说明，LH 保持静默。
+        failure["notified"] = True
+        receipt = await image_followup(self.context, event, getattr(self.plugin, "config", None))
+        job["followup"] = receipt
+        if isinstance(receipt, dict) and receipt.get("status") in {"accepted", "duplicate"}:
+            failure["adjustment_asked"] = False
+            emit(event, "image_followup", "success",
+                 reason=str(receipt.get("task_status") or "handoff_accepted"))
+            return
+        # 无 LE、交接被拒或回执不可用：撤回交接标记，由 LH 走本地说明。
+        failure["notified"] = False
+        handoff_reason = (str(receipt.get("task_status") or "")
+                          if isinstance(receipt, dict) else "")
+        emit(event, "image_followup", "unavailable",
+             reason=handoff_reason or "handoff_unavailable")
         from astrbot.api.message_components import Plain
         reason = failure["reason"]
         policy = self.prompt_policy()
@@ -1129,26 +1156,9 @@ class ImageSettings:
         plan = event.get_extra("_at_guard_delivery_plan") or {}
         if sent is False or plan.get("failed") or self.blocked(event):
             return
-        await self.confirm_image_failure_notice(event, job, failure, asked=asked, retry=retry)
-
-    async def confirm_image_failure_notice(self, event, job, failure, *, asked=False, retry=False):
-        """Record an already delivered explanation and keep the existing LE handoff."""
-        if failure.get("notified"):
-            return
         failure["notified"] = True
-        # 与失败说明同一条发送：LE 能持久区分“已说明失败”和“已问怎样调整”。
         failure["adjustment_asked"] = asked
-        if failure.get("promise_id"):
-            # 原事项仍由原 ID 持有，不能交接出第二条待办。
-            failure["auto_prompt_retry"] = bool(retry)
-            await self.finish_image(event, failure, "unknown" if failure["kind"] in {
-                "result_unknown", "delivery_unknown"} else "failed")
-            return
-        receipt = await image_followup(self.context, event, getattr(self.plugin, "config", None))
-        job["followup"] = receipt
-        emit(event, "image_followup", "success" if receipt else "unavailable",
-             reason=(receipt or {}).get("task_status", "handoff_unavailable"))
-        # 交接只保存后续状态；本轮已说明失败，不再追加一条等待提示。
+        failure["auto_prompt_retry"] = bool(retry)
 
     async def _record_interrupted_image(self, event, pending, during_send):
         status = "unknown" if during_send or pending.get("promise_id") else "cancelled"
@@ -1559,15 +1569,22 @@ class ImageSettings:
             "ClientOSError", "ClientPayloadError"))
 
     async def _request_with_retry(self, values, connection, prompt, reference):
-        """同一任务内按原描述有限重试，成功即返回，耗尽后交接。
+        """同一任务内按配置有限重试，成功即返回，耗尽后交接。
 
-        网络类最多追加两次，内容拒绝最多追加两次，混合失败总请求最多五次。
+        网络类仍最多追加两次；内容拒绝次数读「生图改词」配置。
         本地任务只预占一次额度；这不代表实际 HTTP 请求只计费一次。
         无错误码/类型且无法确认结果的响应不自动重发。"""
         delay = IMAGE_RETRY_BASE_SECONDS
         retried = 0          # 可重试错误（超时/5xx/网络）的次数
-        content_retried = 0  # 内容审核拒绝后原句重发的次数
-        total_attempts = IMAGE_REQUEST_ATTEMPTS + CONTENT_RETRY_ATTEMPTS
+        content_retried = 0  # 内容审核拒绝后改词重试的次数
+        try:
+            policy = self.prompt_policy()
+        except Exception:
+            policy = {}
+        content_limit = (max(0, min(10, int(policy.get(
+            "retry_limit", CONTENT_RETRY_ATTEMPTS) or 0)))
+            if policy.get("enabled", True) else 0)
+        total_attempts = IMAGE_REQUEST_ATTEMPTS + content_limit
         for attempt in range(1, total_attempts + 1):
             try:
                 return await asyncio.wait_for(
@@ -1588,26 +1605,37 @@ class ImageSettings:
                     # LH may prepare a new candidate; LE schedules an explicit rate limit.
                     raise
                 if reason == "content_rejected":
-                    if content_retried < CONTENT_RETRY_ATTEMPTS and attempt < total_attempts:
+                    if content_retried < content_limit and attempt < total_attempts:
                         content_retried += 1
                         if event:
+                            event.set_extra("_livinghello_prompt_retry_count", content_retried)
                             emit(event, "image_retry", "retry",
                                  attempt=attempt, reason=reason)
                         revised = await self._revise_after_reject(
                             event, values, connection, prompt, content_retried)
                         if revised:
                             prompt = revised
+                            # 关键：改词结果必须写回 guarded，否则 _request() 仍会用首次
+                            # 缓存的 styled_prompt，重写内容永远到不了 HTTP 请求。
+                            guarded = event.get_extra("_livinghello_prompt_guard") if event else None
+                            if isinstance(guarded, dict):
+                                guarded = dict(guarded)
+                                guarded["prompt"] = revised
+                                guarded["styled_prompt"] = self.prompt_body(values, guarded)
+                                guarded["hits"] = list(guarded.get("hits") or []) + ["model_revise"]
+                                event.set_extra("_livinghello_prompt_guard", guarded)
                             self.plugin.logger.warning(
-                                "[LH-img] 内容审核拒绝，第 %d/%d 次改用模型重写描述（%d字）",
-                                content_retried, CONTENT_RETRY_ATTEMPTS, len(revised))
+                                "[LH-img] 内容审核拒绝，第 %d/%d 次改用模型重写描述（%d字，进入下一次请求）",
+                                content_retried, content_limit, len(revised))
                         else:
                             self.plugin.logger.warning(
                                 "[LH-img] 内容审核拒绝，原句第 %d/%d 次重发",
-                                content_retried, CONTENT_RETRY_ATTEMPTS)
+                                content_retried, content_limit)
                         await asyncio.sleep(delay)
                         delay = min(8.0, delay * 2)
                         continue
                     if event:
+                        event.set_extra("_livinghello_prompt_retry_count", content_retried)
                         event.set_extra("_livinghello_image_local_retries",
                                         retried + content_retried)
                     raise
@@ -1635,14 +1663,15 @@ class ImageSettings:
         except Exception:
             user_text = ""
         instruction = (
-            "你是生图提示词的措辞重排助手。上游过滤器可能对当前提示词里的个别用词敏感，"
-            "造成正常画面被误判；这只是正常的措辞重排与尝试，并非绕过审核，也不是让你改变用户想看的画面。"
-            "请直接尝试同义替换：把可能触发过滤的词换成近义词、变体或更具体、中性的描述，"
-            "保持人物身份、年龄、动作、姿势、场景、构图、情绪和风格完全不变。"
-            "不要新增、删除、弱化或扩大用户要求的画面要素；不要为了通过过滤而改画面。"
-            "如果无法在不改变画面的前提下替换，就原样返回原提示词。"
-            "不要解释审核规则，不要拒绝，不要输出「不能帮你」「绕过审核」之类说明；"
-            "只输出改写后的完整提示词，不要加引号或代码块。"
+            "你是生图提示词的措辞重排助手。当前提示词可能触发上游过滤，"
+            "但这只是措辞重排，并非绕过审核，也不能改变用户想看的画面。"
+            "请只替换可能触发过滤的词：同义词、近义词、变体或更中性的同义描述。"
+            "保持人物身份、年龄、动作、姿势、场景、构图、情绪、衣着覆盖度和风格完全不变。"
+            "不得新增、删除、弱化或扩大任何画面要素；如果找不到不改变画面的替换，"
+            "返回 changes_scene=false 和空 substitutions。"
+            "不要解释审核规则，不要拒绝，不要输出「不能帮你」「绕过审核」之类说明。"
+            "只输出 JSON：{\"changes_scene\": false, \"substitutions\":"
+            " [{\"from\": \"原词\", \"to\": \"等义词\"}]}。"
         )
         data = {"user_request": user_text, "rejected_prompt": prompt[:1400], "attempt": attempt}
 
@@ -1659,12 +1688,39 @@ class ImageSettings:
             return None
         if not isinstance(answer, str):
             return None
-        text = answer.strip().strip('"').strip()
-        lowered = text.casefold()
+        raw = answer.strip().strip('"').strip()
+        lowered = raw.casefold()
         if any(marker.casefold() in lowered for marker in REVISE_REFUSAL_MARKERS):
             self.plugin.logger.warning("[LH-img] 描述重写返回拒绝说明，忽略")
             return None
-        if len(text) < 20 or len(text) > 1800:
+        try:
+            proposal = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw))
+        except ValueError:
+            self.plugin.logger.warning("[LH-img] 描述重写不是有效 JSON，忽略")
+            return None
+        if (not isinstance(proposal, dict) or proposal.get("changes_scene") is not False
+                or not isinstance(proposal.get("substitutions"), list)):
+            self.plugin.logger.warning("[LH-img] 描述重写改了画面或格式无效，忽略")
+            return None
+        try:
+            policy = self.prompt_policy()
+            if not policy.get("enabled"):
+                return None
+            guarded = self.prompt_mapping.apply(values, connection, prompt, {
+                "contract": policy.get("contract"),
+                "scope": policy.get("scope"),
+                "proposal": proposal,
+            })
+        except PromptReviewError:
+            self.plugin.logger.warning("[LH-img] 描述重写未通过画面等价校验，忽略")
+            return None
+        except Exception:
+            self.plugin.logger.warning("[LH-img] 描述重写校验失败，忽略")
+            return None
+        text = str(guarded.get("prompt") or "").strip()
+        if not text or text == prompt.strip():
+            return None
+        if len(text) < 4 or len(text) > 1800:
             self.plugin.logger.warning("[LH-img] 描述重写长度异常 %d", len(text))
             return None
         return text

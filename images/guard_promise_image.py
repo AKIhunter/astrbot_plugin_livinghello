@@ -12,12 +12,13 @@ PROMISE_IMAGE_CONTRACT = "livinghello.promise-image.v2"
 REPAIRABLE = {"content_rejected", "prompt_too_long", "prompt_adjustment_required"}
 UNKNOWN = {"result_unknown", "delivery_unknown"}
 REPAIR_INSTRUCTION = (
-    "整理同一张图的提示词：用含义相同的措辞替换被拒词语。"
-    "只调整动作、穿搭、场景和镜头；不要改写人物外貌、发色、瞳色、耳朵、角、翼、尾等设定。"
-    "不得掩饰原意或规避生成服务的内容审核；"
-    "如果原意需要改变，返回 changes_scene=true，等待用户确认。"
+    "整理同一张图的提示词：只用含义相同的措辞替换被拒词语。"
+    "这只是措辞重排，并非绕过审核，也不能改变用户想看的画面。"
+    "保持人物身份、年龄、动作、姿势、场景、构图、情绪、衣着覆盖度和风格完全不变；"
+    "不要改写人物外貌、发色、瞳色、耳朵、角、翼、尾等设定。"
+    "不得新增、删除、弱化或扩大任何画面要素；"
+    "如果无法在不改变画面的前提下替换，返回空列表。"
     '只输出 JSON：{"changes_scene":false,"substitutions":[{"from":"原词","to":"等义词"}]}。'
-    "无法等义调整时返回空列表。"
 )
 
 
@@ -64,6 +65,10 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
         "adjustment_round", "adjustment_asked", "rejected_prompts") if k in resume}
     round_no = state.get("adjustment_round", 0)
     count = state.get("prompt_retry_count", 0)
+    # 用户确认新画面后开始新一轮，改词预算必须从 0 重新计算。
+    if state.get("kind") == "adjusted_request":
+        count = 0
+        state["prompt_retry_count"] = 0
 
     def claim_key():
         return _digest(["promise-image", str(event.unified_msg_origin), str(event.get_sender_id()),
@@ -131,6 +136,12 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
         return result("waiting", failure={**state, "prompt": prompt, "original_prompt": original,
                                           "prompt_retry_count": count, "use_reference": False})
 
+    def exhausted():
+        return result("exhausted", failure={
+            **state, "prompt": prompt, "original_prompt": original,
+            "prompt_retry_count": count, "use_reference": False,
+            "exhausted": True})
+
     try:
         while await allowed():
             policy = service.prompt_policy()
@@ -144,7 +155,7 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
                 return waiting()
             if state.get("kind") in REPAIRABLE:
                 if count >= limit:
-                    return waiting()
+                    return exhausted()
                 try:
                     answer = await complete_text(
                         "repair", count, REPAIR_INSTRUCTION,
@@ -154,8 +165,16 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
                 except PromptTextUnavailable as exc:
                     if str(exc) == "prompt_text_authorization_changed" or not await allowed():
                         return result("rejected")
+                    # 改词模型空回复/失败也算消耗本轮预算；不能停在 count=0
+                    # 直接 waiting，否则 LE 会误以为还有重试额度。
                     state.update(reason_code=str(exc))
-                    return waiting()
+                    count += 1
+                    state["prompt_retry_count"] = count
+                    if count >= limit:
+                        return exhausted()
+                    if not await checkpoint("retry_ready", state):
+                        return result("unknown")
+                    continue
                 if not await allowed():
                     return result("rejected")
                 count += 1

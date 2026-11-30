@@ -2,6 +2,7 @@
 
 import json
 import random
+import time
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -58,6 +59,45 @@ class EarlyAckTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(sent), set(library))
         self.assertEqual(send.await_count, len(sent))
         self.assertEqual(provider.calls, 0)
+
+    async def test_judged_reply_does_not_arm_early_ack(self):
+        guard = plugin(gate_config(
+            reply_early_ack_seconds=0.001,
+            reply_early_ack_cooldown_seconds=0,
+        ))
+        event = GateEvent()
+        event.set_extra("_at_guard_fragment_judged", True)
+        event.set_extra("_at_guard_decision", {"action": "reply"})
+        guard._arm_early_ack(event)
+        self.assertIsNone(event.get_extra("_livinghello_early_ack"))
+
+    async def test_bypass_respects_one_hour_cooldown(self):
+        guard = plugin(gate_config(
+            reply_early_ack_seconds=0.001,
+            reply_early_ack_cooldown_seconds=3600,
+        ))
+        guard.context.send_message = AsyncMock()
+        event = GateEvent()
+        event.set_extra("_at_guard_bypass_reply", True)
+        guard.early_ack_at["1001"] = time.monotonic() - 3599
+        guard._arm_early_ack(event)
+        self.assertIsNone(event.get_extra("_livinghello_early_ack"))
+
+        event = GateEvent()
+        event.set_extra("_at_guard_bypass_reply", True)
+        guard.early_ack_at["1001"] = time.monotonic() - 3601
+        guard._arm_early_ack(event)
+        task = event.get_extra("_livinghello_early_ack")
+        self.assertIsNotNone(task)
+        task.cancel()
+
+    def test_cooldown_default_is_one_hour(self):
+        guard = plugin(gate_config())
+        self.assertEqual(guard._early_ack_cooldown_seconds(), 3600.0)
+        schema = json.loads(
+            (Path(__file__).resolve().parents[1] / "_conf_schema.json").read_text(
+                encoding="utf-8"))
+        self.assertEqual(schema["reply_early_ack_cooldown_seconds"]["default"], 3600)
 
     def test_new_instance_first_pick_is_not_fixed(self):
         library = schema_texts()

@@ -1,5 +1,6 @@
 """Issue #1 的有限重试、混合预算和灰名单静默；仅假上游，无付费请求。"""
 import asyncio
+import json
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -13,6 +14,7 @@ class ImageIssueTests(unittest.IsolatedAsyncioTestCase):
     setUp = fixtures.ImageGenerationTests.setUp
 
     async def test_failure_matrix_keeps_request_and_quota_bounds(self):
+        self.service.values["prompt_guard_retry_limit"] = 5
         cases = (
             (http_failure(400, '{"error":{"code":"content_policy_violation"}}'), 6),
             (http_failure(429, "{}"), 3),
@@ -65,6 +67,56 @@ class ImageIssueTests(unittest.IsolatedAsyncioTestCase):
             event.send.assert_not_awaited()
         finally:
             IMAGE_EVENT.reset(token)
+
+    async def test_revision_is_written_back_to_wire_prompt(self):
+        self.service.values["prompt_guard_retry_limit"] = 5
+        prompt = "窗边的猫，微微抬头看镜头，眼神撩。"
+        event = fixtures.Event()
+        guarded = self.service._prepare_guarded_prompt(
+            event, self.service.values, self.service.connection(self.service.values), prompt)
+        event.set_extra("_livinghello_prompt_guard", guarded)
+        self.service.prompt_text.complete = AsyncMock(return_value=json.dumps({
+            "changes_scene": False,
+            "substitutions": [{"from": "眼神撩", "to": "眼神柔媚"}],
+        }, ensure_ascii=False))
+        rejection = http_failure(400, '{"error":{"code":"content_policy_violation"}}')
+        self.service._request.side_effect = [rejection, (self.output, "cat")]
+        token = IMAGE_EVENT.set(event)
+        try:
+            with patch("images.guard_image_settings.asyncio.sleep", new=AsyncMock()):
+                await self.service._request_with_retry(
+                    self.service.values, self.service.connection(self.service.values), prompt, None)
+        finally:
+            IMAGE_EVENT.reset(token)
+        self.assertEqual(self.service._request.await_count, 2)
+        second = self.service._request.await_args_list[1].args[2]
+        self.assertIn("眼神柔媚", second)
+        self.assertNotIn("眼神撩", second)
+        self.assertIn("眼神柔媚", event.get_extra("_livinghello_prompt_guard")["styled_prompt"])
+
+    async def test_scene_changing_revision_is_not_applied(self):
+        self.service.values["prompt_guard_retry_limit"] = 5
+        prompt = "仰躺在床上，双腿分开。"
+        event = fixtures.Event()
+        guarded = self.service._prepare_guarded_prompt(
+            event, self.service.values, self.service.connection(self.service.values), prompt)
+        event.set_extra("_livinghello_prompt_guard", guarded)
+        self.service.prompt_text.complete = AsyncMock(return_value=json.dumps({
+            "changes_scene": False,
+            "substitutions": [{"from": "仰躺", "to": "侧躺"}],
+        }, ensure_ascii=False))
+        rejection = http_failure(400, '{"error":{"code":"content_policy_violation"}}')
+        self.service._request.side_effect = [rejection, (self.output, "cat")]
+        token = IMAGE_EVENT.set(event)
+        try:
+            with patch("images.guard_image_settings.asyncio.sleep", new=AsyncMock()):
+                await self.service._request_with_retry(
+                    self.service.values, self.service.connection(self.service.values), prompt, None)
+        finally:
+            IMAGE_EVENT.reset(token)
+        second = self.service._request.await_args_list[1].args[2]
+        self.assertIn("仰躺", second)
+        self.assertNotIn("侧躺", second)
 
     async def test_gray_group_failure_guard_keeps_silent(self):
         policy = MessagePolicy({"message_graylist_groups": ["123"]})

@@ -66,6 +66,7 @@ class ImageFailureFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_deferred_content_rejection_returns_structure_without_sending(self):
         self.plugin._livinghello_detached_enabled = True
         self.plugin.get_deferred_image_contract = lambda: Main.get_deferred_image_contract(self.plugin)
+        self.service.values["prompt_guard_retry_limit"] = 5
         self.service._request.side_effect = http_failure(
             400, '{"error":{"code":"content_policy_violation"}}')
         event = fixtures.Event()
@@ -100,7 +101,7 @@ class ImageFailureFlowTests(unittest.IsolatedAsyncioTestCase):
         handoff.assert_awaited_once()
         event.send.assert_awaited_once()
 
-    async def test_background_502_with_accepted_handoff_sends_one_notice(self):
+    async def test_background_502_with_accepted_handoff_stays_silent(self):
         event = fixtures.Event()
         self.service._request.side_effect = http_failure(502, "offline-upstream-error")
         job = dict(prompt="猫", use_reference=False, emotion=None, status="running")
@@ -110,9 +111,9 @@ class ImageFailureFlowTests(unittest.IsolatedAsyncioTestCase):
             await self.service._run_image_job(event, job)
             await self.service._notify_image_failure(
                 event, job, event.get_extra("_livinghello_image_failure"))
-        # 502 属于可重试失败：同一任务内共请求 3 次，只发一条失败通知。
+        # 502 属于可重试失败：同一任务内共请求 3 次；交接成功后 LH 不再发说明。
         self.assertEqual(self.service._request.await_count, 3)
-        event.send.assert_awaited_once()
+        event.send.assert_not_awaited()
         handoff.assert_awaited_once()
         self.assertEqual(job["status"], "unknown")
         self.assertEqual(job["followup"], receipt)
@@ -129,18 +130,22 @@ class ImageFailureFlowTests(unittest.IsolatedAsyncioTestCase):
                                AsyncMock(return_value=receipt)) as handoff:
                         await self.service._notify_image_failure(event, job, failure)
                         await self.service._notify_image_failure(event, job, failure)
-                    event.send.assert_awaited_once()
                     handoff.assert_awaited_once()
                     self.assertTrue(failure["notified"])
-                    self.assertEqual(failure["adjustment_asked"], kind in {
-                        "content_rejected", "prompt_too_long", "prompt_adjustment_required"})
-                    # 确认回执必须与用户实际收到的询问一致，其他失败不声称重拍。
-                    notice = event.send.await_args.args[0].chain[0].text
-                    self.assertEqual("还是这次就算了？" in notice, failure["adjustment_asked"])
-                    self.assertNotIn("重新给你", notice)
+                    if receipt:
+                        # 交接成功：LH 完全静默，由 LE 说明。
+                        event.send.assert_not_awaited()
+                        self.assertFalse(failure["adjustment_asked"])
+                    else:
+                        event.send.assert_awaited_once()
+                        self.assertEqual(failure["adjustment_asked"], kind in {
+                            "content_rejected", "prompt_too_long", "prompt_adjustment_required"})
+                        notice = event.send.await_args.args[0].chain[0].text
+                        self.assertEqual("还是这次就算了？" in notice, failure["adjustment_asked"])
+                        self.assertNotIn("重新给你", notice)
         self.service._request.assert_not_awaited()
 
-    async def test_unaccepted_failure_notice_never_hands_off_or_resends(self):
+    async def test_failed_handoff_and_send_never_claims_notified(self):
         for result in (False, OSError("offline-send")):
             with self.subTest(result=type(result).__name__):
                 event = fixtures.Event()
@@ -154,7 +159,7 @@ class ImageFailureFlowTests(unittest.IsolatedAsyncioTestCase):
                     await self.service._notify_image_failure(event, job, failure)
                     await self.service._notify_image_failure(event, job, failure)
                 event.send.assert_awaited_once()
-                handoff.assert_not_awaited()
+                handoff.assert_awaited_once()
                 self.assertFalse(failure["notified"])
 
     async def test_cron_failure_does_not_create_second_handoff(self):
@@ -189,6 +194,7 @@ class ImageFailureHttpTests(unittest.IsolatedAsyncioTestCase):
         self.response_payload = {"error": {"code": "content_policy_violation",
                                          "message": "untrusted-upstream-body"}}
         self.service.values["daily_limit"] = 10
+        self.service.values["prompt_guard_retry_limit"] = 5
         self.service._request = lambda *args: fixtures.ImageSettings._request(self.service, *args)
         self.service.connection = lambda _: (self.base, "fixture-key", "image-model")
         for status in (200, 201, 400):

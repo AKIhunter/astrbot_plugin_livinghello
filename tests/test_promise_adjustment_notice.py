@@ -12,29 +12,28 @@ class AdjustmentNoticeTests(unittest.IsolatedAsyncioTestCase):
         # 本组验证停止后询问用户；自动改词和重试由单独矩阵覆盖。
         self.service.values["prompt_guard_retry_limit"] = 0
 
-    async def test_content_rejection_question_and_receipt_share_one_send(self):
+    async def test_content_rejection_hands_off_silently_before_notice(self):
+        self.service.values["prompt_guard_retry_limit"] = 5
         event = fixtures.Event()
         job = dict(prompt="窗边的猫", use_reference=False, status="running")
         self.service._request.side_effect = http_failure(
             400, '{"error":{"code":"content_policy_violation"}}')
-        timeline = []
+        seen = {}
         async def handoff(*_):
             data = event.extra["_livinghello_image_failure"]
-            self.assertTrue(data["notified"])
-            self.assertTrue(data["adjustment_asked"])
-            self.assertTrue(event.send.await_args.args[0].chain[0].text.strip())
-            timeline.append("handoff")
+            seen.update(data)
             return dict(status="accepted", task_status="waiting", promise_id="one")
         with patch("images.guard_image_settings.image_followup", side_effect=handoff) as hook, \
                 patch("images.guard_image_settings.asyncio.sleep", new=AsyncMock()):
             await self.service._run_image_job(event, job)
-            await self.service._notify_image_failure(event, job, event.extra["_livinghello_image_failure"])
-        self.assertEqual(timeline, ["handoff"])
+            await self.service._notify_image_failure(
+                event, job, event.extra["_livinghello_image_failure"])
         self.assertEqual(hook.await_count, 1)
-        self.assertEqual(event.send.await_count, 1)
-        self.assertFalse(any(word in event.send.await_args.args[0].chain[0].text
-                             for word in ("任务", "接口", "待办", "服务")))
-        # 明确拒绝保留初次请求+5次重试；只验证假服务的调用计数。
+        # 交接成功：LH 不再发固定句或口语化失败消息。
+        event.send.assert_not_awaited()
+        self.assertTrue(seen["notified"])
+        self.assertFalse(event.extra["_livinghello_image_failure"]["adjustment_asked"])
+        self.assertEqual(seen["prompt_retry_count"], 5)
         self.assertEqual(self.service._request.await_count, 6)
         self.assertEqual(self.service.used(), 0)
 
@@ -45,9 +44,12 @@ class AdjustmentNoticeTests(unittest.IsolatedAsyncioTestCase):
         with patch("images.guard_image_settings.image_followup", AsyncMock(return_value=None)):
             await self.service._notify_image_failure(event, job, data)
         event.send.assert_awaited_once()
-        self.assertTrue(event.send.await_args.args[0].chain[0].text.strip())
+        text = event.send.await_args.args[0].chain[0].text
+        self.assertTrue(text.strip())
+        self.assertIn("还是这次就算了？", text)
         self.assertTrue(data["notified"])
-        self.assertNotIn("记下", event.send.await_args.args[0].chain[0].text)
+        self.assertTrue(data["adjustment_asked"])
+        self.assertNotIn("记下", text)
 
     async def test_non_content_failure_does_not_ask_adjustment(self):
         for kind in ("rate_limited", "provider_error", "result_unknown", "delivery_unknown"):
@@ -68,8 +70,7 @@ class AdjustmentNoticeTests(unittest.IsolatedAsyncioTestCase):
         job = dict(prompt="花园里的猫", use_reference=False)
         data = self.service._image_failure(event, job, "content_rejected")
         data["adjustment_round"] = 1
-        with patch("images.guard_image_settings.image_followup", AsyncMock(return_value={
-                "status": "accepted", "task_status": "waiting", "promise_id": "internal-id"})):
+        with patch("images.guard_image_settings.image_followup", AsyncMock(return_value=None)):
             await self.service._notify_image_failure(event, job, data)
         event.send.assert_awaited_once()
         text = event.send.await_args.args[0].chain[0].text
@@ -93,7 +94,7 @@ class AdjustmentNoticeTests(unittest.IsolatedAsyncioTestCase):
                 await self.service._notify_image_failure(event, job, data)
             self.assertFalse(data["notified"])
             self.assertFalse(data.get("adjustment_asked", False))
-            handoff.assert_not_awaited()
+            handoff.assert_awaited_once()
             event.send.assert_awaited_once()
 
     async def test_failed_delivery_plan_cannot_claim_asked(self):

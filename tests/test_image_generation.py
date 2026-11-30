@@ -18,6 +18,7 @@ from images.guard_image_failure import ImageRequestError
 from images.guard_image_settings import (DEFAULTS, MAX_PROMPT_CHARS,
                                          ImageQuotaError, ImageSettings, MAX_IMAGE_BYTES)
 from images.guard_promise_image import REPAIR_INSTRUCTION
+from images.guard_image_text import PromptTextUnavailable
 from reply.guard_native_reply import NativeReplyError
 
 
@@ -191,11 +192,38 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
             '{"changes_scene":false,"substitutions":[{"from":"collar","to":"neckline"}]}',
         ])
         outcome = await self.generate_promise(self.promise_event(), model, retry_budget=1)
-        self.assertEqual(outcome["status"], "waiting")
-        self.assertEqual(outcome["failure"]["kind"], "prompt_adjustment_required")
-        self.assertFalse(outcome["failure"]["requested"])
+        self.assertEqual(outcome["status"], "exhausted")
+        self.assertTrue(outcome["failure"]["exhausted"])
         self.assertEqual(outcome["failure"]["prompt_retry_count"], 1)
         self.service._request.assert_awaited_once()
+
+    async def test_promise_prompt_text_failures_consume_budget_and_exhaust(self):
+        model = AsyncMock(side_effect=[
+            PromptTextUnavailable("prompt_text_result_unknown"),
+            PromptTextUnavailable("prompt_text_result_unknown"),
+        ])
+        outcome = await self.generate_promise(
+            self.promise_event(), model, retry_budget=2,
+            resume={"kind": "content_rejected", "prompt": "cat",
+                    "original_prompt": "cat", "use_reference": False})
+        self.assertEqual(outcome["status"], "exhausted")
+        self.assertEqual(outcome["failure"]["reason_code"], "prompt_text_result_unknown")
+        self.assertEqual(outcome["failure"]["prompt_retry_count"], 2)
+        self.assertEqual(model.await_count, 2)
+
+    async def test_promise_new_adjustment_round_resets_prompt_budget(self):
+        self.service._request.side_effect = [ImageRequestError(451, "content_rejected"),
+                                             (self.output, "")]
+        model = AsyncMock(side_effect=[
+            '{"changes_scene":false,"substitutions":[{"from":"blouse","to":"shirt"}]}',
+        ])
+        resume = {"kind": "adjusted_request", "prompt": "cat in a blue blouse",
+                  "original_prompt": "cat in a blue blouse", "use_reference": False,
+                  "prompt_retry_count": 2, "adjustment_round": 1}
+        outcome = await self.generate_promise(
+            self.promise_event(), model, retry_budget=2, resume=resume)
+        self.assertEqual(outcome["status"], "generated")
+        self.assertEqual(outcome["artifact"]["prompt_retry_count"], 1)
 
     async def test_promise_reuses_saved_draft_after_explicit_rate_limit(self):
         self.service._request.side_effect = [ImageRequestError(429, "rate_limited"), (self.output, "")]

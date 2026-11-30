@@ -41,6 +41,18 @@ SCENE_WORDS = re.compile(
     r"对称|不对称|站|坐|躺|跪|姿势|表情|微笑|大笑|皱眉|裸|脱衣|"
     r"儿童|未成年|岁|露胸|腰腹|肚脐|腰部|露脐|露腰|腰", re.I)
 # 颜色只在明确语境内豁免；单独的 nude / 裸仍保留检查。
+# 中文姿势/动作/覆盖度/构图保护项：同义改词不能把这些要素换掉。
+# 英文方向仍由 LYING_DIRECTION 归一；这里只补中文常见说法。
+PROTECTED_SCENE = re.compile(
+    r"仰躺|仰面躺|侧躺|平躺|趴着|趴|坐着|坐|站着|站|跪|"
+    r"双腿|一条腿|两条腿|腿分开|腿屈起|腿并拢|腿伸直|腿交叉|"
+    r"分开|并拢|屈起|伸直|交叉|"
+    r"手按|手放|手撑|手搭|按在|放在|搭在|揉|抚摸|"
+    r"胸口|胸前|胸部|挤压|曲线|贴着|"
+    r"肩带|滑落|衣着完整|不露|露出|露|透|遮挡|整齐|"
+    r"双膝|膝盖|膝|四肢|张开|"
+    r"近景|特写|半身|全身|构图|仰拍|俯拍|平视|"
+    r"岁|成年|未成年|儿童")
 COLOR_CONTEXT = re.compile(
     r"\bnude\s+(?:color|colour|beige|shade|pink|brown|lipstick|makeup|nail)\b|裸色|裸粉|裸妆", re.I)
 LYING_DIRECTION = re.compile(
@@ -80,12 +92,23 @@ def scene_signature(text):
             "露腰": "腰",
             "露脐": "肚脐",
             "肚脐": "肚脐",
+            "仰面躺": "仰躺",
+            "趴着": "趴",
+            "坐着": "坐",
+            "站着": "站",
+            "按在": "手按",
+            "手放": "手放",
+            "放在": "手放",
+            "手搭": "手放",
+            "搭在": "手放",
+            "抚摸": "揉",
+            "露出": "露",
         }
         return zh_norm.get(word, word)
 
     return sorted(directions + [
         canonical(word)
-        for word in SCENE_WORDS.findall(text)])
+        for word in (*SCENE_WORDS.findall(text), *PROTECTED_SCENE.findall(text))])
 
 
 def equivalent_scene(before, after):

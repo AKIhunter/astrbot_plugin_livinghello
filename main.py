@@ -1736,21 +1736,24 @@ class Main(Star):
         return text
 
     def _early_ack_cooldown_seconds(self) -> float:
-        """同一个群两次垫场的最小间隔；0 表示不限制（不建议）。"""
+        """同一个群两次垫场的最小间隔；默认 1 小时，0 表示不限制（不建议）。"""
         try:
-            raw = float(self.config.get("reply_early_ack_cooldown_seconds", 600) or 0)
+            raw = float(self.config.get("reply_early_ack_cooldown_seconds", 3600) or 0)
         except (TypeError, ValueError):
-            return 600.0
+            return 3600.0
         if not math.isfinite(raw):
-            return 600.0
+            return 3600.0
         return max(0.0, min(7200.0, raw))
 
     def _arm_early_ack(self, event: AstrMessageEvent) -> None:
-        """判定放行、即将生成时才武装看门狗：卡住且一直没结果才垫一句。
+        """只有确定的回复入口才武装看门狗：卡住且一直没结果才垫一句。
 
         必须同时满足：
-        - 这一轮确实要回（已判定 reply，且没被策略/闸门拦下）
-        - 这个群在冷却期内没垫过（默认 10 分钟一句）
+        - 走的是旁路确定回复（@/唤醒/私聊/灰名单显式），不是自主参与判定
+        - 这个群在冷却期内没垫过（默认 1 小时一句）
+
+        判定放行只代表“允许参与”，主模型仍可能返回 NO_REPLY；
+        这种轮次不能先垫句，否则就会出现“没回复却发了垫场词”。
         """
         if event.get_extra("_livinghello_classifier_recovery"):
             return
@@ -1761,17 +1764,9 @@ class Main(Star):
             return
         if not self._applies_to_event(event):
             return
-        # 旁路（灰名单显式呼叫 / @唤醒 / 私聊直通）不经过判定，没有判定标记，
-        # 但它同样是「确定要回」，主模型慢的时候一样需要这一句。
-        if not self._judged_event(event) and not event.get_extra("_at_guard_bypass_reply"):
+        if not event.get_extra("_at_guard_bypass_reply"):
             return
         if event.get_extra("_at_guard_delivery_blocked"):
-            return
-        try:
-            action = str((event.get_extra("_at_guard_decision") or {}).get("action") or "")
-        except Exception:
-            action = ""
-        if action and action != "reply":
             return
         group_key = self._group_key(event)
         cooldown = self._early_ack_cooldown_seconds()
@@ -2770,9 +2765,8 @@ class Main(Star):
             getattr(part, "text", None) == event.get_extra("_at_guard_fragment_prompt_text")
             for part in req.extra_user_content_parts)
         if decision.action == "reply":
-            # 到这里才确定「真要回」，也才允许在卡住时垫一句。
-            # 被闸门拦下的场景压根走不到这里，自然不会多发一句。
-            self._arm_early_ack(event)
+            # 判定放行只表示允许参与，主模型仍可能 NO_REPLY；
+            # 垫场只在 @/唤醒/私聊等旁路确定回复时武装（见 _record_bypass）。
             current_text = self._fragment_text(event)
             body_source = ""
             if current_text and getattr(req, "prompt", None) == current_text:
