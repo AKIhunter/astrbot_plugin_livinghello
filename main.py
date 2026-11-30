@@ -4,6 +4,7 @@ import importlib
 import inspect
 import json
 import math
+import random
 import re
 import time
 from collections import defaultdict, deque
@@ -148,7 +149,8 @@ class Main(Star):
         self.proactive_inflight_until: dict[str, float] = {}
         # 每个群上次发垫场句的时间（monotonic），用于冷却，避免刷屏。
         self.early_ack_at: dict[str, float] = {}
-        self.early_ack_positions: dict[str, int] = {}
+        # 每个群上一句垫场文案，只存内存：重载后清空，但随机选句不会固定回第一句。
+        self.early_ack_last: dict[str, str] = {}
         try:
             self.data_dir = Path(StarTools.get_data_dir(PLUGIN_NAME))
             self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -1723,12 +1725,15 @@ class Main(Star):
         items = tuple(text for part in parts if (text := str(part).strip()))
         if items in EARLY_ACK_DEFAULT_CONFIGS:
             items = EARLY_ACK_TEXTS
-        if not hasattr(self, "early_ack_positions"):
-            self.early_ack_positions = {}
-        # 按会话逐次轮换；不同群互不影响，同一分钟触发也能换一句。
-        index = self.early_ack_positions.get(group_key, 0) % len(items)
-        self.early_ack_positions[group_key] = (index + 1) % len(items)
-        return items[index]
+        if not hasattr(self, "early_ack_last"):
+            self.early_ack_last = {}
+        # 按会话随机选句，并避开该群上一句；不同群互不影响。
+        # 上一句只存内存：插件重载后从随机位置开始，不会像轮换那样固定回第一句。
+        last = self.early_ack_last.get(group_key)
+        pool = [text for text in items if text != last] or list(items)
+        text = random.choice(pool)
+        self.early_ack_last[group_key] = text
+        return text
 
     def _early_ack_cooldown_seconds(self) -> float:
         """同一个群两次垫场的最小间隔；0 表示不限制（不建议）。"""

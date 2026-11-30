@@ -1,10 +1,11 @@
-"""用离线群聊事件和发送替身验证垫场轮换。"""
+"""用离线群聊事件和发送替身验证垫场随机句库。"""
 
 import json
+import random
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from astrbot.api.message_components import At
 
@@ -17,8 +18,13 @@ def schema_texts():
     return json.loads(schema.read_text(encoding="utf-8"))["reply_early_ack_texts"]["default"]
 
 
+def seeded(seed=20261130):
+    """注入固定随机种子，避免测试互相影响或依赖全局 random。"""
+    return patch("main.random", random.Random(seed))
+
+
 class EarlyAckTest(unittest.IsolatedAsyncioTestCase):
-    async def test_at_and_wake_share_group_rotation_and_wrap_after_twenty(self):
+    async def test_at_and_wake_share_group_random_library(self):
         provider = FakeProvider("不应触发参与判定")
         guard = plugin(gate_config(
             reply_early_ack_texts=["我看看"],
@@ -41,18 +47,28 @@ class EarlyAckTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(route, event.unified_msg_origin)
             return chain.chain[0].text
 
+        library = schema_texts()
         sent = []
-        for index in range(20):
-            sent.append(await trigger("1001", at=index % 2 == 0))
-            if index == 6:
-                self.assertEqual(await trigger("1002", at=False), sent[0])
-
-        self.assertEqual(len(set(sent)), 20)
-        self.assertEqual(sent, schema_texts())
-        self.assertEqual(await trigger("1001", at=True), sent[0])
-        self.assertEqual(await trigger("1002", at=True), sent[1])
-        self.assertEqual(send.await_count, 23)
+        with seeded():
+            for index in range(80):
+                sent.append(await trigger("1001", at=index % 2 == 0))
+        self.assertTrue(set(sent) <= set(library))
+        # 同群连续两次不会重复；80 次内 20 句都应被抽到。
+        self.assertTrue(all(a != b for a, b in zip(sent, sent[1:])))
+        self.assertEqual(set(sent), set(library))
+        self.assertEqual(send.await_count, len(sent))
         self.assertEqual(provider.calls, 0)
+
+    def test_new_instance_first_pick_is_not_fixed(self):
+        library = schema_texts()
+        firsts = set()
+        for seed in range(24):
+            guard = plugin(gate_config(reply_early_ack_texts=["我看看"]))
+            with seeded(seed):
+                firsts.add(guard._early_ack_text("1001"))
+        self.assertTrue(firsts <= set(library))
+        self.assertGreater(len(firsts), 1)
+        self.assertNotEqual(firsts, {library[0]})
 
     def test_old_defaults_expand_but_custom_texts_still_win(self):
         expected = schema_texts()
@@ -67,10 +83,15 @@ class EarlyAckTest(unittest.IsolatedAsyncioTestCase):
         for saved, sequence in cases:
             with self.subTest(saved=saved):
                 guard = plugin(gate_config(reply_early_ack_texts=saved))
-                self.assertEqual(
-                    [guard._early_ack_text("1001") for _ in range(len(sequence) + 1)],
-                    [*sequence, sequence[0]],
-                )
+                with seeded():
+                    picked = [guard._early_ack_text("1001") for _ in range(60)]
+                self.assertTrue(set(picked) <= set(sequence))
+                if len(sequence) == 1:
+                    # 只有一句自定义文案时无法避免重复。
+                    self.assertEqual(picked, [sequence[0]] * 60)
+                else:
+                    self.assertTrue(all(a != b for a, b in zip(picked, picked[1:])))
+                    self.assertGreater(len(set(picked)), 1)
 
     def test_save_validation_accepts_full_default_and_reset(self):
         key = "reply_early_ack_texts"
