@@ -390,10 +390,14 @@ class MappingGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, "改写后的完整提示词，保留动作、穿搭、场景和镜头。")
         args, _kwargs = complete.await_args
         self.assertTrue(args[1].startswith("img-revise:"))
-        self.assertIn("保留人物身份", args[2])
+        self.assertIn("保持人物身份", args[2])
+        self.assertIn("并非绕过审核", args[2])
+        self.assertIn("同义替换", args[2])
         self.assertEqual(args[3]["user_request"], "画我")
         self.assertEqual(args[3]["attempt"], 2)
-        for answer in ("短", "长" * 1801, None):
+        for answer in ("短", "长" * 1801, None,
+                       "我不能帮你改写或绕过审核来生成这类画面，请换一个请求。",
+                       "Sorry, I can't help with that request."):
             complete.return_value = answer
             self.assertIsNone(await self.service._revise_after_reject(
                 event, self.service.values, ("base", "key", "model"), "原提示词", 1))

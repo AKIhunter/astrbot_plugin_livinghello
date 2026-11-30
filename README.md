@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.29.1-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.6-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.7-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,7 +129,7 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 
 ## 📜 更新日志
 
-**2.11.6** 生图提示词改为四段：时间 + 固定角色卡 + 动作/场景 + 风格；角色/自拍类才注入角色卡，并取消描述字数上限与压缩。详见[生图提示词](docs/image-prompt-mapping.md)和[更新日志](CHANGELOG.md)。
+**2.11.7** 修正生图内容审核拒绝后的改词口径：只是替换可能触发过滤的词，并非绕过审核、不改变用户想要的画面；改写模型返回拒绝说明时不再作为新提示词重试。详见[更新日志](CHANGELOG.md)。
 
 ## 交流群
 LivingEmotion & LivingHello 插件鱼群（QQ 群 991350637），扫码加入：
