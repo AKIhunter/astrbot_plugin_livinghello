@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.29.1-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.8-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.9-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,7 +129,7 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 
 ## 📜 更新日志
 
-**2.11.8** 改词结果真正写回下一次请求；替换对做画面等价校验，不自动改姿势/动作/覆盖度/构图；垫场句只在确定回复入口发送，同群冷却默认 1 小时；生图失败先交接 LE，成功则 LH 静默。详见[更新日志](CHANGELOG.md)。
+**2.11.9** 同步生图与垫场帮助文案：四段提示词、persona 外貌原文、无字数限制/压缩、4000 字工具校验、内容拒绝同义重排口径，以及垫场仅旁路触发和 1 小时冷却。详见[更新日志](CHANGELOG.md)。
 
 ## 交流群
 LivingEmotion & LivingHello 插件鱼群（QQ 群 991350637），扫码加入：
