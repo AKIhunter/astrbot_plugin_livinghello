@@ -83,9 +83,9 @@ REFERENCE_PREFLIGHT_TIMEOUT = 15.0
 # 同一任务内按原描述有限重试；本地额度不等同于上游HTTP计费。
 IMAGE_REQUEST_ATTEMPTS = 3
 IMAGE_RETRY_BASE_SECONDS = 1.5
-# 内容审核拒绝后原句额外重发次数；不推定上游拒绝概率或收费规则。
-# 原句重发不调用改词模型；额度、取消与总请求预算仍由现有链路限制。
-CONTENT_RETRY_ATTEMPTS = 2
+# 内容审核拒绝后最多额外重发 5 次；优先交给提示词模型改写，失败再原句重发。
+# 不推定上游拒绝概率或收费规则；额度、取消与总请求预算仍由现有链路限制。
+CONTENT_RETRY_ATTEMPTS = 5
 IMAGE_EVENT = ContextVar("livinghello_image_event", default=None)
 FIELDS = {
     "enabled": ("启用AI生图", "bool", "主模型可按需要调用文生图或图生图工具，关闭后不提供工具。"),
@@ -1587,9 +1587,17 @@ class ImageSettings:
                         if event:
                             emit(event, "image_retry", "retry",
                                  attempt=attempt, reason=reason)
-                        self.plugin.logger.warning(
-                            "[LH-img] 内容审核拒绝，原句第 %d/%d 次重发",
-                            content_retried, CONTENT_RETRY_ATTEMPTS)
+                        revised = await self._revise_after_reject(
+                            event, values, connection, prompt, content_retried)
+                        if revised:
+                            prompt = revised
+                            self.plugin.logger.warning(
+                                "[LH-img] 内容审核拒绝，第 %d/%d 次改用模型重写描述（%d字）",
+                                content_retried, CONTENT_RETRY_ATTEMPTS, len(revised))
+                        else:
+                            self.plugin.logger.warning(
+                                "[LH-img] 内容审核拒绝，原句第 %d/%d 次重发",
+                                content_retried, CONTENT_RETRY_ATTEMPTS)
                         await asyncio.sleep(delay)
                         delay = min(8.0, delay * 2)
                         continue
@@ -1611,6 +1619,45 @@ class ImageSettings:
                 await asyncio.sleep(delay)
                 delay = min(8.0, delay * 2)
         raise AssertionError("unreachable")
+
+    async def _revise_after_reject(self, event, values, connection, prompt, attempt):
+        """内容审核拒绝后，交给提示词调整模型按用户目的重写整段提示词；不可用时返回 None。"""
+        if not event or not getattr(self, "prompt_text", None):
+            return None
+        try:
+            user_text = (getattr(event, "message_str", "") or "")[:400]
+        except Exception:
+            user_text = ""
+        instruction = (
+            "你是生图提示词的改写助手。用户的画面请求被上游内容审核拒绝了。"
+            "请按用户最终想看到的画面重写提示词：保留人物身份、姿势、场景、构图与情绪，"
+            "把可能触发拦截的部分换成具体、中性、可执行的描写。"
+            "例如：液体覆盖身体改成水流顺着头顶淋下、衣服被打湿；"
+            "抽象感受改成可见的动作、表情与光线；暴露或过于单薄的衣物，"
+            "改成同款式但穿着完整的表述。"
+            "末尾已有的风格与画质描述必须保留，不要删除或另起风格。"
+            "只输出改写后的完整提示词，不要解释，不要加引号或代码块。"
+        )
+        data = {"user_request": user_text, "rejected_prompt": prompt[:1400], "attempt": attempt}
+
+        async def _allow():
+            return True
+
+        try:
+            answer = await self.prompt_text.complete(
+                event,
+                "img-revise:%s:%d" % (hashlib.sha256(prompt.encode()).hexdigest()[:16], attempt),
+                instruction, data, authorize=_allow, read_legacy=None)
+        except Exception as exc:
+            self.plugin.logger.warning("[LH-img] 描述重写不可用 %s", type(exc).__name__)
+            return None
+        if not isinstance(answer, str):
+            return None
+        text = answer.strip().strip('"').strip()
+        if len(text) < 20 or len(text) > 1800:
+            self.plugin.logger.warning("[LH-img] 描述重写长度异常 %d", len(text))
+            return None
+        return text
 
     async def _request(self, values, connection, prompt, reference):
         import aiohttp

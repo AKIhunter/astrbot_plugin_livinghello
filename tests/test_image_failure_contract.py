@@ -72,8 +72,8 @@ class ImageFailureFlowTests(unittest.IsolatedAsyncioTestCase):
         result = await Main.generate_deferred_image(self.plugin, event, "猫")
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["failure"]["kind"], "content_rejected")
-        # 明确拒绝沿用原描述最多请求三次，最后只交接一次失败。
-        self.assertEqual(self.service._request.await_count, 3)
+        # 明确拒绝沿用原描述最多请求六次（初次 + 5 次重试），最后只交接一次失败。
+        self.assertEqual(self.service._request.await_count, 6)
         event.send.assert_not_awaited()
 
     async def test_deferred_timeout_stays_unknown(self):
@@ -206,7 +206,7 @@ class ImageFailureHttpTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("failed", api_states)
                     self.assertNotIn("success", api_states)
                     self.assertNotIn("untrusted-upstream-body", response)
-        # 两个协议×三个回合，明确内容拒绝每回合按原描述最多请求三次。
-        self.assertEqual(len(self.received), 18)
+        # 两个协议×三个回合，明确内容拒绝每回合最多请求六次（初次 + 5 次重试）。
+        self.assertEqual(len(self.received), 36)
         # 每个任务只预占一次本地额度。
         self.assertEqual(self.service.used(), 0)

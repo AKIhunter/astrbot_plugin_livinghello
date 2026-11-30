@@ -34,8 +34,8 @@ class AdjustmentNoticeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.send.await_count, 1)
         self.assertFalse(any(word in event.send.await_args.args[0].chain[0].text
                              for word in ("任务", "接口", "待办", "服务")))
-        # 明确拒绝保留初次请求+2次原句重试；只验证假服务的调用计数。
-        self.assertEqual(self.service._request.await_count, 3)
+        # 明确拒绝保留初次请求+5次重试；只验证假服务的调用计数。
+        self.assertEqual(self.service._request.await_count, 6)
         self.assertEqual(self.service.used(), 0)
 
     async def test_question_still_exists_when_le_unavailable(self):

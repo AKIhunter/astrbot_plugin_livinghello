@@ -380,6 +380,32 @@ class MappingGenerationTests(unittest.IsolatedAsyncioTestCase):
             {"changes_scene": False, "shortened_prompt": "猫" * 50}, policy["scope"])
         self.assertEqual(recipe["status"], "noop")
 
+    async def test_revise_after_reject_contract(self):
+        event = SimpleNamespace(message_str="画我")
+        complete = AsyncMock(
+            return_value='"改写后的完整提示词，保留动作、穿搭、场景和镜头。"')
+        self.service.prompt_text.complete = complete
+        result = await self.service._revise_after_reject(
+            event, self.service.values, ("base", "key", "model"), "原提示词", 2)
+        self.assertEqual(result, "改写后的完整提示词，保留动作、穿搭、场景和镜头。")
+        args, _kwargs = complete.await_args
+        self.assertTrue(args[1].startswith("img-revise:"))
+        self.assertIn("保留人物身份", args[2])
+        self.assertEqual(args[3]["user_request"], "画我")
+        self.assertEqual(args[3]["attempt"], 2)
+        for answer in ("短", "长" * 1801, None):
+            complete.return_value = answer
+            self.assertIsNone(await self.service._revise_after_reject(
+                event, self.service.values, ("base", "key", "model"), "原提示词", 1))
+        complete.side_effect = RuntimeError("offline")
+        self.assertIsNone(await self.service._revise_after_reject(
+            event, self.service.values, ("base", "key", "model"), "原提示词", 1))
+        self.assertIsNone(await self.service._revise_after_reject(
+            None, self.service.values, ("base", "key", "model"), "原提示词", 1))
+        self.service.prompt_text = None
+        self.assertIsNone(await self.service._revise_after_reject(
+            event, self.service.values, ("base", "key", "model"), "原提示词", 1))
+
     async def test_retry_config_has_same_save_and_load_limits(self):
         for value in (-1, 11, True, 1.5):
             with self.subTest(value=value), self.assertRaises(NativeReplyError):

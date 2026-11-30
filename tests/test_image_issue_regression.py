@@ -14,7 +14,7 @@ class ImageIssueTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failure_matrix_keeps_request_and_quota_bounds(self):
         cases = (
-            (http_failure(400, '{"error":{"code":"content_policy_violation"}}'), 3),
+            (http_failure(400, '{"error":{"code":"content_policy_violation"}}'), 6),
             (http_failure(429, "{}"), 3),
             (http_failure(401, "{}"), 1),
             (payload_failure(200, {"error": {"type": "upstream_error"}}), 3),
