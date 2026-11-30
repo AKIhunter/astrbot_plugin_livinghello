@@ -6,11 +6,6 @@ window.LHMappingExamples = {
         "enabled": true,
         "retry_limit": 2,
         "learn_enabled": true,
-        "limits": {
-          "desc_soft": 400,
-          "desc_hard": 500,
-          "total_hard": 900
-        },
         "scope": {
           "key": "01d2f3e388a931be9468588dd31d5a287cc20965d289d1954deee59fda1cd9cd",
           "provider_id": "offline-image",
@@ -34,11 +29,6 @@ window.LHMappingExamples = {
         "enabled": true,
         "retry_limit": 2,
         "learn_enabled": true,
-        "limits": {
-          "desc_soft": 400,
-          "desc_hard": 500,
-          "total_hard": 900
-        },
         "scope": {
           "key": "01d2f3e388a931be9468588dd31d5a287cc20965d289d1954deee59fda1cd9cd",
           "provider_id": "offline-image",
@@ -62,11 +52,6 @@ window.LHMappingExamples = {
         "enabled": true,
         "retry_limit": 2,
         "learn_enabled": true,
-        "limits": {
-          "desc_soft": 400,
-          "desc_hard": 500,
-          "total_hard": 900
-        },
         "scope": {
           "key": "01d2f3e388a931be9468588dd31d5a287cc20965d289d1954deee59fda1cd9cd",
           "provider_id": "offline-image",
@@ -90,11 +75,6 @@ window.LHMappingExamples = {
         "enabled": true,
         "retry_limit": 2,
         "learn_enabled": true,
-        "limits": {
-          "desc_soft": 400,
-          "desc_hard": 500,
-          "total_hard": 900
-        },
         "scope": {
           "key": "01d2f3e388a931be9468588dd31d5a287cc20965d289d1954deee59fda1cd9cd",
           "provider_id": "offline-image",
@@ -118,11 +98,6 @@ window.LHMappingExamples = {
         "enabled": false,
         "retry_limit": 2,
         "learn_enabled": true,
-        "limits": {
-          "desc_soft": 400,
-          "desc_hard": 500,
-          "total_hard": 900
-        },
         "scope": {
           "key": "01d2f3e388a931be9468588dd31d5a287cc20965d289d1954deee59fda1cd9cd",
           "provider_id": "offline-image",
@@ -146,11 +121,6 @@ window.LHMappingExamples = {
         "enabled": true,
         "retry_limit": 2,
         "learn_enabled": true,
-        "limits": {
-          "desc_soft": 400,
-          "desc_hard": 500,
-          "total_hard": 900
-        },
         "scope": {
           "key": "01d2f3e388a931be9468588dd31d5a287cc20965d289d1954deee59fda1cd9cd",
           "provider_id": "offline-image",

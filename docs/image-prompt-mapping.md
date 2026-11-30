@@ -43,7 +43,6 @@ LH 在「AI生图」配置调整次数，LE 在「承诺代办」配置总重试
 ```json
 {
   "version": 1,
-  "limits": {"desc_soft": 400, "desc_hard": 500, "total_hard": 900},
   "blocklist": [],
   "rules": [
     {"id": "collar", "type": "token", "from": "neckline", "to": "collar"},
@@ -117,11 +116,10 @@ LE 到期时把原承诺、用户补充的要求、上下文和人设交给 LH�
 {"changes_scene": false, "substitutions": [{"from": "blouse", "to": "shirt"}]}
 ```
 
-超长描述可以改为 `shortened_prompt`，不将全文压缩当作可复用词语规则。
 模型需要改变场景时应返回 `changes_scene: true` 和简短 `notice`；随后询问用户。
 本地再检查候选格式、源词存在、空替换、年龄/姿势/表情等明显变化和实际模型范围。
 语义等价仍依赖提示词调整模型判断，检查不能证明所有替换完全等价。
-手工规则、LH 生成的修复候选（含全文压缩）和历史成功词对统一比较完整描述中的受保护要点。
+不再接受 `shortened_prompt` 或任何字数上限；只允许等义替换，避免压缩画面。
 例如 `lying on her back → lying face up` 保持同一朝向，可通过；`kneeling → reclining`
 改变姿势，需要确认。`nude` 只在 `nude color` 等明确颜色语境中豁免，裸露描述仍保留校验。
 历史成功词对重新校验，不通过的词对停止复用但不删除旧账本；显式确认规则仍需用户确认。

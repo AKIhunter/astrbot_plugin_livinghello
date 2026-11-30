@@ -190,6 +190,57 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(prompt.preset_text(config, stem), "")
                 self.assertEqual(config[stem + "_text"], old)
 
+    def test_image_prompt_defaults_do_not_cap_image_count(self):
+        from images import guard_image_contract as legacy
+        from reply.guard_turn_output import ImageTurnReply
+        schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        texts = {
+            "order": prompt.IMAGE_CONTRACT,
+            "description": prompt.IMAGE_DESCRIPTION,
+            "prepared": prompt.IMAGE_PREPARED,
+            "legacy_order": legacy.IMAGE_CONTRACT,
+            "legacy_description": legacy.IMAGE_DESCRIPTION,
+            "legacy_prepared": legacy.IMAGE_PREPARED,
+            "intent": ImageTurnReply.intent_description,
+            "schema_order": schema["prompt_image_order_text"]["default"],
+            "schema_description": schema["prompt_image_description_text"]["default"],
+            "schema_prepared": schema["prompt_image_prepared_text"]["default"],
+        }
+        restrictive = r"只生成一张|只画一张|生成或编辑一张图片|最多\s*\d+\s*张|只能生成一张|只要一张"
+        for name, text in texts.items():
+            with self.subTest(name=name):
+                self.assertNotRegex(text, restrictive)
+        self.assertEqual(schema["prompt_image_order_text"]["default"], prompt.IMAGE_CONTRACT)
+        self.assertEqual(schema["prompt_image_description_text"]["default"], prompt.IMAGE_DESCRIPTION)
+        self.assertEqual(schema["prompt_image_prepared_text"]["default"], prompt.IMAGE_PREPARED)
+
+    def test_character_card_and_body_only_prompt_structure(self):
+        from images.guard_image_contract import IMAGE_CHARACTER_CARD
+        self.assertIn("你是「恰比」22岁人类女大学生", IMAGE_CHARACTER_CARD)
+        self.assertIn("人类的耳朵", IMAGE_CHARACTER_CARD)
+        self.assertIn("一对白龙犄角", IMAGE_CHARACTER_CARD)
+        self.assertNotIn("不要鱼鳍", IMAGE_CHARACTER_CARD)
+        self.assertIn("只写本轮的动作、穿搭、场景和镜头", prompt.IMAGE_CONTRACT)
+        self.assertIn("角色/自拍类", prompt.IMAGE_CONTRACT)
+        self.assertIn("不要重复人物外貌", prompt.IMAGE_CONTRACT)
+        self.assertIn("系统固定补充", prompt.IMAGE_DESCRIPTION)
+        self.assertIn("不要重复", prompt.IMAGE_DESCRIPTION)
+
+    def test_previous_image_order_default_migrates_without_count_cap(self):
+        import hashlib
+        old = (
+            "生图前先调用 livinghello_generate_image。若工具提供可选的 reply，可按它的说明提交候选承接语；"
+            "预检之前不输出正文或承诺。若工具结果后仍由你收尾，按结果自然回应。\n"
+            "prompt 是内部画面说明。结合本轮与相关上文，保留用户已明确的主体、穿搭、场景、姿势和视角；"
+            "只写画面需要的细节。若用户指代的关键信息不清楚，先简短确认。\n"
+            "只要一张图时，承接语约 8～20 字，不复述 prompt 或画面细节，不报进度，不说已经拍好或发出。"
+        )
+        self.assertIn(hashlib.sha256(old.encode()).hexdigest(),
+                      prompt.LEGACY_IMAGE_HASHES["prompt_image_order"])
+        config = {"prompt_image_order_text": old}
+        self.assertEqual(prompt.preset_text(config, "prompt_image_order"), prompt.IMAGE_CONTRACT)
+        self.assertEqual(config["prompt_image_order_text"], old)
+
     async def test_invalid_mixed_save_has_no_partial_write(self):
         with tempfile.TemporaryDirectory() as folder:
             config = DiskConfig(Path(folder) / "config.json", **gate_config())

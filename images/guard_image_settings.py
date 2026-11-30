@@ -28,6 +28,7 @@ try:
     from ..observability.guard_request_trace import emit, TRACE_KEY, touch
     from ..reply.guard_reply_health import report_model_fault
     from ..integrations.guard_livingemotion import image_permission, image_followup, image_prompt_retry_ready, image_result
+    from .guard_image_contract import IMAGE_CHARACTER_CARD, is_character_image_request
     from .guard_image_failure import describe_failure, http_failure, payload_failure, REASONS
     from .guard_image_delivery import send_event_image
     from .guard_image_prompt import (MAX_PROMPT_CHARS, ImagePromptMapping, PromptReviewError,
@@ -40,6 +41,7 @@ except ImportError:
     from observability.guard_request_trace import emit, TRACE_KEY, touch
     from reply.guard_reply_health import report_model_fault
     from integrations.guard_livingemotion import image_permission, image_followup, image_prompt_retry_ready, image_result
+    from images.guard_image_contract import IMAGE_CHARACTER_CARD, is_character_image_request
     from images.guard_image_failure import describe_failure, http_failure, payload_failure, REASONS
     from images.guard_image_delivery import send_event_image
     from images.guard_image_prompt import (MAX_PROMPT_CHARS, ImagePromptMapping, PromptReviewError,
@@ -50,7 +52,6 @@ TOOL_NAME = "livinghello_generate_image"
 IMAGE_INTENT = "_livinghello_immediate_image"
 QUOTA_MARKER = "<!--livinghello:image-availability-->"
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
-STYLE_MAX_CHARS = 1000
 
 
 class ImageQuotaError(NativeReplyError):
@@ -93,9 +94,9 @@ FIELDS = {
     "protocol": ("生图接口", "protocol", "标准图片接口使用images/generations和images/edits；对话生图接口使用chat/completions的image模态。"),
     "daily_limit": ("每日发图上限", "int", "全插件共用，按服务器本地自然日统计确认发送的图片。每张只计一次，未确认发送不扣次；0禁止生图，重载不清零。"),
     "size": ("生成尺寸", "size", "使用服务支持的尺寸，建议分辨率范围512x512~2048x2048；可选自定义宽高。每次只请求1张图片。"),
-    "style_prompt": ("画面风格提示词（全局）", "text", "每次生图自动附加在描述之后，用来固定整套出图风格；留空则完全不附加。用户明确要求画风时以用户描述为准，本段作为补充。最多1000字；启用映射默认总长900字，关闭后4000字，只截断风格部分。"),
+    "style_prompt": ("画面风格提示词（全局）", "text", "每次生图自动附加在描述之后，用来固定整套出图风格；留空则完全不附加。用户明确要求画风时以用户描述为准，本段作为补充。写多长就附加多长，不做截断。"),
     "follow_server_time": ("跟随服务器时间", "bool", "开启后每次生图自动把服务器当前时间（年月日、星期、时分）注入描述，让画面跟随现实昼夜、季节和节日；关闭则完全不附加。"),
-    "prompt_guard_enabled": ("启用提示词映射", "bool", "开启后发送前应用等义替换、长度规则与成功用词；关闭则沿用原描述。开启后在本页设置映射表路径，修改JSON即可热生效。姿势、场景变化需用户确认。"),
+    "prompt_guard_enabled": ("启用提示词映射", "bool", "开启后发送前应用等义替换与成功用词；关闭则沿用原描述。开启后在本页设置映射表路径，修改JSON即可热生效。姿势、场景变化需用户确认。"),
     "prompt_guard_rules_path": ("提示词映射表路径", "string", "在插件数据目录放置image_prompt_rules.json；相对路径从该目录解析，也支持绝对路径。缺失使用内置规则，写坏保留有效规则。支持词语、简单正则、去重补充及调整提醒。"),
     "prompt_guard_retry_limit": ("提示词自动调整次数", "int", "本页→AI生图设置0~10次，默认2；需在LE开启承诺兑现，实际取此值与LE剩余自动调整次数的较小值。0关闭自动改词，用尽后等待用户。仅对明确内容拒绝或超长描述调整等义用词。工具内部先按原句有限重试：内容拒绝最多追加2次，仍拒才进入改词；普通任务网络类最多追加2次，混合失败总请求最多5次。LE承诺的未知结果不自动重发。每日额度只计确认发送的图片，上游计费以实际账单为准。"),
     "prompt_text_provider_id": ("提示词调整模型", "image_text_provider", "用于承诺生图起稿与改词。可指定兼容聊天模型；留空使用目标会话所属配置的主对话模型。只有未设置主对话模型才使用 AstrBot 当前会话聊天模型；已配置但不可用时保留承诺，等待用户补充。迁移模式只读取一次 LE 的旧模型设置。"),
@@ -140,10 +141,7 @@ class ImageSettings:
         self._tasks = set()
         self._inflight_images = set()
         self.prompt_text = ImagePromptText(self)
-        self.prompt_mapping = ImagePromptMapping(
-            self.directory, prompt_overhead=lambda values:
-            len(self.timed_prompt("", values.get("follow_server_time", False))),
-            logger=logger)
+        self.prompt_mapping = ImagePromptMapping(self.directory, logger=logger)
 
     @staticmethod
     def _mtime(path):
@@ -347,7 +345,7 @@ class ImageSettings:
             elif key == "protocol":
                 valid = isinstance(value, str) and value in {"images", "chat_images"}
             elif key == "style_prompt":
-                valid = isinstance(value, str) and len(value) <= STYLE_MAX_CHARS
+                valid = isinstance(value, str)
             elif key == "size":
                 valid = isinstance(value, str) and value in {"auto", "1024x1024", "1536x1024", "1024x1536"}
                 if not valid and isinstance(value, str):
@@ -499,12 +497,6 @@ class ImageSettings:
         # Descriptor edits are request-local; the cached tool's callable/schema stay intact.
         tool = copy.copy(tool)
         tool.description = preset_text(prompt_config, "prompt_image_description")
-        # 显式自定义/关闭工具说明时保持原样；仅为默认说明补充当前表的长度建议。
-        if (self.values.get("prompt_guard_enabled", True) and tool.description
-                and not str(prompt_config.get("prompt_image_description_text") or "").strip()):
-            limits = self.prompt_mapping.rules(self.values)["limits"]
-            tool.description += (f"生图描述尽量在{limits['desc_soft']}字以内，"
-                                 "保留人物、场景、风格与必要动作；用简洁表情词，避免重复堆叠细节。")
         # 复制工具集，避免在共享人格工具集中污染其他请求。
         tools = ToolSet()
         for existing in getattr(getattr(req, "func_tool", None), "tools", []):
@@ -1027,6 +1019,13 @@ class ImageSettings:
         if prompt_fingerprint(guarded["prompt"]) in rejected:
             raise PromptReviewError("prompt_adjustment_required", "调整后仍是被拒绝过的描述。")
         guarded["original"] = event.get_extra("_livinghello_image_original_prompt") or prompt
+        # 角色卡只看原始请求和模型描述；原始请求优先，避免主模型把普通物体写成角色。
+        try:
+            getter = getattr(self.plugin, "_text_or_face", None)
+            request_text = getter(event) if callable(getter) else getattr(event, "message_str", "")
+        except Exception:
+            request_text = getattr(event, "message_str", "")
+        guarded["request_text"] = str(request_text or "")[:4000]
         guarded["styled_prompt"] = self.prompt_body(values, guarded)
         return guarded
 
@@ -1286,8 +1285,8 @@ class ImageSettings:
                 event.set_extra("_livinghello_prompt_guard", guarded)
                 emit(event, "prompt_guard", "success", before=len(prompt.strip()),
                      after=len(guarded["prompt"]), types=guarded["hits"], model=connection[2],
-                     desc_len=len(guarded["prompt"]), style_len=guarded["style_len"],
-                     time_len=guarded["time_len"],
+                     desc_len=len(guarded["prompt"]), card_len=guarded.get("card_len", 0),
+                     style_len=guarded["style_len"], time_len=guarded["time_len"],
                      total_len=len(guarded["styled_prompt"]))
                 pid = event.get_extra("_livinghello_requested_promise")
                 if pid:
@@ -1503,8 +1502,7 @@ class ImageSettings:
     def timed_prompt(prompt, enabled, now=None):
         """跟随服务器时间：把当前本地时间写进描述。
 
-        只补年月日、星期与时分，让模型按现实时间理解昼夜、季节和节日；
-        描述已接近上限时跳过注入，保证用户描述完整。
+        只补年月日、星期与时分；开启就注入，不做长度跳过。
         """
         if not enabled:
             return prompt
@@ -1512,24 +1510,18 @@ class ImageSettings:
         stamp = (f"当前服务器时间：{now.year}年{now.month}月{now.day}日 "
                  f"{now.hour:02d}:{now.minute:02d}（{WEEKDAYS[now.weekday()]}）。"
                  "请按这个时间理解现实中的昼夜、季节和节日。")
-        if len(stamp) + 1 + len(prompt) > MAX_PROMPT_CHARS:
-            return prompt
         return stamp + "\n" + prompt
 
     @staticmethod
     def styled_prompt(prompt, style):
         """把全局风格追加到本次描述末尾，两种生图协议都走这一处。
 
-        风格为空时原样返回；描述本身才是这轮真正要的画面，总量超过
-        上限时只截断风格部分，保证用户描述完整。
+        风格为空时原样返回；写多长就追加多长，不做截断。
         """
         style = (style or "").strip()
         if not style:
             return prompt
-        room = MAX_PROMPT_CHARS - len(prompt) - 1
-        if room <= 0:
-            return prompt
-        return prompt + "\n" + style[:room]
+        return prompt + "\n" + style
 
     @staticmethod
     def _retryable_image_error(exc):
@@ -1714,15 +1706,15 @@ class ImageSettings:
         return Path(filename), self.revised(payload)
 
     def prompt_body(self, values, guarded):
-        limit = guarded.get("limits", {}).get("total_hard", MAX_PROMPT_CHARS)
-        timed = self.timed_prompt(guarded["prompt"], values.get("follow_server_time", False))
-        if len(timed) > limit:
-            raise PromptReviewError("prompt_too_long", "描述和时间信息过长，需要缩短画面描述。")
-        # 总长只裁全局风格，永远不静默截断用户画面描述。
-        style = values.get("style_prompt", "")[:max(0, limit - len(timed) - 1)]
-        body = self.styled_prompt(timed, style)
-        # 长度口径取实际发送文本，包含截断后的风格与时间，而非配置原长。
-        guarded["time_len"] = len(timed) - len(guarded["prompt"])
+        texts = (guarded.get("request_text"), guarded.get("original"), guarded.get("prompt"))
+        card = IMAGE_CHARACTER_CARD if any(
+            is_character_image_request(text) for text in texts) else ""
+        core = (card + "\n" if card else "") + guarded["prompt"]
+        timed = self.timed_prompt(core, values.get("follow_server_time", False))
+        body = self.styled_prompt(timed, values.get("style_prompt", ""))
+        # 长度口径取实际发送文本；不截断、不压缩。
+        guarded["time_len"] = len(timed) - len(core)
+        guarded["card_len"] = len(card)
         guarded["style_len"] = max(0, len(body) - len(timed) - 1)
         return body
 

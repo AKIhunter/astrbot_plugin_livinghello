@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from images.guard_image_contract import IMAGE_CHARACTER_CARD
 from images.guard_image_prompt import ImagePromptMapping, PromptReviewError, substitutions
 from images.guard_image_settings import DEFAULTS, ImageSettings
 from reply.guard_native_reply import NativeReplyError
@@ -119,10 +120,9 @@ class MappingTests(unittest.TestCase):
                 ImagePromptMapping.validate_table({"version": 1, "rules": [
                     {"id": "bad", "type": "regex", "pattern": regex, "to": "cat"}]})
 
-    def test_length_limit_is_explicit_and_can_be_disabled(self):
-        with self.assertRaises(PromptReviewError) as error:
-            self.apply("猫" * 501)
-        self.assertEqual(error.exception.kind, "prompt_too_long")
+    def test_no_artificial_length_limit(self):
+        prompt = "猫" * 501
+        self.assertEqual(self.apply(prompt)["prompt"], prompt)
         self.values["prompt_guard_enabled"] = False
         self.assertEqual(self.apply("猫" * 4000)["prompt"], "猫" * 4000)
 
@@ -178,10 +178,11 @@ class MappingTests(unittest.TestCase):
                                                      "standing blue blouse", proposal)
                 self.assertNotEqual(result["status"], "ready")
 
-    def test_shortening_has_no_reusable_rule(self):
+    def test_shortened_prompt_is_ignored_and_never_compresses(self):
         recipe = self.mapping.prepare_repair(self.values, self.connection, "猫" * 501,
                                             {"changes_scene": False, "shortened_prompt": "猫"})
-        self.assertEqual((recipe["prompt"], recipe["candidates"]), ("猫", []))
+        self.assertEqual(recipe["status"], "noop")
+        self.assertNotIn("prompt", recipe)
 
     def test_simultaneous_replacements_do_not_cascade(self):
         self.assertEqual(substitutions("cat kitty", [{"from": "cat", "to": "kitty"},
@@ -216,13 +217,14 @@ class MappingTests(unittest.TestCase):
                 if allowed:
                     self.assertEqual(self.apply(prompt, repair=repair)["prompt"], prompt.replace(source, target))
 
-    def test_shortening_cannot_drop_protected_scene_details(self):
+    def test_shortened_prompt_is_ignored_for_protected_scene_details(self):
         for detail in ("standing", "kneeling", "18 year old", "not nude"):
             with self.subTest(detail=detail):
                 prompt = detail + " 猫" * 260
                 repair = self.mapping.prepare_repair(self.values, self.connection, prompt,
                     {"changes_scene": False, "shortened_prompt": "cat"})
-                self.assertEqual(repair["status"], "review")
+                self.assertEqual(repair["status"], "noop")
+                self.assertNotIn("prompt", repair)
 
     def test_legacy_learned_pose_change_is_not_reused_or_deleted(self):
         scope = self.mapping.scope(self.values, self.connection)
@@ -271,11 +273,12 @@ class MappingTests(unittest.TestCase):
         self.assertNotIn(private, policy["warning"])
         self.assertNotIn(private, "".join(logs.output))
 
-    def test_malformed_limits_and_encoding_do_not_break_reload(self):
+    def test_legacy_limits_are_ignored_and_encoding_errors_still_show(self):
         for limits in (None, [], "wrong", True):
             with self.subTest(limits=limits):
                 self.table([], limits=limits)
-                self.assertEqual(self.mapping.policy(self.values, self.connection)["load_status"], "invalid")
+                self.assertEqual(self.mapping.policy(self.values, self.connection)["load_status"],
+                                 "loaded")
         for kind in ([], {}, None):
             with self.subTest(kind=kind):
                 self.table([{"id": "bad", "type": kind}])
@@ -318,12 +321,11 @@ class MappingGenerationTests(unittest.IsolatedAsyncioTestCase):
         output.write_bytes(b"\x89PNG\r\n\x1a\nfixture")
         self.service._request = AsyncMock(return_value=(output, ""))
 
-    async def test_long_description_is_rejected_before_quota(self):
+    async def test_long_description_is_not_rejected(self):
         event = Event()
         await self.service.generate(event, "猫" * 501, _execute=True)
-        self.assertEqual(event.get_extra("_livinghello_image_failure")["kind"], "prompt_too_long")
-        self.assertEqual(self.service.used(), 0)
-        self.service._request.assert_not_awaited()
+        self.assertIsNone(event.get_extra("_livinghello_image_failure"))
+        self.service._request.assert_awaited()
 
     async def test_repaired_generation_records_only_valid_success(self):
         recipe = self.service.prepare_prompt_repair("blue blouse",
@@ -337,47 +339,46 @@ class MappingGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((pending["original_prompt"], pending["effective_prompt"]), ("blue blouse", "blue shirt"))
         self.assertEqual(self.service.used(), 0)
 
-    async def test_style_total_limit_keeps_entire_description(self):
+    async def test_style_is_appended_fully_without_truncation(self):
         self.service.values["style_prompt"] = "风" * 1000
         event = Event()
-        await self.service.generate(event, "猫" * 500, _execute=True)
+        await self.service.generate(event, "恰比" + "猫" * 500, _execute=True)
         guarded = event.get_extra("_livinghello_prompt_guard")
-        self.assertEqual(len(guarded["styled_prompt"]), 900)
-        self.assertTrue(guarded["styled_prompt"].startswith("猫" * 500 + "\n"))
+        self.assertTrue(guarded["styled_prompt"].startswith(IMAGE_CHARACTER_CARD + "\n"))
+        self.assertIn("恰比" + "猫" * 500, guarded["styled_prompt"])
+        self.assertTrue(guarded["styled_prompt"].endswith("\n" + "风" * 1000))
+        self.assertGreater(len(guarded["styled_prompt"]), 1500)
+        self.assertEqual(guarded["style_len"], 1000)
 
-    async def test_trace_lengths_use_actual_style_after_truncation(self):
+    async def test_trace_lengths_use_full_style_and_card(self):
         self.service.values["style_prompt"] = "风" * 1000
+        prompt = "恰比" + "猫" * 500
         event = Event()
         with patch("images.guard_image_settings.emit") as trace:
-            await self.service.generate(event, "猫" * 500, _execute=True)
+            await self.service.generate(event, prompt, _execute=True)
         entries = [c.kwargs for c in trace.call_args_list
                    if len(c.args) > 1 and c.args[1] == "prompt_guard"]
         self.assertEqual(len(entries), 1)
-        self.assertEqual({k: entries[0][k] for k in ("desc_len", "style_len", "time_len", "total_len")},
-                         {"desc_len": 500, "style_len": 399, "time_len": 0, "total_len": 900})
-        self.assertNotIn("prompt", entries[0])
-        self.assertEqual(self.service.used(), 0)
+        guarded = event.get_extra("_livinghello_prompt_guard")
+        self.assertEqual({k: entries[0][k] for k in ("desc_len", "card_len", "style_len", "time_len")},
+                         {"desc_len": len(prompt), "card_len": len(IMAGE_CHARACTER_CARD),
+                          "style_len": 1000, "time_len": 0})
+        self.assertEqual(entries[0]["total_len"], len(guarded["styled_prompt"]))
 
-    async def test_time_overhead_reduces_shortening_budget_before_quota(self):
+    async def test_legacy_limits_do_not_block_generation(self):
         self.service.values["follow_server_time"] = True
         (self.root / "image_prompt_rules.json").write_text(json.dumps({
             "version": 1, "rules": [],
             "limits": {"desc_soft": 100, "desc_hard": 100, "total_hard": 100}}))
         policy = self.service.prompt_policy()
-        budget = 100 - len(self.service.timed_prompt("", True))
-        self.assertEqual(policy["limits"]["desc_hard"], budget)
+        self.assertNotIn("limits", policy)
         event = Event()
         await self.service.generate(event, "猫" * 100, _execute=True)
-        self.assertEqual(event.get_extra("_livinghello_image_failure")["kind"], "prompt_too_long")
-        self.assertEqual(self.service.used(), 0)
+        self.assertIsNone(event.get_extra("_livinghello_image_failure"))
+        self.service._request.assert_awaited()
         recipe = self.service.prepare_prompt_repair("猫" * 100,
-            {"changes_scene": False, "shortened_prompt": "猫" * budget}, policy["scope"])
-        self.assertEqual(recipe["status"], "ready")
-        retry = Event()
-        retry.set_extra("_livinghello_image_prompt_repair", recipe)
-        await self.service.generate(retry, "猫" * 100, _execute=True)
-        self.assertEqual(len(retry.get_extra("_livinghello_prompt_guard")["styled_prompt"]), 100)
-        self.assertEqual(self.service.used(), 0)
+            {"changes_scene": False, "shortened_prompt": "猫" * 50}, policy["scope"])
+        self.assertEqual(recipe["status"], "noop")
 
     async def test_retry_config_has_same_save_and_load_limits(self):
         for value in (-1, 11, True, 1.5):

@@ -18,8 +18,7 @@ except ImportError:
 
 CONTRACT = "livinghello.image-prompt-mapping.v1"
 MAX_PROMPT_CHARS = 4000
-LIMITS = {"desc_soft": 400, "desc_hard": 500, "total_hard": 900}
-BUILTIN = {"version": 1, "limits": LIMITS, "blocklist": [], "rules": [
+BUILTIN = {"version": 1, "blocklist": [], "rules": [
     {"id": "collar", "type": "token", "from": "neckline", "to": "collar"},
 ]}
 
@@ -102,7 +101,6 @@ class TableValidationError(ValueError):
 
 TABLE_ERRORS = {
     "table": "版本或规则列表格式不正确",
-    "limits": "长度限制格式或范围不正确",
     "blocklist": "阻断词列表格式不正确",
     "rule": "规则ID、类型或唯一性不正确",
     "token": "来源词须为1～100字的字符串，或1～20个不重复的来源词",
@@ -162,9 +160,8 @@ def substitutions(prompt, pairs):
 
 
 class ImagePromptMapping:
-    def __init__(self, directory, prompt_overhead=None, logger=logger):
+    def __init__(self, directory, logger=logger):
         self.directory = directory
-        self.prompt_overhead = prompt_overhead
         self.ledger = directory / "image_prompt_mappings.sqlite3" if directory else None
         self._stamp = None
         self._rules = copy.deepcopy(BUILTIN)
@@ -233,11 +230,6 @@ class ImagePromptMapping:
         if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
                 or not isinstance(data.get("rules"), list) or len(data["rules"]) > 200):
             raise TableValidationError("table")
-        limits = data.setdefault("limits", copy.deepcopy(LIMITS))
-        if (not isinstance(limits, dict) or set(limits) != set(LIMITS)
-                or any(type(v) is not int or not 1 <= v <= 4000 for v in limits.values())
-                or not limits["desc_soft"] <= limits["desc_hard"] <= limits["total_hard"]):
-            raise TableValidationError("limits")
         blocks = data.setdefault("blocklist", [])
         if (not isinstance(blocks, list) or len(blocks) > 100
                 or any(not isinstance(s, str) or not 1 <= len(s) <= 100 for s in blocks)):
@@ -310,15 +302,6 @@ class ImagePromptMapping:
         finally:
             db.close()
 
-    def limits(self, values, rules):
-        limits = copy.deepcopy(rules["limits"])
-        if self.prompt_overhead:
-            # 时间注入也占总长，给 LE 的压缩预算必须与实际请求一致。
-            room = max(0, limits["total_hard"] - self.prompt_overhead(values))
-            limits["desc_hard"] = min(limits["desc_hard"], room)
-            limits["desc_soft"] = min(limits["desc_soft"], limits["desc_hard"])
-        return limits
-
     def policy(self, values, connection):
         rules = self.rules(values)
         scope = self.scope(values, connection)
@@ -329,7 +312,7 @@ class ImagePromptMapping:
         return {"contract": CONTRACT, "enabled": values.get("prompt_guard_enabled", True),
                 "retry_limit": max(0, min(10, int(values.get("prompt_guard_retry_limit", 2)))),
                 "learn_enabled": values.get("prompt_guard_learn_enabled", True),
-                "limits": self.limits(values, rules), "scope": scope,
+                "scope": scope,
                 "learned_count": count, "warning": self.warning,
                 "rule_count": len(rules["rules"]) if values.get("prompt_guard_enabled", True) else 0,
                 "rules_source": self.rules_source, "load_status": self.load_status,
@@ -419,11 +402,7 @@ class ImagePromptMapping:
             prompt = substitutions(prompt, used)
             result["learned"] = used
             result["hits"].extend("learned" for _ in used)
-        limits = self.limits(values, rules)
-        if len(prompt) > limits["desc_hard"]:
-            raise PromptReviewError("prompt_too_long", "描述太长，需要保留画面要点后缩短。")
         result["prompt"] = prompt
-        result["limits"] = limits
         return result
 
     def prepare_repair(self, values, connection, prompt, proposal):
@@ -450,16 +429,6 @@ class ImagePromptMapping:
             seen.add(pair["from"].casefold())
             clean.append({"from": pair["from"], "to": pair["to"]})
         candidate = substitutions(prompt, clean)
-        shortened = proposal.get("shortened_prompt")
-        if shortened is not None:
-            # 全文压缩：只要确实更短、且在总长限制内就接受。
-            # 旧逻辑要求「原 prompt 超过 desc_hard」才允许压缩，导致
-            # 一百多字（本地能过、上游必拒）的描述没有任何自救通道。
-            if (clean or not isinstance(shortened, str) or not shortened.strip()
-                    or len(shortened.strip()) >= len(prompt)
-                    or len(shortened.strip()) > policy["limits"]["total_hard"]):
-                return {**base, "status": "invalid"}
-            candidate = shortened.strip()
         if candidate == prompt:
             return {**base, "status": "noop"}
         if not equivalent_scene(prompt, candidate):

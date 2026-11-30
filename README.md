@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.29.1-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.5-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.6-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,7 +129,7 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 
 ## 📜 更新日志
 
-**2.11.5** 群聊慢回复的垫场句改为每群随机选句，并避开该群上一句，不再固定从「我看看」开始。详见[垫场说明](docs/early-ack.md)和[更新日志](CHANGELOG.md)。
+**2.11.6** 生图提示词改为四段：时间 + 固定角色卡 + 动作/场景 + 风格；角色/自拍类才注入角色卡，并取消描述字数上限与压缩。详见[生图提示词](docs/image-prompt-mapping.md)和[更新日志](CHANGELOG.md)。
 
 ## 交流群
 LivingEmotion & LivingHello 插件鱼群（QQ 群 991350637），扫码加入：

@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.29.1-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.5-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.6-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -115,4 +115,4 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 
 ## 📜 Release notes
 
-**2.11.5** picks each group's slow-reply filler sentence at random and avoids repeating the previous one, so it no longer always starts with "我看看". See [early ack](docs/early-ack.md) and the [changelog](CHANGELOG.md).
+**2.11.6** image prompts now use four segments: time + fixed character card + action/scene + style. The card is injected only for character/selfie requests, and artificial description length caps and compression are removed. See [image prompts](docs/image-prompt-mapping.md) and the [changelog](CHANGELOG.md).

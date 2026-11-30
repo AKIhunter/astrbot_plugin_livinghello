@@ -13,8 +13,9 @@ from unittest.mock import AsyncMock, patch
 
 from astrbot.api.message_components import Image, Plain
 from main import Main
+from images.guard_image_contract import IMAGE_CHARACTER_CARD
 from images.guard_image_failure import ImageRequestError
-from images.guard_image_settings import (DEFAULTS, MAX_PROMPT_CHARS, STYLE_MAX_CHARS,
+from images.guard_image_settings import (DEFAULTS, MAX_PROMPT_CHARS,
                                          ImageQuotaError, ImageSettings, MAX_IMAGE_BYTES)
 from images.guard_promise_image import REPAIR_INSTRUCTION
 from reply.guard_native_reply import NativeReplyError
@@ -519,37 +520,73 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status, 503)
         self.assertIn("不可读", str(raised.exception))
 
-    async def test_style_prompt_saves_reloads_and_rejects_oversize(self):
+    async def test_style_prompt_saves_reloads_and_accepts_long_text(self):
         await self.service.save(self.body(style_prompt="统一水彩风格"))
         replacement = ImageSettings(self.plugin)
         self.assertEqual(replacement.values["style_prompt"], "统一水彩风格")
-        with self.assertRaises(NativeReplyError):
-            await self.service.save(self.body(style_prompt="风" * (STYLE_MAX_CHARS + 1)))
+        await self.service.save(self.body(style_prompt="风" * 5000))
+        self.assertEqual(ImageSettings(self.plugin).values["style_prompt"], "风" * 5000)
         with self.assertRaises(NativeReplyError):
             await self.service.save(self.body(style_prompt=False))
 
-    def test_style_prompt_is_appended_after_description_with_length_guard(self):
+    def test_style_prompt_is_appended_without_truncation(self):
         self.assertEqual(ImageSettings.styled_prompt("画猫", ""), "画猫")
         self.assertEqual(ImageSettings.styled_prompt("画猫", "   "), "画猫")
         self.assertEqual(ImageSettings.styled_prompt("画猫", " 水彩 "), "画猫\n水彩")
-        # 描述本身过长时保持原样，不因为风格再被截断。
         oversized = "猫" * MAX_PROMPT_CHARS
-        self.assertEqual(ImageSettings.styled_prompt(oversized, "水彩"), oversized)
-        # 合计超限只截断风格，用户描述完整保留。
-        combined = ImageSettings.styled_prompt("猫" * (MAX_PROMPT_CHARS - 2), "风" * STYLE_MAX_CHARS)
-        self.assertTrue(combined.startswith("猫" * (MAX_PROMPT_CHARS - 2) + "\n"))
-        self.assertEqual(len(combined), MAX_PROMPT_CHARS)
+        self.assertEqual(ImageSettings.styled_prompt(oversized, "水彩"),
+                         oversized + "\n水彩")
+        combined = ImageSettings.styled_prompt("猫" * 10, "风" * 5000)
+        self.assertEqual(combined, "猫" * 10 + "\n" + "风" * 5000)
 
-    def test_follow_server_time_is_prepended_and_skipped_near_limit(self):
+    def test_prompt_body_is_time_card_action_style(self):
+        body = self.service.prompt_body(
+            {"follow_server_time": False, "style_prompt": "水彩"},
+            {"prompt": "恰比坐在窗边看书"})
+        self.assertEqual(body, IMAGE_CHARACTER_CARD + "\n恰比坐在窗边看书\n水彩")
+        self.assertIn("人类的耳朵", body)
+        self.assertIn("一对白龙犄角", body)
+        self.assertNotIn("不要鱼鳍", body)
+        timed = self.service.prompt_body(
+            {"follow_server_time": True, "style_prompt": ""},
+            {"prompt": "恰比坐在窗边看书"})
+        self.assertTrue(timed.startswith("当前服务器时间："))
+        self.assertTrue(timed.endswith(IMAGE_CHARACTER_CARD + "\n恰比坐在窗边看书"))
+
+    def test_character_card_only_for_character_or_selfie_requests(self):
+        from images.guard_image_contract import is_character_image_request
+
+        def build(prompt, request_text=None):
+            guarded = {"prompt": prompt}
+            if request_text is not None:
+                guarded["request_text"] = request_text
+            return self.service.prompt_body(
+                {"follow_server_time": False, "style_prompt": ""}, guarded)
+
+        plain = "写实生活照，一只橘猫坐在窗台"
+        self.assertEqual(build(plain), plain)
+        self.assertNotIn(IMAGE_CHARACTER_CARD, build(plain))
+        self.assertFalse(is_character_image_request("画一只猫"))
+        self.assertFalse(is_character_image_request("画你的猫"))
+        for text in ("自拍", "恰比", "画我", "画一张自拍"):
+            with self.subTest(text=text):
+                self.assertTrue(is_character_image_request(text))
+                self.assertTrue(build(text).startswith(IMAGE_CHARACTER_CARD))
+        self.assertNotIn(IMAGE_CHARACTER_CARD, build("一只猫", request_text="画一只猫"))
+        self.assertTrue(build("写实生活照", request_text="来张自拍").startswith(IMAGE_CHARACTER_CARD))
+
+    def test_follow_server_time_is_always_prepended(self):
         now = datetime(2026, 11, 16, 20, 30)
         self.assertEqual(ImageSettings.timed_prompt("画猫", False, now), "画猫")
         self.assertEqual(
             ImageSettings.timed_prompt("画猫", True, now),
             "当前服务器时间：2026年11月16日 20:30（星期一）。"
             "请按这个时间理解现实中的昼夜、季节和节日。\n画猫")
-        # 描述接近上限时跳过注入，保证用户原描述完整。
-        oversized = "猫" * (MAX_PROMPT_CHARS - 10)
-        self.assertEqual(ImageSettings.timed_prompt(oversized, True, now), oversized)
+        oversized = "猫" * (MAX_PROMPT_CHARS + 10)
+        self.assertEqual(
+            ImageSettings.timed_prompt(oversized, True, now),
+            "当前服务器时间：2026年11月16日 20:30（星期一）。"
+            "请按这个时间理解现实中的昼夜、季节和节日。\n" + oversized)
 
     async def test_follow_server_time_saves_and_rejects_non_bool(self):
         await self.service.save(self.body(follow_server_time=True))
@@ -863,25 +900,26 @@ class ImageHttpTests(unittest.IsolatedAsyncioTestCase):
     async def test_style_prompt_reaches_both_generation_protocols(self):
         values={**self.service.values,"style_prompt":"统一水彩风格"}
         connection=(self.base,"local-fixture-key","image-model")
-        await ImageSettings._request(self.service,values,connection,"画猫",None)
+        await ImageSettings._request(self.service,values,connection,"恰比画猫",None)
         values={**values,"protocol":"chat_images"}
-        await ImageSettings._request(self.service,values,connection,"画猫",
+        await ImageSettings._request(self.service,values,connection,"恰比画猫",
                                      (self.output.read_bytes(),"image/png"))
-        self.assertEqual(self.received[0][1]["prompt"],"画猫\n统一水彩风格")
+        expected = IMAGE_CHARACTER_CARD + "\n恰比画猫\n统一水彩风格"
+        self.assertEqual(self.received[0][1]["prompt"], expected)
         self.assertEqual(self.received[1][1]["messages"][0]["content"][0]["text"],
-                         "画猫\n统一水彩风格")
+                         expected)
 
     async def test_follow_server_time_reaches_both_generation_protocols(self):
         values={**self.service.values,"follow_server_time":True}
         connection=(self.base,"local-fixture-key","image-model")
-        await ImageSettings._request(self.service,values,connection,"画猫",None)
+        await ImageSettings._request(self.service,values,connection,"恰比画猫",None)
         values={**values,"protocol":"chat_images"}
-        await ImageSettings._request(self.service,values,connection,"画猫",
+        await ImageSettings._request(self.service,values,connection,"恰比画猫",
                                      (self.output.read_bytes(),"image/png"))
         for prompt in (self.received[0][1]["prompt"],
                        self.received[1][1]["messages"][0]["content"][0]["text"]):
             self.assertTrue(prompt.startswith("当前服务器时间："))
-            self.assertTrue(prompt.endswith("\n画猫"))
+            self.assertTrue(prompt.endswith(IMAGE_CHARACTER_CARD + "\n恰比画猫"))
 
     async def test_trace_counts_real_http_api_and_successful_image_delivery(self):
         from observability.guard_request_trace import RequestTrace, ID_KEY

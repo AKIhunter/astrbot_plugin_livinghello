@@ -1,5 +1,26 @@
 """生图工具的固定说明；独立导入，避免依赖可选提示词面板。"""
 
+IMAGE_CHARACTER_CARD = (
+    "你是「恰比」22岁人类女大学生，甜美的东亚面貌，银白色长发、淡紫色眼眸、人类的耳朵，"
+    "身材丰满但是无赘肉、一对白龙犄角、宽大的龙翼，以及覆有白鳞的龙尾。"
+    "喜欢的颜色是白色与浅薰衣草紫，珍珠白、银色、淡紫和浅蓝为主色调。"
+)
+
+# 只有角色/自拍类请求才注入角色卡；普通物体和场景不带人物设定。
+CHARACTER_IMAGE_TRIGGERS = (
+    "自拍", "自画像", "画我", "画个我", "画一个我", "画一下我",
+    "拍我", "拍个我", "拍一张我", "我的自拍", "我的样子", "我的照片",
+    "我长什么样", "你的自拍", "你的样子", "你的照片", "你的长相",
+    "你长什么样", "恰比", "白龙娘", "合照", "出镜", "露脸", "本尊",
+    "selfie", "draw me", "paint me", "portrait of me", "picture of me",
+    "myself", "chabi", "white dragon girl", "your look", "your appearance",
+)
+
+
+def is_character_image_request(text):
+    value = (text or "").casefold()
+    return any(trigger.casefold() in value for trigger in CHARACTER_IMAGE_TRIGGERS)
+
 IMAGE_CONTRACT = (
     "生图需求必须先调用livinghello_generate_image取得本轮决定，"
     "然后才给承接或婉拒的文字；工具决定前不要承诺会画。"
@@ -13,7 +34,7 @@ IMAGE_PREPARED = (
     "图片会在你这句话之后自动跟上，请勿再调用本工具。"
 )
 IMAGE_DESCRIPTION = (
-    "根据本次用户请求生成或编辑一张图片，图片会自动跟上；"
+    "根据本次用户请求生成或编辑图片，数量按对方要求决定，图片会自动跟上；"
     "根据当前语境、人设和情绪，用一句简短自然的话承接需求，不套用固定话术。"
     "不要提后台生成、生成过程或进度，也不要描述画面细节或声称看不到图、发不了图。"
     "用户说「画一张」「拍一张」、描述某个画面长什么样、或让你以某个形象出镜时都可以调用；"
