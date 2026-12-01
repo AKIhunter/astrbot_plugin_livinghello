@@ -24,7 +24,59 @@ def seeded(seed=20261130):
     return patch("main.random", random.Random(seed))
 
 
+def fragment(text):
+    return {
+        "text": text, "images": [], "mention_targets": [],
+        "sender_name": "tester", "sender_id": "tester", "message_id": "m1",
+    }
+
+
 class EarlyAckTest(unittest.IsolatedAsyncioTestCase):
+    async def test_name_call_with_fragments_arms_early_ack(self):
+        provider = FakeProvider("不应触发参与判定")
+        guard = plugin(gate_config(
+            bot_names=["恰比姐"],
+            reply_early_ack_texts=["我看看"],
+            reply_early_ack_seconds=0.001,
+            reply_early_ack_cooldown_seconds=0,
+        ), provider)
+        guard.context.send_message = send = AsyncMock()
+        event = GateEvent(text="恰比姐在吗")
+        event.is_at_or_wake_command = True
+        event.set_extra("_at_guard_fragments", [fragment("恰比姐在吗")])
+        req = SimpleNamespace(extra_user_content_parts=[], contexts=[])
+
+        await guard.guard_llm_request(event, req)
+
+        self.assertTrue(guard._starts_with_bot_name("恰比姐在吗"))
+        self.assertFalse(event.stopped)
+        self.assertEqual(provider.calls, 0)
+        self.assertEqual(guard.engine.log.recent(1)[0]["reason"], "wake")
+        task = event.get_extra("_livinghello_early_ack")
+        self.assertIsNotNone(task)
+        await task
+        send.assert_awaited_once()
+        self.assertIn(send.await_args.args[1].chain[0].text, schema_texts())
+
+    async def test_name_call_with_fragments_respects_group_cooldown(self):
+        guard = plugin(gate_config(
+            bot_names=["恰比姐"],
+            reply_early_ack_seconds=0.001,
+            reply_early_ack_cooldown_seconds=3600,
+        ))
+        guard.context.send_message = AsyncMock()
+        guard.early_ack_at["1001"] = time.monotonic() - 3599
+        event = GateEvent(text="恰比姐在吗")
+        event.is_at_or_wake_command = True
+        event.set_extra("_at_guard_fragments", [fragment("恰比姐在吗")])
+        req = SimpleNamespace(extra_user_content_parts=[], contexts=[])
+
+        await guard.guard_llm_request(event, req)
+
+        self.assertFalse(event.stopped)
+        self.assertIsNone(event.get_extra("_livinghello_early_ack"))
+        self.assertEqual(guard.engine.log.recent(1)[0]["reason"], "wake")
+
     async def test_at_and_wake_share_group_random_library(self):
         provider = FakeProvider("不应触发参与判定")
         guard = plugin(gate_config(

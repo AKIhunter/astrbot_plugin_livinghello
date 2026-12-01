@@ -4,6 +4,7 @@ import json
 import time
 import unittest
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from astrbot.api.message_components import At, Image, Plain, Reply
 from input.guard_fragments import FragmentWait
@@ -409,16 +410,32 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.completion_text, "旧回复" if reason == "context_changed" else "")
                 self.assertEqual(self.provider.prompts, [])
 
-    async def test_name_call_waits_and_can_be_silenced_by_complete_intent(self):
+    async def test_name_call_fragment_bypasses_gate_and_arms_early_ack(self):
+        self.guard.config.update(
+            reply_early_ack_seconds=0.001, reply_early_ack_cooldown_seconds=0)
+        self.guard.context.send_message = AsyncMock()
+        event = await self.incoming(FragmentEvent("助手，在吗"))
+        await self.finish(event)
+        self.assertTrue(event.is_at_or_wake_command)
+        await self.judge(event)
+        self.assertFalse(event.stopped)
+        self.assertEqual(self.provider.prompts, [])
+        self.assertTrue(event.extra["_at_guard_fragment_judged"])
+        task = event.get_extra("_livinghello_early_ack")
+        self.assertIsNotNone(task)
+        await task
+        self.guard.context.send_message.assert_awaited_once()
+
+    async def test_name_call_bypasses_gate_like_at(self):
         self.guard.context.provider = SequenceProvider(output("silent", 20, True, "conversation_ended"))
         a = await self.incoming(FragmentEvent("助手，帮我看看"))
         b = await self.incoming(FragmentEvent("算了，不用回了", mid="2"), 2)
         await self.finish(a)
         await self.finish(b)
         await self.judge(b)
-        self.assertTrue(b.stopped)
-        self.assertEqual(b.extra["_at_guard_decision"]["reason"], "conversation_ended")
-        self.assertEqual(len(self.guard.context.provider.prompts), 1)
+        self.assertFalse(b.stopped)
+        self.assertEqual(self.guard.context.provider.prompts, [])
+        self.assertTrue(b.extra["_at_guard_fragment_judged"])
 
     async def test_explicit_batch_bypasses_cooldown_and_preserves_other_inflight(self):
         self.guard.last_proactive_reply["1001"] = time.monotonic()
@@ -442,7 +459,9 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         event = await self.incoming(FragmentEvent("助手，别回"))
         await self.finish(event)
         await self.judge(event)
-        self.assertTrue(event.stopped)
+        self.assertFalse(event.stopped)
+        response = SimpleNamespace(completion_text="[[ASTRBOT_NO_REPLY]]")
+        await self.guard.suppress_no_reply_and_track(event, response)
         self.assertEqual(self.guard.proactive_inflight_until["1001"], inflight)
 
     async def test_ordinary_messages_are_also_coalesced_once(self):
@@ -577,7 +596,7 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(a.components[1], image)
 
     async def test_long_earlier_text_is_not_lost_to_current_text_limit(self):
-        text = "助手，" + "背景" * 600 + "末尾关键要求"
+        text = "背景" * 600 + "末尾关键要求"
         a = await self.incoming(FragmentEvent(text))
         b = await self.incoming(FragmentEvent("请统一回答", mid="2"), 2)
         await self.finish(a)

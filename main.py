@@ -2523,10 +2523,9 @@ class Main(Star):
 
         event.set_extra("_at_guard_observation_rules", observation_rules)
 
-        # 原生@本机器人（含前面的碎片）是明确呼叫，不能被小模型误判成互聊。
+        # 原生@、称呼词和唤醒词都是明确呼叫；即使经过碎片合并，也不能再交给参与判定。
         explicit = is_group and (mentions_self or event.is_at_or_wake_command)
-        if explicit and (mentions_self or not event.get_extra("_at_guard_fragments")
-                         or event.get_extra("_at_guard_empty_mention_persona", False)):
+        if explicit:
             event.set_extra("_at_guard_fingerprint", fingerprint)
             if event.get_extra("_at_guard_fragments"):
                 # 只跳过参与判定；合并后的回复仍复核有效期和新消息撤销，不占主动槽。
@@ -2535,6 +2534,8 @@ class Main(Star):
                 event.set_extra("_at_guard_judged_revision", self.context_revision.get(group_key, 0))
             if mentions_self:
                 self.logger.info("[LivingHello] 原生@本机器人，直接进入回复流程。")
+            else:
+                self.logger.info("[LivingHello] 称呼/唤醒词明确呼叫，直接进入回复流程。")
             self._record_bypass(event, "at_call" if mentions_self else "wake")
             return
 
