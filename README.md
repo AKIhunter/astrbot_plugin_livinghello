@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.29.1-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.13-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.14-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,7 +129,7 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 
 ## 📜 更新日志
 
-**2.11.13** 判定返回 `media_unresolved` 但上下文完全没有图片时，不再报“缺少有效图片”直接静默，改为追加一次纯文字判定并按文字结论收尾；有图或声明有图但取不到图时行为不变。详见[更新日志](CHANGELOG.md)。
+**2.11.14** 重写「群消息主动判定」的设置页帮助和使用文档，用大白话说明三档区别、补判定要先过哪些门槛、私聊不受影响、补判定不发垫场句，以及成本随群消息量上升；配置项和实际行为不变。详见[更新日志](CHANGELOG.md)。
 
 ## 交流群
 LivingEmotion & LivingHello 插件鱼群（QQ 群 991350637），扫码加入：
