@@ -40,7 +40,7 @@ class Provider:
 
 class MultimodalTest(unittest.TestCase):
     def run_case(self, text=None, vision=None, main=None, images=None, memory=None,
-                 dry_run=False, current="看看这张图", **config):
+                 dry_run=False, current="看看这张图", has_images=None, **config):
         text = text or Provider(NEED_IMAGE, model="Qwen/Qwen3-8B")
         vision = vision or Provider(output())
         main = main or Provider(output(), model="gemini-2.5-flash")
@@ -67,7 +67,7 @@ class MultimodalTest(unittest.TestCase):
             is_private=False, resolve_provider=resolve_text,
             resolve_vision_provider=resolve_vision, resolve_main_provider=resolve_main,
             resolve_images=resolve_images, resolve_memory=memory, dry_run=dry_run,
-            message_meta={"has_images": bool(images)},
+            message_meta={"has_images": bool(images) if has_images is None else has_images},
         ))
         return engine, d, text, vision, main
 
@@ -87,6 +87,7 @@ class MultimodalTest(unittest.TestCase):
         _, d, text, vision, main = self.run_case()
         self.assertEqual((d.stage, d.action, d.model_calls), ("vision", "reply", 2))
         self.assertEqual(d.model, "qwen3-vl-plus::qwen3-vl-plus")
+        self.assertEqual(len(text.requests), 1)
         self.assertNotIn("image_urls", text.requests[0])
         self.assertEqual(vision.requests[0]["image_urls"], [IMAGE["url"]])
         self.assertEqual(len(main.requests), 0)
@@ -182,8 +183,29 @@ class MultimodalTest(unittest.TestCase):
         self.assertEqual(d.reason, "parse_error")
         self.assertEqual(len(vision.requests) + len(main.requests), 0)
 
-    def test_missing_image_does_not_call_visual_models(self):
-        _, d, _, vision, main = self.run_case(images=[])
+    def test_missing_image_falls_back_to_text_judgment(self):
+        text = Provider(NEED_IMAGE, output("reply", 90, True, "directed"),
+                        model="Qwen/Qwen3-8B")
+        _, d, text, vision, main = self.run_case(images=[], text=text)
+        self.assertEqual((d.stage, d.action), ("text", "reply"))
+        self.assertEqual(len(text.requests), 2)
+        self.assertEqual(len(vision.requests) + len(main.requests), 0)
+        self.assertEqual(d.attempts[0].get("route_note"), "media_unresolved_without_image")
+        self.assertIn("没有任何可用图片", text.requests[1]["prompt"])
+        self.assertNotEqual(d.reason, "image_unavailable")
+
+    def test_missing_image_fallback_can_still_silence(self):
+        text = Provider(NEED_IMAGE, output("silent", 12, True, "others_talking"),
+                        model="Qwen/Qwen3-8B")
+        _, d, text, vision, main = self.run_case(images=[], text=text)
+        self.assertEqual((d.stage, d.action, d.reason),
+                         ("text", "silence", "others_talking"))
+        self.assertEqual(len(text.requests), 2)
+        self.assertEqual(len(vision.requests) + len(main.requests), 0)
+        self.assertNotEqual(d.reason, "image_unavailable")
+
+    def test_image_reference_without_resolved_image_still_unavailable(self):
+        _, d, _, vision, main = self.run_case(images=[], has_images=True)
         self.assertEqual(d.reason, "image_unavailable")
         self.assertEqual(len(vision.requests) + len(main.requests), 0)
 

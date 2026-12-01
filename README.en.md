@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.29.1-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.12-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.13-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -115,4 +115,4 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 
 ## 📜 Release notes
 
-**2.11.12** treats a group call by the bot's name as an explicit call even after fragment merging, entering the reply flow and arming the early acknowledgment just like an `@`; the per-group one-hour cooldown still applies. See the [changelog](CHANGELOG.md).
+**2.11.13** no longer reports "missing valid image" and goes silent when the classifier returns `media_unresolved` but the context has no images at all; it runs one text-only judgment and uses that result. Image-present behavior is unchanged. See the [changelog](CHANGELOG.md).

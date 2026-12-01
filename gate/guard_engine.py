@@ -1538,38 +1538,61 @@ class GateEngine:
                     except Exception:
                         images = []
                 if not images:
-                    raise GateFailure("image_unavailable")
-                image_sources = [
-                    {key: str(item.get(key, ""))[:100]
-                     for key in ("source", "sender_id", "message_id", "age_seconds")}
-                    for item in images
-                ]
-                prompt = self._build_prompt(
-                    context_lines=context_lines, current_text=(current_text or "")[:800],
-                    bot_line=bot_line, is_private=is_private, message_meta=message_meta,
-                    memory_lines=list(memory_lines), image_sources=image_sources)
-                stage = "vision"
-                try:
-                    target = await resolve_target(resolve_vision_provider)
-                    raw, parsed = await classify(prompt)
-                    raw, parsed = await ground_once(raw, parsed)
-                except GateFailure as exc:
-                    if str(exc) in {"budget", "vision_budget", "deadline"}:
-                        raise
-                    # 正常silent/未看懂属于有效结论，只有接口或协议异常才兜底。
-                    if not attempts or attempts[-1]["stage"] != "vision":
-                        attempts.append({"stage": "vision", "model": self.vision_label(),
-                                         "status": str(exc), "ms": 0})
-                    if not self.main_fallback_enabled():
-                        raise
-                    stage = "main_fallback"
-                    previous = target
-                    target = await resolve_target(resolve_main_provider)
-                    if (target.label == previous.label or
-                            target.provider is previous.provider and target.model == previous.model):
-                        raise GateFailure("fallback_same_model")
-                    raw, parsed = await classify(prompt)
-                    raw, parsed = await ground_once(raw, parsed)
+                    # 文字模型有时会在完全没有图片依赖的群聊里误报
+                    # media_unresolved。上下文确实没有任何图片时，这不是
+                    # “缺少有效图片”错误，退回纯文字判定一次再收尾。
+                    if has_images or available_sources or cached:
+                        raise GateFailure("image_unavailable")
+                    attempts[-1]["route_note"] = "media_unresolved_without_image"
+                    text_only_prompt = prompt + (
+                        "\n\n[补充] 本轮没有任何可用图片，确实无法看图。"
+                        "不要输出 media_unresolved，也不要请求 need_vision；"
+                        "请仅根据以上文字、流水和上一句判断是否参与。")
+                    try:
+                        raw, parsed = await classify(text_only_prompt)
+                        raw, parsed = await ground_once(raw, parsed)
+                        retry_payload = parse_gate(raw).payload or {}
+                        if (parsed[4] == "media_unresolved"
+                                or retry_payload.get("need_vision") is True):
+                            # 二次仍索要图片时保留文字结论，不再进入视觉分支。
+                            attempts[-1]["route_note"] = "text_only_still_media_unresolved"
+                    except GateFailure:
+                        # 二次文字判定失败时保留首轮文字结论，不能退回
+                        # image_unavailable 把普通文字轮次误报成缺图。
+                        attempts[-1]["route_note"] = "text_only_retry_failed"
+                    need_vision = False
+                if need_vision:
+                    image_sources = [
+                        {key: str(item.get(key, ""))[:100]
+                         for key in ("source", "sender_id", "message_id", "age_seconds")}
+                        for item in images
+                    ]
+                    prompt = self._build_prompt(
+                        context_lines=context_lines, current_text=(current_text or "")[:800],
+                        bot_line=bot_line, is_private=is_private, message_meta=message_meta,
+                        memory_lines=list(memory_lines), image_sources=image_sources)
+                    stage = "vision"
+                    try:
+                        target = await resolve_target(resolve_vision_provider)
+                        raw, parsed = await classify(prompt)
+                        raw, parsed = await ground_once(raw, parsed)
+                    except GateFailure as exc:
+                        if str(exc) in {"budget", "vision_budget", "deadline"}:
+                            raise
+                        # 正常silent/未看懂属于有效结论，只有接口或协议异常才兜底。
+                        if not attempts or attempts[-1]["stage"] != "vision":
+                            attempts.append({"stage": "vision", "model": self.vision_label(),
+                                             "status": str(exc), "ms": 0})
+                        if not self.main_fallback_enabled():
+                            raise
+                        stage = "main_fallback"
+                        previous = target
+                        target = await resolve_target(resolve_main_provider)
+                        if (target.label == previous.label or
+                                target.provider is previous.provider and target.model == previous.model):
+                            raise GateFailure("fallback_same_model")
+                        raw, parsed = await classify(prompt)
+                        raw, parsed = await ground_once(raw, parsed)
         except GateFailure as exc:
             if not attempts or attempts[-1]["stage"] != stage:
                 attempts.append({"stage": stage, "model": "", "status": str(exc), "ms": 0})

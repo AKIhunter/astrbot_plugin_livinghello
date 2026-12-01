@@ -1,5 +1,18 @@
 # 更新日志
 
+## 2.11.13 - 2026-12-01
+
+### 🐛 修复
+
+- 判定返回 `media_unresolved` 但上下文完全没有图片时，不再抛 `image_unavailable` 直接静默；改为追加一次“本轮无图、只按文字判断”的复判，并按复判结果收尾。
+- 复判仍返回 `media_unresolved`、或复判失败时，保留文字结论；不再把普通文字轮次误报成“缺少有效图片”。
+- 上下文有图、声明有图但取不到图时，仍保持原视觉链路和 `image_unavailable` 行为不变。
+- 两次文字判定分别记录 `media_unresolved_without_image`、`text_only_still_media_unresolved` 或 `text_only_retry_failed` 路由备注，便于控制台核对。
+
+### ✅ 验证
+
+- 离线全量 1,257 项，1 项基线已存在失败（`test_prompt_mapping_failure_is_known_before_ack`），新增失败 0；49 项跳过。
+
 ## 2.11.12 - 2026-12-01
 
 ### 🐛 修复

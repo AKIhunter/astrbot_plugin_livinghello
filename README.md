@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.29.1-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.12-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.13-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,7 +129,7 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 
 ## 📜 更新日志
 
-**2.11.12** 群聊里用机器人称呼词明确呼叫时，即使经过碎片合并，也与 `@` 同等直接进入回复流程并触发垫场；垫场仍受每群 1 小时冷却约束。详见[更新日志](CHANGELOG.md)。
+**2.11.13** 判定返回 `media_unresolved` 但上下文完全没有图片时，不再报“缺少有效图片”直接静默，改为追加一次纯文字判定并按文字结论收尾；有图或声明有图但取不到图时行为不变。详见[更新日志](CHANGELOG.md)。
 
 ## 交流群
 LivingEmotion & LivingHello 插件鱼群（QQ 群 991350637），扫码加入：
