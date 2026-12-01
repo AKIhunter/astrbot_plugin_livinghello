@@ -16,10 +16,12 @@ from astrbot.api.message_components import At, Plain, Reply
 try:
     from ..observability.guard_request_trace import emit, TRACE_KEY
     from .guard_reply_health import KEY as HEALTH_KEY, send_accepted
+    from .guard_reply_merge import remove_tool_step_texts
     from .guard_turn_output import LOCAL_REPLY, reply_body
 except ImportError:
     from observability.guard_request_trace import emit, TRACE_KEY
     from reply.guard_reply_health import KEY as HEALTH_KEY, send_accepted
+    from reply.guard_reply_merge import remove_tool_step_texts
     from reply.guard_turn_output import LOCAL_REPLY, reply_body
 try:
     from .guard_thinking_filter import strip_thinking_chain
@@ -551,7 +553,15 @@ class ReplyDelivery:
                     if health_row and health_row["model_done"]:
                         # 生成器完全耗尽之后才认领；工具直接发送不继承该标记。
                         full._livinghello_reply_token = health_row["token"]
-                    if event.get_extra(OWNER_KEY) == "at_guard":
+                    if (event.get_extra(OWNER_KEY) == "at_guard"
+                            or event.get_extra("_livinghello_reply_approved")):
+                        removed = remove_tool_step_texts(
+                            full.chain, event.get_extra("_livinghello_tool_step_texts"))
+                        if removed:
+                            emit(event, "turn_output", "success", reason="tool_step_text_removed",
+                                 source="stream", removed=removed)
+                        if not full.chain:
+                            return
                         expression = getattr(self, "expression", None)
                         if expression:
                             expression.clean_chain(full, event)

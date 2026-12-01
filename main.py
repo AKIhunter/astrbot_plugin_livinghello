@@ -25,9 +25,10 @@ try:  # 作为插件包加载时走相对导入
     from .gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from .images.guard_image_cache import ImageObservationCache
     from .images.guard_media import image_target
-    from .reply.guard_reply_delivery import ReplyDelivery
+    from .reply.guard_reply_delivery import OWNER_KEY, ReplyDelivery
     from .reply.guard_reply_health import ReplyHealth, safe_excerpt, tool_result_delivered
     from .reply.guard_reply_fallback import ReplyFallback, find_current_runner
+    from .reply.guard_reply_merge import remove_tool_step_texts
     from .reply.guard_turn_output import IMAGE_INTENT, LOCAL_REPLY, TurnOutput, reply_body
     from .input.guard_history_view import HistoryView
     from .reply.guard_reasoning_retry import ReasoningRetry
@@ -63,9 +64,10 @@ except ImportError:  # 单文件调试兜底
     from gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from images.guard_image_cache import ImageObservationCache
     from images.guard_media import image_target
-    from reply.guard_reply_delivery import ReplyDelivery
+    from reply.guard_reply_delivery import OWNER_KEY, ReplyDelivery
     from reply.guard_reply_health import ReplyHealth, safe_excerpt, tool_result_delivered
     from reply.guard_reply_fallback import ReplyFallback, find_current_runner
+    from reply.guard_reply_merge import remove_tool_step_texts
     from reply.guard_turn_output import IMAGE_INTENT, LOCAL_REPLY, TurnOutput, reply_body
     from input.guard_history_view import HistoryView
     from reply.guard_reasoning_retry import ReasoningRetry
@@ -1666,6 +1668,27 @@ class Main(Star):
     async def trace_agent_done(self, event, run_context, response):
         if self._is_onebot_poke(event):
             return
+        # 工具调用旁的正文只是模型草稿；只取最近一条 user 之后的本轮消息，发送前统一移除。
+        tool_texts = []
+        for message in reversed(getattr(run_context, "messages", None) or ()):
+            if getattr(message, "role", "") == "user":
+                break
+            if (getattr(message, "role", "") != "assistant"
+                    or not getattr(message, "tool_calls", None)):
+                continue
+            content = getattr(message, "content", None)
+            if isinstance(content, str):
+                text = content.strip()
+            else:
+                text = "".join(
+                    str(getattr(part, "text", "") or "")
+                    for part in content or () if isinstance(part, TextPart)).strip()
+            if text and text not in tool_texts:
+                tool_texts.append(text)
+        if tool_texts:
+            event.set_extra("_livinghello_tool_step_texts", tool_texts)
+            emit(event, "turn_output", "success",
+                 reason="tool_step_text_recorded", count=len(tool_texts))
         runner = event.get_extra("_livinghello_turn_output_runner")
         if runner is not None and runner.run_context is run_context:
             self._turn_output().release(runner)
@@ -3337,9 +3360,18 @@ class Main(Star):
     async def deduplicate_before_decoration(self, event: AstrMessageEvent):
         if self._is_onebot_poke(event):
             return
+        # 工具调用旁的正文不能进入公开气泡；在装饰插件合并 Plain 之前先按原文移除。
+        result = event.get_result()
+        if result is not None and (event.get_extra(OWNER_KEY) == "at_guard"
+                                   or event.get_extra("_livinghello_reply_approved")):
+            removed = remove_tool_step_texts(
+                result.chain, event.get_extra("_livinghello_tool_step_texts"))
+            if removed:
+                emit(event, "turn_output", "success", reason="tool_step_text_removed",
+                     source="decoration", removed=removed)
         # 表情等插件会合并相邻 Plain；必须在来源边界消失前比较本轮正文。
         # 这里只去重，分段仍在最终复核处执行，以包含 LE 追加的晚安。
-        self.segments.deduplicate(event, event.get_result())
+        self.segments.deduplicate(event, result)
 
     @filter.on_decorating_result(priority=-maxsize)
     async def recheck_before_send(self, event: AstrMessageEvent):
@@ -3363,6 +3395,13 @@ class Main(Star):
         result = event.get_result()
         if result is not None and await self._reply_health().suppress_native_error(event, result):
             return
+        if result is not None and (event.get_extra(OWNER_KEY) == "at_guard"
+                                   or event.get_extra("_livinghello_reply_approved")):
+            removed = remove_tool_step_texts(
+                result.chain, event.get_extra("_livinghello_tool_step_texts"))
+            if removed:
+                emit(event, "turn_output", "success", reason="tool_step_text_removed",
+                     source="recheck", removed=removed)
         if result is not None and hasattr(result, "is_llm_result"):
             local = TurnOutput.decoration_owner(event, result)
             # 差分裁剪必须在分段之前：分段后思考会被切成多条气泡，
@@ -3380,7 +3419,9 @@ class Main(Star):
                              source="reasoning_diff", removed=_removed)
             except Exception as exc:
                 self.logger.warning("[LivingHello] reasoning 差分失败: %r", exc)
-            self.segments.prepare(event, result, single_bubble=local is not None)
+            # 工具回合只剩一句短承接时不再按逗号切，避免口吃式多气泡。
+            self.segments.prepare(event, result, single_bubble=(
+                local is not None or bool(event.get_extra("_livinghello_tool_step_texts"))))
             await self.expression.decorate(event, result)
             if local is not None:
                 local["rendered"] = reply_body(result.chain)

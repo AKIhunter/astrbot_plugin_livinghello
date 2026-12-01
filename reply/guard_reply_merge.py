@@ -1,6 +1,7 @@
 """同一轮相邻模型正文去重；比较聊天标点与空白，保留首份原文。"""
 from __future__ import annotations
 
+from copy import copy
 import re
 
 from astrbot.api.message_components import Plain
@@ -91,6 +92,51 @@ def merge_text_parts(parts):
                 if key and unit.strip().endswith(tuple(_ENDS)):
                     seen_units.setdefault(key[0], set()).add(key)
     return ("\n\n" if deduplicated else "").join(merged)
+
+
+def remove_tool_step_texts(chain, texts):
+    """移除本轮工具调用旁的正文，返回移除的文本块数量。
+
+    若移除后一个 Plain 都不剩，则保持原链不变，避免整轮回复变成静默。
+    """
+    values = [str(text).strip() for text in texts or () if str(text).strip()]
+    keys = {_key(value) for value in values}
+    if not chain or not keys:
+        return 0
+    kept, removed = [], 0
+    for component in chain:
+        if not isinstance(component, Plain):
+            kept.append(component)
+            continue
+        replacement, changed = component.text, False
+        while True:
+            stripped = replacement.strip()
+            if not stripped:
+                break
+            if _key(stripped) in keys:
+                replacement, removed, changed = "", removed + 1, True
+                continue
+            prefix = next((value for value in values if stripped.startswith(value)), None)
+            if prefix is not None:
+                replacement = stripped[len(prefix):].lstrip("\n\r ")
+                removed, changed = removed + 1, True
+                continue
+            suffix = next((value for value in values if stripped.endswith(value)), None)
+            if suffix is not None:
+                replacement = stripped[:-len(suffix)].rstrip("\n\r ")
+                removed, changed = removed + 1, True
+                continue
+            break
+        if not changed:
+            kept.append(component)
+        elif replacement.strip():
+            item = copy(component)
+            item.text = replacement
+            kept.append(item)
+    if not any(isinstance(item, Plain) and item.text.strip() for item in kept):
+        return 0
+    chain[:] = kept
+    return removed
 
 
 def deduplicate_text_chain(chain):

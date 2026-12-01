@@ -190,6 +190,28 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(prompt.preset_text(config, stem), "")
                 self.assertEqual(config[stem + "_text"], old)
 
+    def test_previous_image_prepared_default_migrates(self):
+        import hashlib
+        old = (
+            "生图已准备，尚未请求上游。写一句约 8～20 字、符合当前语境的承接语；"
+            "若对方还问了别的，继续回答那个问题。别复述画面、报进度或声称图片已经拍好或发出。"
+            "图片由宿主在文字回复之后处理，请勿再调用本工具。"
+        )
+        self.assertIn(hashlib.sha256(old.encode()).hexdigest(),
+                      prompt.LEGACY_IMAGE_HASHES["prompt_image_prepared"])
+        config = {"prompt_image_prepared_text": old}
+        self.assertEqual(prompt.preset_text(config, "prompt_image_prepared"),
+                         prompt.preset_default("prompt_image_prepared"))
+        self.assertEqual(config["prompt_image_prepared_text"], old)
+
+    def test_image_prompts_stop_a_second_continuation(self):
+        from reply.guard_turn_output import ImageTurnReply
+        self.assertIn("已经填写 reply", prompt.IMAGE_PREPARED)
+        self.assertIn("不要再输出聊天正文", prompt.IMAGE_PREPARED)
+        self.assertIn("只收尾一次", prompt.TOOL_REPLY_CONTRACT)
+        self.assertIn("已填写 reply", ImageTurnReply.reply_description)
+        self.assertIn("不要再写第二句承接", ImageTurnReply.reply_description)
+
     def test_image_prompt_defaults_do_not_cap_image_count(self):
         from images import guard_image_contract as legacy
         from reply.guard_turn_output import ImageTurnReply

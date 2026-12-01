@@ -11,7 +11,8 @@ from astrbot.core.agent.message import TextPart
 from prompt_bundle import offer
 from reply import guard_prompt_injection as prompt
 from reply.guard_native_reply import managed_regex
-from reply.guard_reply_merge import deduplicate_text_chain, merge_text_parts
+from reply.guard_reply_merge import (deduplicate_text_chain, merge_text_parts,
+                                     remove_tool_step_texts)
 from reply.guard_segments import ReplySegments
 
 
@@ -57,7 +58,8 @@ def request(*tools):
 
 
 def texts(result):
-    return [c.text for c in result.chain if isinstance(c, Plain)]
+    chain = getattr(result, "chain", result)
+    return [c.text for c in chain if isinstance(c, Plain)]
 
 
 class ReplyMergeTests(unittest.TestCase):
@@ -157,6 +159,34 @@ class ReplyMergeTests(unittest.TestCase):
         ):
             with self.subTest(first=first):
                 self.assertEqual(merge_text_parts([first, second]), first + second)
+
+    def test_tool_step_text_is_removed_before_final_text(self):
+        chain = [Plain("按你要的，重新拍一张自拍。"), Plain("重新自拍一张，给你。")]
+        self.assertEqual(remove_tool_step_texts(chain, ["按你要的，重新拍一张自拍。"]), 1)
+        self.assertEqual(texts(chain), ["重新自拍一张，给你。"])
+
+    def test_tool_step_text_prefix_inside_merged_plain_is_removed(self):
+        chain = [Plain("躺到沙发上，给你拍。\n\n躺上沙发给你拍。")]
+        self.assertEqual(remove_tool_step_texts(chain, ["躺到沙发上，给你拍。"]), 1)
+        self.assertEqual(texts(chain), ["躺上沙发给你拍。"])
+
+    def test_multiple_tool_step_texts_in_one_merged_plain(self):
+        chain = [Plain("甲。\n\n乙。\n\n最终。")]
+        self.assertEqual(remove_tool_step_texts(chain, ["甲。", "乙。"]), 2)
+        self.assertEqual(texts(chain), ["最终。"])
+
+    def test_tool_step_removal_keeps_media_and_is_idempotent(self):
+        image = Image.fromURL("https://example.invalid/media")
+        chain = [image, Plain("按你要的，重新拍一张自拍。"), Plain("重新自拍一张，给你。")]
+        self.assertEqual(remove_tool_step_texts(chain, ["按你要的，重新拍一张自拍。"]), 1)
+        self.assertIs(chain[0], image)
+        self.assertEqual(texts(chain), ["重新自拍一张，给你。"])
+        self.assertEqual(remove_tool_step_texts(chain, ["按你要的，重新拍一张自拍。"]), 0)
+
+    def test_tool_step_removal_never_leaves_silence(self):
+        chain = [Plain("按你要的，重新拍一张自拍。")]
+        self.assertEqual(remove_tool_step_texts(chain, ["按你要的，重新拍一张自拍。"]), 0)
+        self.assertEqual(texts(chain), ["按你要的，重新拍一张自拍。"])
 
 
 class SegmentMergeTests(unittest.TestCase):

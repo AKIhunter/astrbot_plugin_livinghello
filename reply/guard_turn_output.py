@@ -174,7 +174,8 @@ class ImageTurnReply:
     reply_description = (
         "给对方看的候选承接语。immediate 为 true 时填写。结合本轮和相关上文，按人设和口吻写一句约 8～20 字的话，不照抄 prompt、"
         "不描述画面或进度，不声称已经拍好或发出。它只是候选，工具预检通过后才可能发出。"
-        "不要在工具调用旁输出聊天正文；需要答别的问题、查询结果或信息不明确时省略此参数。"
+        "调用本工具时聊天正文必须为空，把要说的话写进 reply；已填写 reply 时，工具返回后不要再写第二句承接。"
+        "需要答别的问题、查询结果或信息不明确时省略此参数。"
     )
     intent_description = (
         "结合本轮与相关上文，确认对方只想现在收到图片，且没有其他问题、工具或待办需要处理时填 true，"
@@ -248,20 +249,52 @@ class TurnOutput:
         self.bindings = {}
         self.closed = False
 
+    @staticmethod
+    def tool_platform(event):
+        """OneBot 系平台名称/ID 都算；部署可能使用 snowluma_onebot 这类别名。"""
+        try:
+            kind = str(event.get_platform_name() or "").lower()
+            ident = str(event.get_platform_id() or "").lower()
+        except Exception:
+            return False
+        return (kind == "aiocqhttp" or "onebot" in kind or "onebot" in ident
+                or any(word in kind for word in ("qq", "napcat")))
+
     def accepts(self, event, runner, context):
+        # 绑定只做正文清理相关的硬判定；本地承接语另由 bind 的 ordinary 限制。
         return (not self.closed and runner is not None
                 and getattr(runner, "run_context", None) is context
                 and getattr(getattr(context, "context", None), "event", None) is event
                 and getattr(runner, "req", None) is not None
-                and runner.req is event.get_extra("_livinghello_provider_request")
-                and getattr(runner, "streaming", None) is False
-                and getattr(runner, "tool_schema_mode", None) == "full"
-                and event.get_platform_name() == "aiocqhttp"
+                and self.tool_platform(event)
                 and event.get_message_type() == MessageType.FRIEND_MESSAGE
                 and callable(getattr(runner, BOUNDARY, None)))
 
+    def reject_reason(self, event, runner, context):
+        """只返回第一个未满足的绑定条件，不改变原有行为。"""
+        if self.closed:
+            return "closed"
+        if runner is None:
+            return "runner_missing"
+        if getattr(runner, "run_context", None) is not context:
+            return "context_mismatch"
+        if getattr(getattr(context, "context", None), "event", None) is not event:
+            return "event_mismatch"
+        if getattr(runner, "req", None) is None:
+            return "request_missing"
+        if not self.tool_platform(event):
+            return "platform"
+        if event.get_message_type() != MessageType.FRIEND_MESSAGE:
+            return "message_type"
+        if not callable(getattr(runner, BOUNDARY, None)):
+            return "boundary_missing"
+        return "unknown"
+
     def watch(self, event, runner, context):
         if not self.accepts(event, runner, context):
+            if event.get_extra("_livinghello_reply_approved"):
+                emit(event, "turn_output", "skipped",
+                     reason=self.reject_reason(event, runner, context))
             return False
         owner = (event.get_extra(HEALTH_KEY) or {}).get("owner")
         if owner is not None:
@@ -279,6 +312,9 @@ class TurnOutput:
             and len(event.get_extra("_at_guard_fragment_sources") or ()) <= 1
             and self.plugin._delivery().has_onebot_receipts(event)
             and self.text_route(event)
+            and getattr(runner, "req", None) is event.get_extra("_livinghello_provider_request")
+            and getattr(runner, "streaming", None) is False
+            and getattr(runner, "tool_schema_mode", None) == "full"
             and callable(getattr(runner, "_await_or_stop", None))
             and callable(getattr(runner, "_sanitize_contexts_for_provider", None))
         )
@@ -388,6 +424,15 @@ class TurnOutput:
                         output = strip_tool_text(response)
                         if output is not response:
                             emit(event, "turn_output", "success", reason="tool_step_text_omitted")
+                        else:
+                            chars = len(str(getattr(response, "completion_text", "") or "").strip())
+                            if chars and getattr(response, "tools_call_name", None):
+                                emit(event, "turn_output", "uncollected",
+                                     reason="tool_step_text_unstripped", chars=chars,
+                                     tools=list(response.tools_call_name)[:4],
+                                     streaming=bool(getattr(runner, "streaming", False)),
+                                     schema=str(getattr(runner, "tool_schema_mode", "") or ""),
+                                     platform=str(event.get_platform_name() or ""))
                         break
                     else:
                         return

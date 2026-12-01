@@ -551,10 +551,20 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(trace.local["receipt"], "123")
             self.assertEqual(trace.image_receipt, "sent")
 
+    @staticmethod
+    def two_step(tool_text, final_text):
+        responses = iter((
+            LLMResponse(role="assistant", result_chain=MessageChain().message(tool_text),
+                        tools_call_name=[IMAGE_TOOL],
+                        tools_call_args=[ARGS.copy()], tools_call_ids=["call-image"]),
+            LLMResponse(role="assistant", completion_text=final_text),
+        ))
+        return lambda **_: next(responses)
+
     async def test_mixed_multitool_and_nonmatching_runner_keep_final_model(self):
         baseline = await self.replay(text=INTENT + "，再告诉我为什么", enabled=False)
-        self.assertEqual(baseline.sent, [DRAFT + FINAL])
-        self.assertIn(DRAFT, str(baseline.contexts[1]))
+        self.assertEqual(baseline.sent, [FINAL])
+        self.assertNotIn(DRAFT, str(baseline.contexts[1]))
         for number, (text, draft) in enumerate((
                 (INTENT + "，再告诉我为什么", self.draft(args={k: v for k, v in ARGS.items() if k != "reply"})),
                 (INTENT + "，再告诉我为什么", self.draft(args={**ARGS, "immediate": False})),
@@ -588,6 +598,63 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(voice.local)
         self.assertEqual(len(voice.contexts), 2)
         self.assertIs(voice.schemas[0], voice.tools)
+
+    async def test_two_step_tool_text_never_joins_final_bubble(self):
+        cases = (("bound", None), ("fallback", False))
+        for name, accepts in cases:
+            with self.subTest(case=name):
+                context = patch.object(self.guard._turn_output(), "accepts", return_value=accepts) \
+                    if accepts is not None else None
+                if context is not None:
+                    context.start()
+                try:
+                    trace = await self.replay(
+                        text=INTENT, mid=f"dup-{name}", owns=True, enabled=False,
+                        model=self.two_step("按你要的，重新拍一张自拍。",
+                                            "重新自拍一张，给你。"))
+                finally:
+                    if context is not None:
+                        context.stop()
+                self.assertEqual(trace.sent, ["重新自拍一张，给你。"])
+                if name == "fallback":
+                    self.assertEqual(
+                        trace.event.get_extra("_livinghello_tool_step_texts"),
+                        ["按你要的，重新拍一张自拍。"])
+                else:
+                    self.assertIsNone(
+                        trace.event.get_extra("_livinghello_tool_step_texts"))
+
+    async def test_short_tool_turn_continuation_is_one_bubble(self):
+        self.guard.context.get_config = lambda *_a, **_k: {
+            "provider_tts_settings": {"enable": False},
+            "platform_settings": {"segmented_reply": {
+                "enable": True, "only_llm_result": True, "split_mode": "regex",
+                "regex": managed_regex(words_enabled=True), "split_words": ["，"]}},
+        }
+        with patch.object(self.guard._turn_output(), "accepts", return_value=False):
+            trace = await self.replay(
+                text=INTENT, mid="one-bubble", owns=True, enabled=False,
+                model=self.two_step("按你要的，重新拍一张自拍。", "重新拍一张，给你。"))
+        self.assertEqual(trace.sent, ["重新拍一张，给你。"])
+
+    async def test_reject_reason_names_failed_binding_predicate(self):
+        output = self.guard._turn_output()
+        event = SimpleNamespace(
+            get_platform_name=lambda: "webchat",
+            get_platform_id=lambda: "webchat",
+            get_message_type=lambda: MessageType.FRIEND_MESSAGE,
+            get_extra=lambda _key, default=None: default)
+        context = SimpleNamespace(context=SimpleNamespace(event=event))
+        runner = SimpleNamespace(run_context=context, req=object())
+        self.assertEqual(output.reject_reason(event, runner, context), "platform")
+        self.assertFalse(output.tool_platform(event))
+        event.get_platform_name = lambda: "aiocqhttp"
+        event.get_platform_id = lambda: "snowluma_onebot"
+        self.assertTrue(output.tool_platform(event))
+        self.assertEqual(output.reject_reason(event, runner, context), "boundary_missing")
+        self.assertEqual(output.reject_reason(
+            event, runner, SimpleNamespace(context=SimpleNamespace(event=event))),
+            "context_mismatch")
 
     async def test_changed_tool_result_keeps_normal_model_and_image_path(self):
         def replace_job_receipt(event):

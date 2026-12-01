@@ -300,6 +300,18 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.event.sent), 1)
         self.assertEqual("".join(c.text for r in self.event.sent for c in r.chain if isinstance(c, Plain)), TEXT)
 
+    async def test_streaming_tool_step_text_is_removed(self):
+        await self.arm(expression_punct_cleanup=False)
+        self.event.set_extra("_livinghello_tool_step_texts", ["工具前正文。"])
+        async def stream():
+            yield Chain([Plain("工具前正文。")])
+            yield Chain([Plain("最终正文。")])
+        await self.event.send_streaming(stream(), True)
+        self.assertEqual(len(self.event.sent), 1)
+        self.assertEqual("".join(
+            c.text for r in self.event.sent for c in r.chain if isinstance(c, Plain)),
+            "最终正文。")
+
     async def test_recall_in_stream_discards_all_chunks(self):
         await self.arm(reply_recall_group=True)
         async def stream():
