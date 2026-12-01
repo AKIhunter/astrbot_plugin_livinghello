@@ -127,6 +127,7 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
     rejected = list(dict.fromkeys(rejected))[-11:]
     state["rejected_prompts"] = rejected
     event_id = event.message_obj.message_id
+    event.set_extra("_livinghello_image_source_message_id", event_id)
     saved_extras = {key: event.get_extra(key) for key in (
         "_livinghello_image_original_prompt", "_livinghello_prompt_retry_count",
         "_livinghello_image_prompt_repair", "_livinghello_promise_image_owned",

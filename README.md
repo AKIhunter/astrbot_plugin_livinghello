@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.29.1-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.10-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.11-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,7 +129,7 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 
 ## 📜 更新日志
 
-**2.11.10** 修复工具回合的重复气泡：工具调用旁的模型正文不再进入公开回复；生图工具调用时正文必须为空，已填写 `reply` 后工具返回不再写第二句；工具回合的短承接固定单气泡。详见[更新日志](CHANGELOG.md)。
+**2.11.11** 生图中断、取消或重载时先落持久回执，记录是否请求上游、是否生成、图片位置、是否开始发送、是否需要说明、待办编号和来源消息；重载只处理当前轮任务，交接成功后 LH 保持静默。详见[更新日志](CHANGELOG.md)。
 
 ## 交流群
 LivingEmotion & LivingHello 插件鱼群（QQ 群 991350637），扫码加入：

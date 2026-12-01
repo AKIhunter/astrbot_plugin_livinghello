@@ -3546,20 +3546,18 @@ class Main(Star):
             emit(event, "image_delivery", "failed", reason="pending_file_missing")
             return
         if (event.get_extra("_at_guard_delivery_plan") or {}).get("failed"):
-            service.mark(request_id, "cancelled")
-            await service.finish_image(event, pending, "cancelled")
+            service.record_interrupted(event, pending, reason="reply_cancelled")
             return
         if event.get_extra("_at_guard_delivery_blocked") or self._delivery().recalled(event):
-            service.mark(request_id, "cancelled")
-            await service.finish_image(event, {**pending, "kind": "delivery_unknown",
-                                                "reason": "回复取消，未确认发送"},
-                                       "unknown" if pending.get("promise_id") else "cancelled")
+            service.record_interrupted(event, pending, reason="reply_cancelled")
             emit(event, "image_delivery", "cancelled", reason="reply_cancelled_after_text")
             return
+        service.mark_sending(event, request_id, path)
         try:
             accepted = await service._deliver_image(event, pending, retry=False)
         except asyncio.CancelledError:
-            await service.finish_image(event, pending, "unknown")
+            service.record_interrupted(event, pending, reason="send_interrupted",
+                                       during_send=True)
             raise
         except Exception as exc:
             service.mark(request_id, "unknown")

@@ -534,6 +534,8 @@ class TurnOutput:
         job = event.get_extra(IMAGE_JOB)
         if event.get_extra(IMAGE_INTENT) and job and job["status"] in {"deciding", "prepared"}:
             job["status"] = "cancelled"
+            self.plugin._image_generation().record_interrupted(
+                event, job, reason="reply_cancelled")
             self.plugin._image_generation().release_reservation(job)
             self.plugin._clear_reply_turn(event)
 

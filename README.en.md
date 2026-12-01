@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.29.1-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.10-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.11-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -115,4 +115,4 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 
 ## 📜 Release notes
 
-**2.11.10** removes tool-step drafts from the public bubble: pre-tool model text is recorded and stripped before sending, including buffered streaming; the image tool now allows only one continuation, and short tool-turn replies stay in a single bubble. See the [changelog](CHANGELOG.md).
+**2.11.11** persists an image receipt before interruption, cancel or reload, recording upstream request, generation, path, send start, notice need, promise and source message; reload only handles current-turn jobs, and LH stays silent after a successful handoff. See the [changelog](CHANGELOG.md).

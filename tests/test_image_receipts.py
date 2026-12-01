@@ -1,4 +1,5 @@
 """实际发送、重启与隔离矩阵：真实 SQLite，替身上游和平台。"""
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 import unittest
@@ -62,6 +63,126 @@ class ImageReceiptTests(unittest.IsolatedAsyncioTestCase):
                 await self.service.generate(event, "猫")
                 await fixtures.ImageGenerationTests.deliver(self, event)
                 self.assertEqual(self.service.receipts(event)[0]["status"], "unknown")
+
+    async def test_reload_writes_interruption_receipt_before_cancel(self):
+        event = self.event("reload-source")
+        started = asyncio.Event()
+
+        async def blocked(*_):
+            started.set()
+            await asyncio.Event().wait()
+
+        self.service._request.side_effect = blocked
+        task = asyncio.create_task(self.service.generate(event, "画猫"))
+        await started.wait()
+        await self.service.close()
+        receipt = self.service.receipts(event)[0]
+        self.assertEqual(receipt["status"], "unknown")
+        self.assertTrue(receipt["upstream_requested"])
+        self.assertFalse(receipt["generated"])
+        self.assertEqual(receipt["path"], "")
+        self.assertFalse(receipt["sending_started"])
+        self.assertTrue(receipt["needs_notice"])
+        self.assertEqual(receipt["interrupted_reason"], "plugin_reload")
+        self.assertEqual(receipt["source_message_id"], "reload-source")
+        self.assertTrue(task.cancelled())
+        event.send.assert_not_awaited()
+
+    async def test_generated_but_unsent_receipt_keeps_path_and_notice(self):
+        event = self.event("generated-source")
+        event.set_extra("livingemotion:promise_id", "todo-42")
+        await self.service.generate(event, "画猫")
+        pending = dict(event.get_extra("_livinghello_pending_image"))
+        self.service.record_interrupted(event, pending, reason="plugin_reload")
+        receipt = self.service.receipts(event)[0]
+        self.assertEqual(receipt["status"], "cancelled")
+        self.assertTrue(receipt["upstream_requested"])
+        self.assertTrue(receipt["generated"])
+        self.assertEqual(receipt["path"], str(self.output))
+        self.assertFalse(receipt["sending_started"])
+        self.assertTrue(receipt["needs_notice"])
+        self.assertEqual(receipt["promise_id"], "todo-42")
+        self.assertEqual(receipt["source_message_id"], "generated-source")
+        event.send.assert_not_awaited()
+
+    async def test_user_cancel_after_generation_is_silent(self):
+        event = self.event("cancel-source")
+        await self.service.generate(event, "画猫")
+        pending = dict(event.get_extra("_livinghello_pending_image"))
+        self.service.record_interrupted(event, pending, reason="reply_cancelled")
+        receipt = self.service.receipts(event)[0]
+        self.assertTrue(receipt["generated"])
+        self.assertFalse(receipt["needs_notice"])
+        self.assertEqual(receipt["interrupted_reason"], "reply_cancelled")
+        event.send.assert_not_awaited()
+
+    async def test_original_source_message_survives_promise_id_mutation(self):
+        event = self.event("mutated-id")
+        event.set_extra("_livinghello_image_source_message_id", "original-source")
+        await self.service.generate(event, "画猫")
+        pending = dict(event.get_extra("_livinghello_pending_image"))
+        self.service.record_interrupted(event, pending, reason="plugin_reload")
+        receipt = self.service.receipts(event)[0]
+        self.assertEqual(receipt["source_message_id"], "original-source")
+        event.send.assert_not_awaited()
+
+    async def test_failure_receipt_marks_notice_from_progress(self):
+        event = self.event("failed-source")
+        self.service.image_progress(event, upstream_requested=True)
+        self.service.save_receipt(event, {"request_id": "failed-id", "prompt": "画猫"}, "failed")
+        receipt = self.service.receipts(event)[0]
+        self.assertEqual(receipt["status"], "failed")
+        self.assertTrue(receipt["needs_notice"])
+        event.send.assert_not_awaited()
+
+    async def test_sending_interruption_is_unknown_and_needs_notice(self):
+        event = self.event("sending-source")
+        await self.service.generate(event, "画猫")
+        pending = dict(event.get_extra("_livinghello_pending_image"))
+        self.service.mark_sending(event, pending["request_id"], pending["path"])
+        self.service.record_interrupted(event, pending, reason="send_interrupted",
+                                        during_send=True)
+        receipt = self.service.receipts(event)[0]
+        self.assertEqual(receipt["status"], "unknown")
+        self.assertTrue(receipt["sending_started"])
+        self.assertTrue(receipt["needs_notice"])
+        self.assertEqual(receipt["path"], str(self.output))
+        event.send.assert_not_awaited()
+
+    async def test_interruption_receipt_survives_restart_without_recovery(self):
+        event = self.event("restart-source")
+        await self.service.generate(event, "画猫")
+        pending = dict(event.get_extra("_livinghello_pending_image"))
+        self.service.record_interrupted(event, pending, reason="plugin_reload")
+        restarted = ImageSettings(self.plugin)
+        req = SimpleNamespace(extra_user_content_parts=[], system_prompt="")
+        restarted.attach_receipts(event, req)
+        text = req.extra_user_content_parts[0].text
+        self.assertIn('"upstream_requested": true', text)
+        self.assertIn('"generated": true', text)
+        self.assertIn('"needs_notice": true', text)
+        self.assertIn('"source_message_id": "restart-source"', text)
+        await restarted.reconcile_receipts(self.event("next"))
+        self.service._request.assert_awaited_once()
+        event.send.assert_not_awaited()
+
+    async def test_start_cancel_before_upstream_has_unrequested_receipt(self):
+        event = self.event("pre-upstream")
+        self.plugin._livinghello_detached_enabled = True
+        await self.service.prepare_image_job(event, "窗边的猫", False)
+        job = event.get_extra("_livinghello_image_job")
+        self.service.blocked = lambda _: True
+        self.service.start_image_job(event)
+        receipt = self.service.receipts(event)[0]
+        self.assertEqual(receipt["status"], "cancelled")
+        self.assertFalse(receipt["upstream_requested"])
+        self.assertFalse(receipt["generated"])
+        self.assertFalse(receipt["needs_notice"])
+        self.assertEqual(receipt["interrupted_reason"], "reply_or_config_changed")
+        self.assertEqual(receipt["source_message_id"], "pre-upstream")
+        self.assertEqual(job["status"], "cancelled")
+        self.service._request.assert_not_awaited()
+        event.send.assert_not_awaited()
 
     async def test_restart_marks_interruption_without_regeneration(self):
         event = self.event()
