@@ -53,6 +53,7 @@ try:  # 作为插件包加载时走相对导入
         redacted_provider_id,
     )
     from .input.guard_understanding import Understanding, kind, payload
+    from .face_catalog import FACE_COMPONENT_NAMES, format_face, load_face_names, rewrite_faces
     from .reply.guard_segments import ReplySegments
     from .reply.guard_prompt_injection import TOPIC_CONTRACT, MARKER as EXPRESSION_MARKER, expression_text, attach_shared, shared_snapshot, request_config
     from .reply.guard_history_prompt import age_label, history_row, message_row, scene_line, topic_text
@@ -92,6 +93,7 @@ except ImportError:  # 单文件调试兜底
         redacted_provider_id,
     )
     from input.guard_understanding import Understanding, kind, payload
+    from face_catalog import FACE_COMPONENT_NAMES, format_face, load_face_names, rewrite_faces
     from reply.guard_segments import ReplySegments
     from reply.guard_prompt_injection import TOPIC_CONTRACT, MARKER as EXPRESSION_MARKER, expression_text, attach_shared, shared_snapshot, request_config
     from reply.guard_history_prompt import age_label, history_row, message_row, scene_line, topic_text
@@ -105,7 +107,6 @@ MEANINGFUL_TEXT_RE = re.compile(r"[\w\u4e00-\u9fff]")
 PLUGIN_NAME = "astrbot_plugin_LivingHello"
 BOT_LINE_PREFIX = "[我]: "
 RECOVERY_CONTRACT = "livinghello.classifier-recovery.v1"
-FACE_COMPONENT_NAMES = frozenset({"face", "mface"})
 # 保留旧默认句库原样，用来识别存量配置；自定义文案仍按原配置使用。
 LEGACY_EARLY_ACK_TEXTS = ("稍等，我想一下。", "我看一下，马上说。", "等一下，我确认下。")
 LEGACY_EARLY_ACK_TEXTS_12 = (
@@ -162,6 +163,9 @@ class Main(Star):
             self.data_dir = None
             self.participation_stats_path = None
             self.participation_stats = self._empty_participation_stats()
+        # 启动时优先读平台表情目录，缺失时用随插件发布的兜底表。
+        names, face_source = load_face_names(self.data_dir)
+        self.logger.info("[LivingHello] QQ表情映射：%s，%d 条", face_source, len(names))
         self.last_bot_line: dict[str, str] = {}
         self.last_bot_line_at: dict[str, float] = {}
         self.context_revision: dict[str, int] = defaultdict(int)
@@ -3892,12 +3896,12 @@ class Main(Star):
     def _text_or_face(event: AstrMessageEvent) -> str:
         """纯 QQ 表情补占位文本：适配器只把 text/at 拼进 message_str，
         纯 Face/Mface 消息正文是空串，规则层会当作无内容直接静默。
-        这里补 [表情]（带 id 时一并带上，便于判定模型理解是哪个表情），
-        仅处理正文为空的情况；有文字的消息保持原样，不动灰名单等前置门禁。
+        这里补 [表情:名称]（未知 id 保留编号），正文已有的 [表情:id] 也一并转名，
+        便于判定与主模型理解；仅处理正文为空或含占位符的情况，不改灰名单等前置门禁。
         """
         text = str(getattr(event, "message_str", "") or "")
         if text.strip():
-            return text
+            return rewrite_faces(text)
         getter = getattr(event, "get_messages", None)
         components = getter() if callable(getter) else []
         if not components:
@@ -3907,7 +3911,7 @@ class Main(Star):
             if type(component).__name__.lower() not in FACE_COMPONENT_NAMES:
                 continue
             face_id = getattr(component, "id", None)
-            faces.append(f"[表情:{face_id}]" if face_id not in (None, "") else "[表情]")
+            faces.append(format_face(face_id))
         return "".join(faces) if faces else text
 
     def _judged_snapshot(self, event: AstrMessageEvent) -> dict:
