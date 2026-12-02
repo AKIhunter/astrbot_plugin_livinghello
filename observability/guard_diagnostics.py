@@ -6,6 +6,8 @@ try:
     from ..diagnostic_bundle import DiagnosticRecorder, credentials_from, json_lines, sqlite_rows, runtime_environment, local_plugin_version, regular
     from ..diagnostic_event import event_metadata
 except ImportError:
+    if __package__ and "." in __package__:
+        raise
     from diagnostic_bundle import DiagnosticRecorder, credentials_from, json_lines, sqlite_rows, runtime_environment, local_plugin_version, regular
     from diagnostic_event import event_metadata
 

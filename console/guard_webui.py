@@ -45,6 +45,8 @@ try:
         OutageState,
     )
 except ImportError:
+    if __package__ and "." in __package__:
+        raise
     from gate.guard_message_policy import FIELDS as MESSAGE_POLICY_FIELDS, validate_policy_config
     from images.guard_media import image_target, VISION_ROUTER_API_TYPES
     from console.guard_expression_help import HELP as EXPRESSION_HELP

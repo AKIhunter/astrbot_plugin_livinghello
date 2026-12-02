@@ -20,12 +20,12 @@ from astrbot.api.star import Context, Star, StarTools
 from astrbot.core.agent.message import TextPart
 from astrbot.core.platform.message_type import MessageType
 
-try:
+if __package__:
     from .event_compat import set_extra as set_compat_extra
-except ImportError:
+else:
     from event_compat import set_extra as set_compat_extra
 
-try:  # 作为插件包加载时走相对导入
+if __package__:  # 作为插件包加载时走相对导入
     from .gate.guard_message_policy import MessagePolicy, event_source, HISTORY_CONTRACT
     from .gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from .images.guard_image_cache import ImageObservationCache
@@ -65,7 +65,7 @@ try:  # 作为插件包加载时走相对导入
     from .integrations.guard_evidence import EvidenceMemory
     from .observability.guard_request_trace import RequestTrace, emit, touch
     from .observability.guard_diagnostics import record_boundary
-except ImportError:  # 单文件调试兜底
+else:  # 单文件调试兜底
     from gate.guard_message_policy import MessagePolicy, event_source, HISTORY_CONTRACT
     from gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from images.guard_image_cache import ImageObservationCache

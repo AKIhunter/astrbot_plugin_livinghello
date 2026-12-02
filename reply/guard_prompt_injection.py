@@ -4,6 +4,8 @@ import hashlib
 try:
     from ..prompt_bundle import prompts, valid_text, MAX_CHARS, request_variant, request_shared_settings, shared_modules, offer
 except ImportError:
+    if __package__ and "." in __package__:
+        raise
     from prompt_bundle import prompts, valid_text, MAX_CHARS, request_variant, request_shared_settings, shared_modules, offer
 MARKER = "<!--livinghello:expression:v1-->"
 # Kept as a compatibility export; actual request injection uses shared module IDs.

@@ -25,6 +25,8 @@ from pathlib import Path
 try:
     from .diagnostic_event import DiagnosticLogHandler
 except ImportError:
+    if __package__ and "." in __package__:
+        raise
     from diagnostic_event import DiagnosticLogHandler
 
 WINDOW = 72 * 3600
