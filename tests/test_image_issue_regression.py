@@ -125,7 +125,7 @@ class ImageIssueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["reason"], "gray_silent")
         self.assertFalse(result["reply_allowed"])
         event = fixtures.Event()
-        event.set_extra("_at_guard_delivery_blocked", not result["reply_allowed"])
+        event.set_extra("_livinghello_delivery_blocked", not result["reply_allowed"])
         job = {"prompt": "cat", "use_reference": False}
         failure = self.service._image_failure(event, job, "provider_error")
         with patch("images.guard_image_settings.image_followup", new=AsyncMock()) as followup:

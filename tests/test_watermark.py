@@ -28,7 +28,7 @@ class TurnEvent:
         self.result = None
         self.messages = []
         if received_at is not None:
-            self.extra["_at_guard_received_at"] = received_at
+            self.extra["_livinghello_received_at"] = received_at
 
     def get_message_type(self):
         return MessageType.FRIEND_MESSAGE if self.private else MessageType.GROUP_MESSAGE
@@ -110,11 +110,11 @@ class WatermarkTurnTest(unittest.TestCase):
         instance._note_reply_turn(old)
         instance._note_reply_turn(new)
 
-        self.assertTrue(old.get_extra("_at_guard_superseded"))
+        self.assertTrue(old.get_extra("_livinghello_superseded"))
         self.assertEqual(instance._stale_reason(old, "friend:u1"),
                          "superseded_by_new_message")
         # 新消息自己不被标记。
-        self.assertFalse(new.get_extra("_at_guard_superseded"))
+        self.assertFalse(new.get_extra("_livinghello_superseded"))
 
     def test_first_message_image_is_registered_before_understanding(self):
         now = time.monotonic()
@@ -135,7 +135,7 @@ class WatermarkTurnTest(unittest.TestCase):
 
         self.assertTrue(seen.get("registered"), "视觉理解前必须已登记本轮")
         instance._note_reply_turn(TurnEvent(received_at=now + 3))
-        self.assertTrue(old.get_extra("_at_guard_superseded"))
+        self.assertTrue(old.get_extra("_livinghello_superseded"))
 
     def test_new_message_outside_window_keeps_old_reply(self):
         now = time.monotonic()
@@ -146,7 +146,7 @@ class WatermarkTurnTest(unittest.TestCase):
         instance._note_reply_turn(old)
         instance._note_reply_turn(new)
 
-        self.assertFalse(old.get_extra("_at_guard_superseded"))
+        self.assertFalse(old.get_extra("_livinghello_superseded"))
         self.assertEqual(instance._stale_reason(old, "friend:u1"), "")
 
     def test_new_message_keeps_old_context_after_supersede(self):
@@ -160,7 +160,7 @@ class WatermarkTurnTest(unittest.TestCase):
         instance._note_reply_turn(new)
 
         # 顶替只影响发送：旧消息仍在会话上下文里，上下文版本不被水位改动。
-        self.assertTrue(old.get_extra("_at_guard_superseded"))
+        self.assertTrue(old.get_extra("_livinghello_superseded"))
         self.assertEqual(instance.context_revision["friend:u1"], 7)
         self.assertIs(instance.active_reply_turns["friend:u1"]["event"], new)
         # 新消息本身不被连坐，轮到自己复核时照常发送。
@@ -170,8 +170,8 @@ class WatermarkTurnTest(unittest.TestCase):
         now = time.monotonic()
         instance = plugin()
         old = TurnEvent(received_at=now - 400)
-        old.set_extra("_at_guard_recorded_at", now - 400)
-        old.set_extra("_at_guard_superseded", True)
+        old.set_extra("_livinghello_recorded_at", now - 400)
+        old.set_extra("_livinghello_superseded", True)
 
         self.assertEqual(instance._stale_reason(old, "friend:u1"), "message_expired")
 
@@ -184,7 +184,7 @@ class WatermarkTurnTest(unittest.TestCase):
         instance._note_reply_turn(old)
         instance._note_reply_turn(new)
 
-        self.assertFalse(old.get_extra("_at_guard_superseded"))
+        self.assertFalse(old.get_extra("_livinghello_superseded"))
         self.assertEqual(instance._stale_reason(old, "friend:u1"), "")
 
     def test_group_is_untouched_by_default(self):
@@ -196,7 +196,7 @@ class WatermarkTurnTest(unittest.TestCase):
         instance._note_reply_turn(old)
         instance._note_reply_turn(new)
 
-        self.assertFalse(old.get_extra("_at_guard_superseded"))
+        self.assertFalse(old.get_extra("_livinghello_superseded"))
         self.assertEqual(instance.active_reply_turns, {})
 
     def test_scope_all_applies_watermark_to_group(self):
@@ -208,13 +208,13 @@ class WatermarkTurnTest(unittest.TestCase):
         instance._note_reply_turn(old)
         instance._note_reply_turn(new)
 
-        self.assertTrue(old.get_extra("_at_guard_superseded"))
+        self.assertTrue(old.get_extra("_livinghello_superseded"))
 
     def test_recheck_drops_chain_and_stops_event(self):
         instance = plugin()
         event = TurnEvent(received_at=time.monotonic())
-        event.set_extra("_at_guard_superseded", True)
-        event.set_extra("_at_guard_judged_revision", 0)
+        event.set_extra("_livinghello_superseded", True)
+        event.set_extra("_livinghello_judged_revision", 0)
         event.result = SimpleNamespace(chain=[SimpleNamespace(text="旧回复")])
         trace = SimpleNamespace(
             finish=lambda *_a, **_k: None,
@@ -230,7 +230,7 @@ class WatermarkTurnTest(unittest.TestCase):
 
         self.assertEqual(event.result.chain, [])
         self.assertTrue(event.stopped)
-        self.assertEqual(event.get_extra("_at_guard_delivery_blocked"),
+        self.assertEqual(event.get_extra("_livinghello_delivery_blocked"),
                          "superseded_by_new_message")
         self.assertNotIn("friend:u1", instance.active_reply_turns)
 
@@ -243,7 +243,7 @@ class VisionBatchTest(unittest.TestCase):
         instance._policy_send_reason = lambda _event: ""
         understanding = Understanding(instance)
         event = TurnEvent(received_at=time.monotonic())
-        event.set_extra("_at_guard_superseded", True)
+        event.set_extra("_livinghello_superseded", True)
         observation = Observation(images=["a", "b", "c"])
 
         with mock.patch("input.guard_understanding.report_model_fault") as report:
@@ -265,7 +265,7 @@ class EmotionSnapshotTest(unittest.TestCase):
         req = SimpleNamespace(extra_user_content_parts=[first])
 
         instance._freeze_emotion_snapshot(event, req)
-        self.assertIs(event.get_extra("_at_guard_emotion_snapshot"), first)
+        self.assertIs(event.get_extra("_livinghello_emotion_snapshot"), first)
 
         fresh = SimpleNamespace(text=STATE_MARKER + '\n{"emotion":"angry"}')
         req.extra_user_content_parts[:] = [fresh]
@@ -299,8 +299,8 @@ class EmotionSnapshotTest(unittest.TestCase):
         req.extra_user_content_parts[:] = [second]
         instance._freeze_emotion_snapshot(second_event, req)
 
-        self.assertIs(second_event.get_extra("_at_guard_emotion_snapshot"), second)
-        self.assertIs(first_event.get_extra("_at_guard_emotion_snapshot"), first)
+        self.assertIs(second_event.get_extra("_livinghello_emotion_snapshot"), second)
+        self.assertIs(first_event.get_extra("_livinghello_emotion_snapshot"), first)
 
 
 async def _async_false(*_args, **_kwargs):

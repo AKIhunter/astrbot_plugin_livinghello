@@ -23,10 +23,10 @@ from test_multimodal import Provider
 from test_context_policy import output
 
 
-BACKGROUND_MEMORY = """<at_guard_memory>
+BACKGROUND_MEMORY = """<livinghello_memory>
 【长期记忆 · 仅供参考；与当前对话冲突时以当前对话为准】
 你和 TA 现在是「陌生」：还不太熟，说话客气一点
-【记忆结束】</at_guard_memory>"""
+【记忆结束】</livinghello_memory>"""
 RECENT_MESSAGES = [
     {"sender_name": f"用户{index}", "text": f"近期消息{index}"} for index in range(6)
 ]

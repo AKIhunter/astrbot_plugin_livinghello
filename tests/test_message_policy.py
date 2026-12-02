@@ -154,11 +154,11 @@ class PokePolicyTest(unittest.IsolatedAsyncioTestCase):
                     event = self.event(group, raw)
                     await guard.check_incoming_message_policy(event)
                     self.assertTrue(event.stopped)
-                    self.assertEqual(event.get_extra("_at_guard_delivery_blocked"), "blacklist")
+                    self.assertEqual(event.get_extra("_livinghello_delivery_blocked"), "blacklist")
             event = recall(self.event(group, self.poke))
             await guard.check_incoming_message_policy(event)
             self.assertTrue(event.stopped)
-            self.assertIsNone(event.get_extra("_at_guard_delivery_blocked"))
+            self.assertIsNone(event.get_extra("_livinghello_delivery_blocked"))
 
 
 class ReadonlyArchivePolicyTest(unittest.IsolatedAsyncioTestCase):
@@ -180,13 +180,13 @@ class ReadonlyArchivePolicyTest(unittest.IsolatedAsyncioTestCase):
                     await guard.check_incoming_message_policy(event)
                     self.assertEqual(event.stopped, blocked)
                     if blocked:
-                        self.assertEqual(event.get_extra("_at_guard_delivery_blocked"), "blacklist")
+                        self.assertEqual(event.get_extra("_livinghello_delivery_blocked"), "blacklist")
                         continue
                     self.assertEqual(event.get_extra("_livinghello_policy_readonly"), readonly)
                     await guard.prepare_reply_delivery(event)
                     # 归档监听器在两个 LH 钩子之间，事件在到达前不能被停止。
                     self.assertFalse(event.stopped)
-                    self.assertEqual(event.get_extra("_at_guard_delivery_prepared", False), not readonly)
+                    self.assertEqual(event.get_extra("_livinghello_delivery_prepared", False), not readonly)
                     await guard.stop_readonly_message_policy(event)
                     self.assertEqual(event.stopped, readonly)
 

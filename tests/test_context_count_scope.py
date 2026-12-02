@@ -91,9 +91,9 @@ class ContextScopeFixture(unittest.IsolatedAsyncioTestCase):
 
     def reply_rows(self, req):
         for part in req.extra_user_content_parts:
-            if '<at_guard_topic untrusted="true">' in part.text:
-                data = part.text.split('<at_guard_topic untrusted="true">\n')[1].split(
-                    "\n</at_guard_topic>")[0]
+            if '<livinghello_topic untrusted="true">' in part.text:
+                data = part.text.split('<livinghello_topic untrusted="true">\n')[1].split(
+                    "\n</livinghello_topic>")[0]
                 history, current = data.split("\n当前消息: ", 1)
                 rows = history.split("历史（旧→新）:\n", 1)[1].splitlines()
                 self.assertTrue(part.no_save)

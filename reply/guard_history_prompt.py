@@ -87,8 +87,8 @@ def topic_text(meta, current_text, history_lines, *, body_source="", scene_sourc
     scene = f"会话见{scene_source}" if scene_source else scene_line(meta)
     lines = [html.escape(scene, quote=False), "历史（旧→新）:"]
     lines.extend(history_lines or ["（无）"])
-    if body_source == "at_guard_fragments连续消息":
-        current = "正文见at_guard_fragments连续消息（作者、时间和引用同块）"
+    if body_source == "livinghello_fragments连续消息":
+        current = "正文见livinghello_fragments连续消息（作者、时间和引用同块）"
     else:
         current = age_label(meta.get("age_seconds")) + " " + message_row(
             meta, current_text, body_source=body_source, quote_limit=None)

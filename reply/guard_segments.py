@@ -9,7 +9,7 @@ from astrbot.core.agent.message import TextPart
 try:
     from .guard_expression import (forbid_phrases, strip_forbidden,
                                        normalize_punctuation, punct_cleanup_enabled,
-                                       punct_space_mode, preserve_punctuation)
+                                       punct_chars, punct_space_mode, preserve_punctuation)
     from .guard_native_reply import managed_options, second_period_regex
     from .guard_prompt_injection import preset_text, request_config
     from .guard_reply_merge import deduplicate_text_chain, merge_text_parts
@@ -18,7 +18,7 @@ try:
 except ImportError:
     from reply.guard_expression import (forbid_phrases, strip_forbidden,
                                           normalize_punctuation, punct_cleanup_enabled,
-                                          punct_space_mode, preserve_punctuation)
+                                          punct_chars, punct_space_mode, preserve_punctuation)
     from reply.guard_native_reply import managed_options, second_period_regex
     from reply.guard_prompt_injection import preset_text, request_config
     from reply.guard_reply_merge import deduplicate_text_chain, merge_text_parts
@@ -101,7 +101,7 @@ class ReplySegments:
             emit(event, "segments", "uncollected" if options is None else "skipped",
                  reason="host_managed" if options is None else "non_llm_result")
             return False
-        if getattr(result, "_at_guard_segments_prepared", False):
+        if getattr(result, "_livinghello_segments_prepared", False):
             return True
         split = raw.get("enable") is True and not single_bubble
         options["split_words"] = raw.get("split_words", [])
@@ -122,10 +122,12 @@ class ReplySegments:
             )
             # 先按原标点分段，再清理每段，避免清掉用户配置的断句符。
             _pcfg = getattr(self.plugin, "config", None)
+            _pchars = punct_chars(_pcfg)
             def clean(value):
                 if preserve_punctuation(value):
                     return value
-                return (normalize_punctuation(value, space=punct_space_mode(_pcfg))
+                return (normalize_punctuation(value, space=punct_space_mode(_pcfg),
+                                              chars=_pchars)
                         if punct_cleanup_enabled(_pcfg) else value)
             pending = []
             if not text.strip():
@@ -177,7 +179,7 @@ class ReplySegments:
                 if isinstance(component, Plain):
                     component.text = re.sub(cleanup, "", component.text)
         result.chain = chain
-        result._at_guard_segments_prepared = True
+        result._livinghello_segments_prepared = True
         emit(event, "segments", "success" if split else "disabled", before=before,
              after=len(chain), count=sum(isinstance(c, Plain) for c in chain))
         return True

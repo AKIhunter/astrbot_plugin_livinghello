@@ -43,7 +43,7 @@ class EarlyAckTest(unittest.IsolatedAsyncioTestCase):
         guard.context.send_message = send = AsyncMock()
         event = GateEvent(text="恰比姐在吗")
         event.is_at_or_wake_command = True
-        event.set_extra("_at_guard_fragments", [fragment("恰比姐在吗")])
+        event.set_extra("_livinghello_fragments", [fragment("恰比姐在吗")])
         req = SimpleNamespace(extra_user_content_parts=[], contexts=[])
 
         await guard.guard_llm_request(event, req)
@@ -68,7 +68,7 @@ class EarlyAckTest(unittest.IsolatedAsyncioTestCase):
         guard.early_ack_at["1001"] = time.monotonic() - 3599
         event = GateEvent(text="恰比姐在吗")
         event.is_at_or_wake_command = True
-        event.set_extra("_at_guard_fragments", [fragment("恰比姐在吗")])
+        event.set_extra("_livinghello_fragments", [fragment("恰比姐在吗")])
         req = SimpleNamespace(extra_user_content_parts=[], contexts=[])
 
         await guard.guard_llm_request(event, req)
@@ -118,8 +118,8 @@ class EarlyAckTest(unittest.IsolatedAsyncioTestCase):
             reply_early_ack_cooldown_seconds=0,
         ))
         event = GateEvent()
-        event.set_extra("_at_guard_fragment_judged", True)
-        event.set_extra("_at_guard_decision", {"action": "reply"})
+        event.set_extra("_livinghello_fragment_judged", True)
+        event.set_extra("_livinghello_decision", {"action": "reply"})
         guard._arm_early_ack(event)
         self.assertIsNone(event.get_extra("_livinghello_early_ack"))
 
@@ -130,13 +130,13 @@ class EarlyAckTest(unittest.IsolatedAsyncioTestCase):
         ))
         guard.context.send_message = AsyncMock()
         event = GateEvent()
-        event.set_extra("_at_guard_bypass_reply", True)
+        event.set_extra("_livinghello_bypass_reply", True)
         guard.early_ack_at["1001"] = time.monotonic() - 3599
         guard._arm_early_ack(event)
         self.assertIsNone(event.get_extra("_livinghello_early_ack"))
 
         event = GateEvent()
-        event.set_extra("_at_guard_bypass_reply", True)
+        event.set_extra("_livinghello_bypass_reply", True)
         guard.early_ack_at["1001"] = time.monotonic() - 3601
         guard._arm_early_ack(event)
         task = event.get_extra("_livinghello_early_ack")

@@ -39,7 +39,7 @@ IMAGE_DESCRIPTION = (
 )
 LEGACY_PRESETS = (
     ("expression_short_prompt", "口语短句",
-     "称呼沿用当前人设，不称对方为用户。普通闲聊尽量每条8～15字，超过40字应少见；明确要求解释、代码、配置或完整结果时，以回答完整为准。聊天不用列表、加粗或标题，句末不加中文句号。每段表达一个完整意思；是否分成多条消息遵循当前分段设置"),
+     "称呼沿用当前人设，不称对方为用户。普通闲聊尽量每条8～15字，超过40字应少见；明确要求解释、代码、配置或完整结果时，以回答完整为准。聊天不用列表、加粗或标题。每段表达一个完整意思；是否分成多条消息遵循当前分段设置"),
     ("expression_restraint_prompt", "对话克制",
      "先判断对方正在回应哪一点，只接当前话题。没问到的细节不主动延伸，不附带建议，不做总结陈词。避免流程套话和主持人口吻。不为续聊硬提问；只有缺少会影响答案的关键信息时才简短确认。不主动揽活或凭空承诺后续行动，不重复上一轮已经说过的承诺和收尾话"),
     ("expression_group_prompt", "群聊分寸",
@@ -79,6 +79,14 @@ LEGACY_GENERAL_HASHES = {
     "63d15abf68a673f0e12f5bd1b30eb97bf95ebd5cadcf8eb3fc1d65f78c149ee3",
     "93c1afdb6d4e06bbfc4b9801fa8b25d093fa018e8874cb4d224d9f34fc9f4c75",
     "62ec0b1e94450cda8d9f3487116398c3427a8e440e89a2abd78f4c137e35784d",
+    # 2.11.15 的通用提示词仍要求“不用书面标点”；逐字一致时迁移到新默认。
+    "d73e89ca41f464560343caadf0188d4b8fb1354466990cf0ffd9f42ee067b169",
+    # 毒舌使用的 v3 旧默认。
+    "dd3b300a20d85e9a488b3dd67bfe660e9c3adca587361a6b2a226eb6395930f1",
+}
+LEGACY_SHORT_PROMPT_HASHES = {
+    # 旧“口语短句”默认值；去掉“句末不加中文句号”后逐字迁移。
+    "fb3f2a5e59d49737215e2017afcec98bb34b1c497d9462e3c2c586f61064061b",
 }
 LEGACY_SEGMENT_HASHES = {
     "ed102232134394e2b971b19040af3a05af756f91111aa9d551b7e0934ecc494d",
@@ -172,7 +180,7 @@ def plugin_variant(plugin):
         peer = getattr(meta, "star_cls", None)
         if meta and meta.activated and callable(getattr(peer, "get_prompt_snapshot", None)):
             value = peer.get_prompt_snapshot()
-            if value.get("contract") == "lhle.prompt-bundle.v1":
+            if value.get("contract") in ("livingemotion.prompt-bundle.v1", "lhle.prompt-bundle.v1"):
                 variant = value.get("variant", "v4")
     except Exception:
         pass
@@ -220,6 +228,9 @@ def expression_text(config, *, group=False, logger=None, variant="v4"):
         # Historical four fields retain explicit opt-in behavior.
         enabled = config.get(stem + "_enabled", False)
         value = config.get(stem + "_text", default)
+        if (stem == "expression_short_prompt" and isinstance(value, str)
+                and hashlib.sha256(value.encode()).hexdigest() in LEGACY_SHORT_PROMPT_HASHES):
+            value = default
         if type(enabled) is not bool or not valid_text(value) or (enabled and not value.strip()):
             if logger:
                 logger.warning("[LH-prompt] 配置无效，跳过 %s", stem)

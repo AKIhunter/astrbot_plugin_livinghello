@@ -17,12 +17,12 @@ class FakeEvent:
 
     def __init__(self):
         self.extra = {
-            "_at_guard_group_key": "test",
-            "_at_guard_proactive": True,
-            "_at_guard_strict_gate": True,
-            "_at_guard_confidence_threshold": 65,
-            "_at_guard_confidence_score": 82,
-            "_at_guard_fingerprint": "hello",
+            "_livinghello_group_key": "test",
+            "_livinghello_proactive": True,
+            "_livinghello_strict_gate": True,
+            "_livinghello_confidence_threshold": 65,
+            "_livinghello_confidence_score": 82,
+            "_livinghello_fingerprint": "hello",
         }
         self.stopped = False
 
@@ -309,13 +309,13 @@ class StrictGateTest(unittest.TestCase):
 
         self.assertEqual(results[0][0], "llm")
         self.assertIn("当前会话已经选择", event.llm_prompt)
-        self.assertTrue(event.extra["_at_guard_empty_mention_persona"])
+        self.assertTrue(event.extra["_livinghello_empty_mention_persona"])
         self.assertTrue(event.stopped)
 
     def test_removed_strict_gate_flag_no_longer_clears_late_response(self):
         instance = plugin()
         event = FakeEvent()
-        event.extra["_at_guard_confidence_score"] = 55
+        event.extra["_livinghello_confidence_score"] = 55
         response = SimpleNamespace(completion_text="我也说两句")
 
         asyncio.run(instance.suppress_no_reply_and_track(event, response))
@@ -327,7 +327,7 @@ class StrictGateTest(unittest.TestCase):
     def test_private_is_skipped_by_default(self):
         instance = plugin()
         event = FakePrivateEvent()
-        event.extra["_at_guard_confidence_score"] = 0
+        event.extra["_livinghello_confidence_score"] = 0
         response = SimpleNamespace(completion_text="私聊正常回复")
 
         asyncio.run(instance.suppress_no_reply_and_track(event, response))
@@ -402,8 +402,8 @@ class HardGateTest(unittest.TestCase):
 
         self.assertFalse(event.stopped)
         self.assertTrue(req.extra_user_content_parts)
-        self.assertTrue(any("<at_guard_topic" in part.text for part in req.extra_user_content_parts))
-        self.assertEqual(event.get_extra("_at_guard_confidence_score"), 88)
+        self.assertTrue(any("<livinghello_topic" in part.text for part in req.extra_user_content_parts))
+        self.assertEqual(event.get_extra("_livinghello_confidence_score"), 88)
         self.assertEqual(instance.participation_stats["allowed"], 1)
 
     def test_timeout_fails_closed(self):
@@ -415,7 +415,7 @@ class HardGateTest(unittest.TestCase):
         asyncio.run(instance.guard_llm_request(event, req))
 
         self.assertTrue(event.stopped)
-        self.assertEqual(event.get_extra("_at_guard_decision")["reason"], "timeout")
+        self.assertEqual(event.get_extra("_livinghello_decision")["reason"], "timeout")
         self.assertEqual(instance.engine.stats["timeouts"], 1)
 
     def test_shadow_mode_never_blocks(self):
@@ -429,7 +429,7 @@ class HardGateTest(unittest.TestCase):
 
         self.assertFalse(event.stopped)
         self.assertEqual(provider.calls, 1)
-        self.assertFalse(event.get_extra("_at_guard_strict_gate", False))
+        self.assertFalse(event.get_extra("_livinghello_strict_gate", False))
         self.assertEqual(instance.engine.stats["silenced"], 1)
         self.assertNotIn("1001", instance.proactive_inflight_until)
         row = instance.engine.log.recent(1)[0]
@@ -463,7 +463,7 @@ class HardGateTest(unittest.TestCase):
 
                 self.assertFalse(event.stopped)
                 self.assertEqual(provider.calls, 1)
-                self.assertIn(reason, event.get_extra("_at_guard_observation_rules"))
+                self.assertIn(reason, event.get_extra("_livinghello_observation_rules"))
                 row = instance.engine.log.recent(1)[0]
                 self.assertIn(reason, row["chat_data"]["observation_rules"])
 
@@ -475,7 +475,7 @@ class HardGateTest(unittest.TestCase):
 
         self.assertTrue(event.stopped)
         self.assertEqual(provider.calls, 0)
-        self.assertEqual(event.get_extra("_at_guard_decision")["reason"], "too_short")
+        self.assertEqual(event.get_extra("_livinghello_decision")["reason"], "too_short")
 
     def test_at_message_bypasses_gate(self):
         provider = FakeProvider('{"act":"silent","conf":1}')
@@ -490,8 +490,8 @@ class HardGateTest(unittest.TestCase):
     def test_bot_reply_is_recorded_for_next_judgement(self):
         instance = plugin(gate_config())
         event = GateEvent(text="说两句")
-        event.set_extra("_at_guard_proactive", True)
-        event.set_extra("_at_guard_group_key", "1001")
+        event.set_extra("_livinghello_proactive", True)
+        event.set_extra("_livinghello_group_key", "1001")
         response = SimpleNamespace(completion_text="我觉得还行。")
 
         asyncio.run(instance.suppress_no_reply_and_track(event, response))

@@ -125,7 +125,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         event = Event()
         invalid = await Main.generate_deferred_image(self.plugin, event, "")
         self.assertEqual(invalid["failure"]["reason_code"], "invalid_parameters")
-        event.set_extra("_at_guard_delivery_blocked", "delivery_blocked")
+        event.set_extra("_livinghello_delivery_blocked", "delivery_blocked")
         blocked = await Main.generate_deferred_image(self.plugin, event, "猫")
         self.assertEqual(blocked["failure"]["reason_code"], "delivery_blocked")
         self.assertFalse(blocked["failure"]["requested"])
@@ -679,11 +679,11 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         await self.service.generate(event,"拍个自拍")
         text=Plain("第二段")
         event.result=event.chain_result([text])
-        event.set_extra("_at_guard_delivery_plan", {"failed":False,"attempted":{}})
+        event.set_extra("_livinghello_delivery_plan", {"failed":False,"attempted":{}})
         await Main.deliver_pending_image(self.plugin,event)
         event.send.assert_not_awaited()
         self.assertIsNotNone(event.get_extra("_livinghello_pending_image"))
-        event.get_extra("_at_guard_delivery_plan")["attempted"][id(text)]=True
+        event.get_extra("_livinghello_delivery_plan")["attempted"][id(text)]=True
         await Main.deliver_pending_image(self.plugin,event)
         await Main.deliver_pending_image(self.plugin,event)
         self.assertEqual(event.send.await_count,1)
@@ -692,7 +692,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
     async def test_pending_image_is_cancelled_when_reply_is_recalled(self):
         event=Event()
         await self.service.generate(event,"画猫")
-        event.set_extra("_at_guard_delivery_blocked","message_recalled")
+        event.set_extra("_livinghello_delivery_blocked","message_recalled")
         await self.deliver(event)
         event.send.assert_not_awaited()
         self.assertIsNone(event.get_extra("_livinghello_pending_image"))
@@ -819,7 +819,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancelled_after_generation_never_sends(self):
         event=Event()
         async def generate(*_):
-            event.set_extra("_at_guard_delivery_blocked","context_changed")
+            event.set_extra("_livinghello_delivery_blocked","context_changed")
             return self.output, ""
         self.service._request.side_effect=generate
         self.assertIn("未发送",await self.service.generate(event,"画猫"))
@@ -859,7 +859,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pre_cancel_and_corrupt_quota_fail_closed(self):
         event=Event()
-        event.set_extra("_at_guard_delivery_blocked","message_recalled")
+        event.set_extra("_livinghello_delivery_blocked","message_recalled")
         await self.service.generate(event,"画猫")
         self.service.ledger.write_bytes(b"not sqlite")
         self.assertFalse(self.service.read()["available"])

@@ -52,7 +52,7 @@ class ReasoningRetry:
     def _blocked(self, event):
         if self.plugin._delivery().recalled(event):
             return "recalled"
-        if event.get_extra("_at_guard_delivery_blocked"):
+        if event.get_extra("_livinghello_delivery_blocked"):
             return "blocked"
         if self.plugin._policy_send_reason(event):
             return "policy"

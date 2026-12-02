@@ -103,7 +103,7 @@ class HistoryImageToolTests(unittest.IsolatedAsyncioTestCase):
         self.provider.text_chat.assert_not_called()
 
     def test_verified_current_observation_persisted_without_network(self):
-        self.event.set_extra("_at_guard_understanding",
+        self.event.set_extra("_livinghello_understanding",
                             types.SimpleNamespace(vision_summary="客观图片观察"))
         req = types.SimpleNamespace(extra_user_content_parts=[], conversation=None)
         self.service.attach(self.event, req)

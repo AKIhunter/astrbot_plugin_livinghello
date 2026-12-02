@@ -309,7 +309,7 @@ class TurnOutput:
         ordinary = (
             not event.get_extra("cron_job")
             and not event.get_extra("_livinghello_any_send_attempted")
-            and len(event.get_extra("_at_guard_fragment_sources") or ()) <= 1
+            and len(event.get_extra("_livinghello_fragment_sources") or ()) <= 1
             and self.plugin._delivery().has_onebot_receipts(event)
             and self.text_route(event)
             and getattr(runner, "req", None) is event.get_extra("_livinghello_provider_request")
@@ -555,7 +555,7 @@ class TurnOutput:
     async def after_sent(self, event, local):
         if not local.get("handled"):
             local["handled"] = True
-            plan = event.get_extra("_at_guard_delivery_plan") or {}
+            plan = event.get_extra("_livinghello_delivery_plan") or {}
             health = event.get_extra(HEALTH_KEY) or {}
             accepted = (bool(local["receipt"]) and not plan.get("failed") and not health.get("failed")
                         and await local["policy"].after_sent(self.plugin, event, local))

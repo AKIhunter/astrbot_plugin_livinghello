@@ -51,4 +51,4 @@ AI文生图来自BiliBot已有独立后端，供动态配图使用。此分组�
 ## 名称兼容
 
 正式名为LivingHello，GitHub仓库为`astrbot_plugin_livinghello`。
-技术ID为`astrbot_plugin_LivingHello`（旧名`astrbot_plugin_at_guard`），目录、数据和API已随改名迁移；旧安装按改名脚本搬移即可。
+技术ID为`astrbot_plugin_LivingHello`（旧名`astrbot_plugin_LivingHello`），目录、数据和API已随改名迁移；旧安装按改名脚本搬移即可。

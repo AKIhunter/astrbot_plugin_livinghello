@@ -115,8 +115,8 @@ class FlowTest(unittest.TestCase):
             second = self.event("所以这个圆是红色吗？")
             req = await self.run_one(p, second)
             self.assertEqual(len(models["vision"].requests), 1)
-            self.assertEqual(second.extra["_at_guard_decision"]["image_cache_hits"], 1)
-            self.assertEqual(second.extra["_at_guard_decision"]["stage"], "text")
+            self.assertEqual(second.extra["_livinghello_decision"]["image_cache_hits"], 1)
+            self.assertEqual(second.extra["_livinghello_decision"]["stage"], "text")
             self.assertEqual(req.image_urls, [])
             self.assertIn("左边红色圆形", "\n".join(item.text for item in req.extra_user_content_parts))
             prompt = models["text"].requests[1]["prompt"]
@@ -165,7 +165,7 @@ class FlowTest(unittest.TestCase):
             await self.run_one(p, self.event(group="a"))
             second = self.event(group="b")
             await self.run_one(p, second)
-            self.assertEqual(second.extra["_at_guard_decision"]["image_cache_hits"], 0)
+            self.assertEqual(second.extra["_livinghello_decision"]["image_cache_hits"], 0)
             self.assertEqual(len(models["vision"].requests), 2)
         asyncio.run(check())
 
@@ -213,7 +213,7 @@ class FlowTest(unittest.TestCase):
         async def check():
             event = self.event(text="")
             await self.run_one(p, event)
-            self.assertEqual(event.extra["_at_guard_decision"]["stage"], "vision")
+            self.assertEqual(event.extra["_livinghello_decision"]["stage"], "vision")
             self.assertEqual(len(models["vision"].requests), 1)
         asyncio.run(check())
 

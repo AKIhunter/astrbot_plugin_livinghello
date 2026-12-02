@@ -138,7 +138,7 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
                                     "12345", SimpleNamespace(send_private_msg=send_private_msg))
         # These exercise both normal paths in ReplyDelivery: native and expression-owned.
         if owns:
-            event.set_extra(OWNER_KEY, "at_guard")
+            event.set_extra(OWNER_KEY, "livinghello")
         self.guard._delivery().patch(event)
         event.set_extra("_livinghello_reply_approved", True)
         event.set_extra("_livinghello_image_persona", "offline-persona")
@@ -528,7 +528,7 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
         async def model(**payload):
             if payload["func_tool"]:
                 return self.draft(args=IMMEDIATE)
-            owner["event"].set_extra("_at_guard_superseded", True)
+            owner["event"].set_extra("_livinghello_superseded", True)
             return self.fields(reply="不合格吗？")
 
         trace = await self.replay(during_tool=lambda event: owner.update(event=event), model=model)
@@ -806,8 +806,8 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
 
     async def test_superseded_before_preflight_result_never_starts_image(self):
         def supersede(event):
-            event.set_extra("_at_guard_superseded", True)
-            event.set_extra("_at_guard_send_check", lambda: "superseded")
+            event.set_extra("_livinghello_superseded", True)
+            event.set_extra("_livinghello_send_check", lambda: "superseded")
 
         trace = await self.replay(owns=True, during_tool=supersede)
         self.assertEqual(trace.sent, [])
@@ -820,8 +820,8 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
             async with asyncio.timeout(2):
                 while not self.image._request.await_count:
                     await asyncio.sleep(0)
-            event.set_extra("_at_guard_superseded", True)
-            event.set_extra("_at_guard_send_check", lambda: "superseded")
+            event.set_extra("_livinghello_superseded", True)
+            event.set_extra("_livinghello_send_check", lambda: "superseded")
             ReplyTurns().cancel(event)
 
         trace = await self.replay(owns=True, before_send=supersede, speed="slow")

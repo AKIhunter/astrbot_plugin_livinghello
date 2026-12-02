@@ -537,7 +537,7 @@ class ReplyHealth:
             error = task.exception() is not None
         # 新消息顶替会主动 cancel 本任务：属预期取消，不能算 pipeline 故障，
         # 否则会把「已按水位静默」的轮次又拖回失败告警。
-        if error and row["event"].get_extra("_at_guard_superseded"):
+        if error and row["event"].get_extra("_livinghello_superseded"):
             error = False
         self.spawn(self.finish(row["event"], pipeline_error=error))
 
@@ -651,11 +651,11 @@ class ReplyHealth:
         watchdog = row.get("watchdog")
         if watchdog and watchdog is not asyncio.current_task():
             watchdog.cancel()
-        blocked = str(event.get_extra("_at_guard_delivery_blocked") or "")
+        blocked = str(event.get_extra("_livinghello_delivery_blocked") or "")
         policy = event.get_extra("_livinghello_message_policy") or {}
         intentional = (blocked in INTENTIONAL or event.get_extra("_livinghello_intentional_silence")
                        or (policy and not policy.get("reply_allowed", True)))
-        plan = event.get_extra("_at_guard_delivery_plan") or {}
+        plan = event.get_extra("_livinghello_delivery_plan") or {}
         # 普通消息仍要求带 token 的最终回复包；cron 主动任务才允许工具送达兜底。
         cron_tool = bool(row.get("cron") and row.get("tool_sent", 0) > 0)
         delivered = (row["model_done"] and row["sent"] > 0) or cron_tool

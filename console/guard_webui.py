@@ -226,7 +226,7 @@ def _bind(plugin: Any, handler: Handler):
                     endpoint, duration_ms=round(used), exception_type=exception_type,
                 )
 
-    bound_handler.__name__ = f"at_guard_{handler.__name__}"
+    bound_handler.__name__ = f"livinghello_{handler.__name__}"
     return bound_handler
 
 
@@ -956,7 +956,7 @@ async def _state(plugin: Any) -> dict[str, Any]:
     mark("最近判定")
 
     data = {
-        "version": "2.11.15",
+        "version": "2.11.16",
         "mode": engine.mode(),
         "modeLabels": MODE_LABELS,
         "config": config,
@@ -1068,6 +1068,18 @@ def _coerce(key: str, value: Any) -> Any:
         if isinstance(value, bool):
             return value
         return str(value).strip().lower() in {"1", "true", "yes", "on"}
+    if key == "expression_punct_chars":
+        if not isinstance(value, str):
+            raise ValueError("要清理的标点必须是文本")
+        text = value.strip()
+        if len(text) > 64:
+            raise ValueError("要清理的标点最多 64 个字符")
+        chars = "".join(dict.fromkeys(text))
+        if any(ch.isspace() or not ch.isprintable() for ch in chars):
+            raise ValueError("标点不能包含空白或控制字符")
+        if any(ch.isalnum() for ch in chars):
+            raise ValueError("标点不能包含字母、数字或汉字")
+        return chars
     if key in STRING_FIELDS:
         text = str(value or "").strip()
         if key == "gate_mode" and text not in {"enforce", "shadow"}:

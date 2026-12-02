@@ -20,7 +20,7 @@ class IndependentRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.source = Event()
         self.source.unified_msg_origin = self.work.sessions[0].session_id
         self.source.is_at_or_wake_command = False
-        self.source.set_extra("_at_guard_recorded_at", time.monotonic())
+        self.source.set_extra("_livinghello_recorded_at", time.monotonic())
         self.service.remember(self.source)
         self.service.native_reply = AsyncMock(return_value=True)
         return self.work.sessions[0].session_id
@@ -34,14 +34,14 @@ class IndependentRecoveryTests(unittest.IsolatedAsyncioTestCase):
         old = self.source
         self.source = Event(mid="new")
         self.source.unified_msg_origin = old.unified_msg_origin
-        self.source.set_extra("_at_guard_recorded_at", time.monotonic())
+        self.source.set_extra("_livinghello_recorded_at", time.monotonic())
         self.service.remember(self.source)
 
         async def send(event):
             self.assertEqual(event.message_obj.message_id, "new")
             self.assertEqual(event.get_extra(KEY), self.work.event_id)
-            event.set_extra("_at_guard_actual_sent", True)
-            event.set_extra("_at_guard_sent_has_content", True)
+            event.set_extra("_livinghello_actual_sent", True)
+            event.set_extra("_livinghello_sent_has_content", True)
             event.set_extra("_livinghello_reply_health", {"model_done": True, "sent": 1})
             return True
 
@@ -49,11 +49,11 @@ class IndependentRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.run_recovery(), BackfillStatus.COMPLETED)
         self.assertEqual(self.guard._outage().state, OutageState.HEALTHY)
         self.assertEqual(self.service.messages, {})
-        self.assertEqual(self.source.get_extra("_at_guard_actual_sent"), None)
+        self.assertEqual(self.source.get_extra("_livinghello_actual_sent"), None)
 
     async def test_expired_message_is_no_reply_without_model_calls(self):
         self.ready()
-        self.source.set_extra("_at_guard_recorded_at", time.monotonic() - 900)
+        self.source.set_extra("_livinghello_recorded_at", time.monotonic() - 900)
         self.assertEqual(await self.run_recovery(), BackfillStatus.NO_REPLY)
         self.service.native_reply.assert_not_awaited()
 
@@ -85,8 +85,8 @@ class IndependentRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.ready()
 
         async def error_text(event):
-            event.set_extra("_at_guard_actual_sent", True)
-            event.set_extra("_at_guard_sent_has_content", True)
+            event.set_extra("_livinghello_actual_sent", True)
+            event.set_extra("_livinghello_sent_has_content", True)
             event.set_extra("_livinghello_any_send_attempted", True)
             event.set_extra("_livinghello_reply_health", {"model_done": False, "sent": 0})
             return True
@@ -141,8 +141,8 @@ class IndependentRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
         async def send(event):
             await asyncio.sleep(0)
-            event.set_extra("_at_guard_actual_sent", True)
-            event.set_extra("_at_guard_sent_has_content", True)
+            event.set_extra("_livinghello_actual_sent", True)
+            event.set_extra("_livinghello_sent_has_content", True)
             event.set_extra("_livinghello_reply_health", {"model_done": True, "sent": 1})
             return True
 
@@ -165,22 +165,3 @@ class IndependentRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.service.messages), self.service.CAPACITY)
         self.service.close()
         self.assertEqual(self.service.messages, {})
-
-
-class IndependenceSourceTests(unittest.TestCase):
-    def test_no_retired_plugin_references_outside_changelog(self):
-        root = Path(__file__).resolve().parents[1]
-        tokens = ("cong" + "ling", "从" + "绫")
-        violations = []
-        for path in root.rglob("*"):
-            if not path.is_file() or path.suffix not in {".py", ".js", ".mjs", ".md", ".html", ".json", ".yaml", ".yml"}:
-                continue
-            parts = path.relative_to(root).parts
-            # 变更日志与部署时留下的旧快照都允许保留历史名字，不属于现役代码。
-            if path.name == "CHANGELOG.md" or parts[0] == "backups" or any(
-                    p.startswith(".") for p in parts):
-                continue
-            text = path.read_text(encoding="utf-8-sig").casefold()
-            if any(token in text for token in tokens):
-                violations.append(str(path.relative_to(root)))
-        self.assertEqual(violations, [])

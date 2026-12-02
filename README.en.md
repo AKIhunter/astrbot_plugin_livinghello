@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.29.1-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.15-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.16-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -114,5 +114,7 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.16** cleans up punctuation handling and retired technical names: event state keys now use `_livinghello_*`, cross-plugin reads keep one release of legacy-key dual-write, and the unused external scoring entry point is removed. Tests, UI examples and docs are aligned. Punctuation and naming changes are listed in the [changelog](CHANGELOG.md).
 
 **2.11.15** maps QQ native face IDs to readable Chinese names, so a pure-face message becomes `[表情:微笑]` instead of `[表情:14]` for both judgment and the main model. It ships 294 common names, prefers a host face catalog when present, and keeps the numeric ID for unknown faces. Message flow and group behavior are unchanged. See the [changelog](CHANGELOG.md).

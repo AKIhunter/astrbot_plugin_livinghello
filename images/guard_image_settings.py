@@ -540,12 +540,12 @@ class ImageSettings:
 
     def blocked(self, event):
         if getattr(self.plugin, "_livinghello_detached_enabled", False):
-            if event.get_extra("_at_guard_superseded"):
+            if event.get_extra("_livinghello_superseded"):
                 return True
             check = getattr(self.plugin, "_stale_reason", None)
             if check and check(event, self.plugin._group_key(event)):
                 return True
-        if self._closed or event.get_extra("_at_guard_delivery_blocked"):
+        if self._closed or event.get_extra("_livinghello_delivery_blocked"):
             return True
         if self.plugin._delivery().recalled(event):
             return True
@@ -991,7 +991,7 @@ class ImageSettings:
     def references(event):
         """只接受本次输入或引用的真实图片，不接受模型提交任意URL/文件路径。"""
         result = []
-        sources = event.get_extra("_at_guard_fragment_sources", ()) or (event,)
+        sources = event.get_extra("_livinghello_fragment_sources", ()) or (event,)
         for source in sources:
             for component in source.get_messages():
                 if type(component).__name__ == "Image":
@@ -1017,7 +1017,7 @@ class ImageSettings:
             self.plugin.logger.warning(
                 "[LH-img] job 拒绝：blocked=%r closed=%r error=%r enabled=%r superseded=%r",
                 blocked, self._closed, bool(self.error), self.values["enabled"],
-                event.get_extra("_at_guard_superseded"))
+                event.get_extra("_livinghello_superseded"))
             reply = "当前不能生图，请自然回应，不要承诺。"
             if not blocked and event.get_extra(IMAGE_INTENT):
                 event.set_extra("_livinghello_image_job", dict(
@@ -1127,7 +1127,7 @@ class ImageSettings:
             self.plugin.logger.warning(
                 "[LH-img] start 取消：blocked=%r values_changed=%r superseded=%r",
                 self.blocked(event), job["values"] != self.values,
-                event.get_extra("_at_guard_superseded"))
+                event.get_extra("_livinghello_superseded"))
             return
         job["status"] = "running"
         task = asyncio.create_task(self._run_image_job(event, job, text_delivery=text_delivery))
@@ -1183,7 +1183,7 @@ class ImageSettings:
                 sent = await send_event_image(
                     event, event.chain_result([Image.fromFileSystem(pending["path"])]),
                     on_confirmed=lambda: self.save_receipt(event, pending, "sent", confirmed=True))
-                plan = event.get_extra("_at_guard_delivery_plan") or {}
+                plan = event.get_extra("_livinghello_delivery_plan") or {}
                 if sent is True:
                     return True
                 if sent is None or self.blocked(event) or plan.get("failed"):
@@ -1231,7 +1231,7 @@ class ImageSettings:
 
     async def _notify_image_failure(self, event, job, failure):
         """交接优先：LE 接管后 LH 静默；只有无 LE 或交接失败才由 LH 说明。"""
-        plan = event.get_extra("_at_guard_delivery_plan") or {}
+        plan = event.get_extra("_livinghello_delivery_plan") or {}
         if (self.blocked(event) or plan.get("failed")
                 or event.get_extra("_livinghello_failure_notice_attempted")):
             return
@@ -1286,7 +1286,7 @@ class ImageSettings:
         except Exception as exc:
             self.plugin.logger.warning("[LH-img] 失败说明未确认发送 type=%s", type(exc).__name__)
             return
-        plan = event.get_extra("_at_guard_delivery_plan") or {}
+        plan = event.get_extra("_livinghello_delivery_plan") or {}
         if sent is False or plan.get("failed") or self.blocked(event):
             return
         failure["notified"] = True
@@ -1397,7 +1397,7 @@ class ImageSettings:
             outcome("disabled", "image_disabled")
             return "AI生图未启用。"
         if self.blocked(event):
-            reason = event.get_extra("_at_guard_delivery_blocked") or self.plugin._stale_reason(
+            reason = event.get_extra("_livinghello_delivery_blocked") or self.plugin._stale_reason(
                 event, self.plugin._group_key(event)) or "reply_cancelled"
             outcome("cancelled", reason)
             return "当前回复已取消，未请求生图。"
@@ -1495,7 +1495,7 @@ class ImageSettings:
                 return "图片已生成但回复已取消，未发送；不扣发送额度。"
             # 不在这里直接发图：先把图挂到本轮事件上，等主回复送出后再单独发一条。
             # 「先承接需求、后给图」的两个气泡，比图先砸过去更像真人说话。
-            if event.get_extra("_at_guard_delivery_blocked"):
+            if event.get_extra("_livinghello_delivery_blocked"):
                 self.record_interrupted(event, {
                     "request_id": request_id, "prompt": prompt.strip(),
                     "use_reference": use_reference,

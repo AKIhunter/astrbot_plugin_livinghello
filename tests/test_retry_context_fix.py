@@ -16,8 +16,8 @@ class RetryContextFixTests(unittest.IsolatedAsyncioTestCase):
     deliver = fixtures.ReplyFallbackTests.deliver
 
     def judged(self):
-        self.event.set_extra('_at_guard_fragment_judged', True)
-        self.event.set_extra('_at_guard_judged_revision', 0)
+        self.event.set_extra('_livinghello_fragment_judged', True)
+        self.event.set_extra('_livinghello_judged_revision', 0)
         self.guard.context_revision['1001'] = 0
         self.guard._trace(self.event)
 
@@ -69,12 +69,12 @@ class RetryContextFixTests(unittest.IsolatedAsyncioTestCase):
                 self.event = self.make_event()
                 self.judged()
                 if reason == 'message_recalled':
-                    self.event.set_extra('_at_guard_source_recalled', True)
+                    self.event.set_extra('_livinghello_source_recalled', True)
                 elif reason == 'blacklist_user':
                     self.event.set_extra('_livinghello_policy_send_check', lambda: reason)
                 else:
                     import time
-                    self.event.set_extra('_at_guard_recorded_at', time.monotonic() - 100)
+                    self.event.set_extra('_livinghello_recorded_at', time.monotonic() - 100)
                 runner, result = await self.run_model([fixtures.response()])
                 self.assertEqual((runner.calls, result), ([], []))
                 self.assertEqual(self.event.get_extra('_livinghello_reply_retry')['reason'], reason)

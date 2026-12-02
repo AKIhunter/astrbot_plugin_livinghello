@@ -73,7 +73,7 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.event.stopped)
         joined = "\n".join(part.text for part in self.req.extra_user_content_parts)
         self.assertEqual(joined.count(STATE_MARKER), 1)
-        self.assertNotIn("<at_guard_memory", joined)
+        self.assertNotIn("<livinghello_memory", joined)
 
     async def test_unavailable_blocks_unsolicited_before_judgement(self):
         self.api.get_availability.return_value["available"] = False
@@ -223,7 +223,7 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
         # The memory provider is present but has no published foreground result in this request.
         memory = SimpleNamespace(search_memories_for_event=AsyncMock(return_value=[]))
         self.registry["astrbot_plugin_livingmemory"] = fixture.metadata(memory)
-        self.registry["astrbot_plugin_at_guard"] = fixture.metadata(self.guard)
+        self.registry["astrbot_plugin_LivingHello"] = fixture.metadata(self.guard)
         bili = fixture.consumer(self.registry)
         self.registry["BiliBot"] = fixture.metadata(bili)
         await fixture.bridge._report(

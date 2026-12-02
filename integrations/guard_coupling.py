@@ -58,7 +58,7 @@ def clean_request(req, *, emotion, memory):
     # Its hook removes stale blocks itself; LH must not delete a live contribution.
     if not memory:
         prefixes += ["<RAG-Faiss-Memory>", "<Agent-Recall-Policy>",
-                     "<at_guard_memory"]
+                     "<livinghello_memory"]
         if emotion:
             prefixes += ["<!--livingemotion:memory:v2-->"]
     parts = getattr(req, "extra_user_content_parts", None)

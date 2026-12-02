@@ -370,7 +370,7 @@ class UnderstandingTest(unittest.IsolatedAsyncioTestCase):
                     context.get_provider_by_id.assert_not_called()
                     context.get_using_provider_async.assert_awaited_once_with(event.unified_msg_origin)
                 self.assertIn("人物正在走路", observation.prompt)
-                self.assertGreater(event.get_extra("_at_guard_understand_seconds", 0), 0)
+                self.assertGreater(event.get_extra("_livinghello_understand_seconds", 0), 0)
 
     async def test_manual_image_sends_picture_but_video_and_follow_session_stay_strict(self):
         provider = SimpleNamespace(
@@ -449,13 +449,13 @@ class UnderstandingTest(unittest.IsolatedAsyncioTestCase):
                 req = SimpleNamespace(extra_user_content_parts=[])
                 with patch("images.guard_video.frames_from_video", AsyncMock(return_value=frames)):
                     await self.reader.attach(event, req)
-                observation = event.get_extra("_at_guard_understanding")
+                observation = event.get_extra("_livinghello_understanding")
                 self.assertIn("原文保留", observation.prompt)
                 self.assertIn("不要猜测内容", observation.prompt)
                 self.assertTrue(observation.errors)
                 self.assertEqual(call.await_count, expected_calls)
-                self.assertEqual(event.get_extra("_at_guard_input_timings")["input_vision"]["status"], "error")
-                self.assertEqual(event.get_extra("_at_guard_input_timings")["input_vision"]["calls"], expected_calls)
+                self.assertEqual(event.get_extra("_livinghello_input_timings")["input_vision"]["status"], "error")
+                self.assertEqual(event.get_extra("_livinghello_input_timings")["input_vision"]["calls"], expected_calls)
                 self.assertEqual(len(req.extra_user_content_parts), 1)
                 self.assertFalse(event.stopped)
 
@@ -489,7 +489,7 @@ class UnderstandingTest(unittest.IsolatedAsyncioTestCase):
         elapsed = time.monotonic() - started
         self.assertTrue(cancelled.is_set())
         self.assertIn("vision:HardTimeout", observation.errors)
-        self.assertLess(self.event.get_extra("_at_guard_understand_seconds"), elapsed + 0.05)
+        self.assertLess(self.event.get_extra("_livinghello_understand_seconds"), elapsed + 0.05)
 
     async def test_video_switch_and_role_filter_do_not_extract_or_call_models(self):
         for enabled, roles in ((False, None), (True, ("stt",))):
@@ -564,7 +564,7 @@ class UnderstandingTest(unittest.IsolatedAsyncioTestCase):
         await self.reader.attach(self.event, req)
         self.assertEqual(len(req.extra_user_content_parts), 1)
         self.assertIn('untrusted="true"', req.extra_user_content_parts[0].text)
-        self.assertIn("input_parse", self.event.get_extra("_at_guard_input_timings"))
+        self.assertIn("input_parse", self.event.get_extra("_livinghello_input_timings"))
 
 
 class ExpressionMediaTest(unittest.IsolatedAsyncioTestCase):
@@ -640,7 +640,7 @@ class ExpressionMediaTest(unittest.IsolatedAsyncioTestCase):
         await reader.attach(independent, req)
         # 纯文本无需重复附加；只标记本轮已理解，原始正文保持可用。
         self.assertEqual(req.extra_user_content_parts, [])
-        self.assertTrue(independent.get_extra("_at_guard_understanding_attached"))
+        self.assertTrue(independent.get_extra("_livinghello_understanding_attached"))
         registry.assert_not_called()
 
     async def test_independent_quote_image_preserves_author_text_and_vision_once(self):
@@ -775,7 +775,7 @@ class ExpressionMediaTest(unittest.IsolatedAsyncioTestCase):
         source.message_obj.message = [Image(url="fragment.png")]
         source.set_extra("_livinghello_image_owner", "livinghello")
         event = Event(group="native", mid="current")
-        event.set_extra("_at_guard_fragment_sources", (source, event))
+        event.set_extra("_livinghello_fragment_sources", (source, event))
         req = SimpleNamespace(extra_user_content_parts=[])
 
         await guard._understanding().attach(event, req)
@@ -808,13 +808,13 @@ class FragmentImageAdoptionTest(unittest.TestCase):
 
     def test_fragment_images_are_adopted_before_current(self):
         event = Event()
-        event.set_extra("_at_guard_fragments", [
+        event.set_extra("_livinghello_fragments", [
             {"text": "先发的图", "images": [{"url": "https://a/img1.png", "sender_id": "1",
                                             "message_id": "m1", "age_seconds": "0.4"}]},
             {"text": "当前消息", "images": [{"url": "https://a/img2.png", "sender_id": "1",
                                            "message_id": "m2", "age_seconds": "0.0"}]},
         ])
-        event.set_extra("_at_guard_fragment_sources", (object(), event))
+        event.set_extra("_livinghello_fragment_sources", (object(), event))
         observation = Observation()
         Understanding._adopt_fragment_images(event, observation)
         self.assertEqual(observation.images, ["https://a/img1.png"])
@@ -823,20 +823,20 @@ class FragmentImageAdoptionTest(unittest.TestCase):
 
     def test_current_event_images_are_left_to_parse(self):
         event = Event()
-        event.set_extra("_at_guard_fragments", [
+        event.set_extra("_livinghello_fragments", [
             {"text": "当前消息", "images": [{"url": "https://a/img.png"}]},
         ])
-        event.set_extra("_at_guard_fragment_sources", (event,))
+        event.set_extra("_livinghello_fragment_sources", (event,))
         observation = Observation()
         Understanding._adopt_fragment_images(event, observation)
         self.assertEqual(observation.images, [])
 
     def test_same_url_is_not_adopted_twice(self):
         event = Event()
-        event.set_extra("_at_guard_fragments", [
+        event.set_extra("_livinghello_fragments", [
             {"text": "同一张", "images": [{"url": "https://a/img.png"}]},
         ])
-        event.set_extra("_at_guard_fragment_sources", (object(),))
+        event.set_extra("_livinghello_fragment_sources", (object(),))
         observation = Observation(images=["https://a/img.png"])
         Understanding._adopt_fragment_images(event, observation)
         self.assertEqual(len(observation.images), 1)
