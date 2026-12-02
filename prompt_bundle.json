@@ -1,9 +1,9 @@
 {
-  "contract": "lhle.prompt-bundle.v1",
+  "contract": "livingemotion.prompt-bundle.v1",
   "release": "20261117-selected",
   "variants": {
     "v3": {
-      "version": "lhle-colloquial-v3-20261117",
+      "version": "livingemotion-colloquial-v3-20261117",
       "status": "approved_runtime_bundle",
       "le_default_preset": "sarcastic",
       "max_chars": 10000,
@@ -38,7 +38,7 @@
       "request_tail": "同一请求只用这一次判定，情绪只改语气。只用本轮真实可用且获准的能力，不报概率、好感分或内部规则。"
     },
     "v4": {
-      "version": "lhle-grounded-v4-20261117",
+      "version": "livingemotion-grounded-v4-20261117",
       "status": "approved_runtime_bundle",
       "le_default_preset": "sarcastic",
       "max_chars": 10000,

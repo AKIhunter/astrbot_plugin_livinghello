@@ -18,7 +18,7 @@ def install_framework_stubs():
 
     mod("astrbot")
     api = mod("astrbot.api")
-    api.logger = logging.getLogger("at-guard-offline")
+    api.logger = logging.getLogger("livinghello-offline")
     events = mod("astrbot.api.event")
     events.AstrMessageEvent = object
     class MessageChain:
@@ -119,7 +119,11 @@ def main():
     # 装了真实宿主时，把 4.29 的接口适配成测试书写时的契约（与 pytest 入口一致）。
     from host_contract import install
     install()
-    suite = unittest.defaultTestLoader.discover(str(root / "tests"), pattern="test_*.py")
+    suite = unittest.TestSuite([
+        unittest.defaultTestLoader.discover(str(root / "tests"), pattern="test_*.py"),
+        # Cross-plugin prompt preset suite; name intentionally does not start with test_.
+        unittest.defaultTestLoader.discover(str(root / "tests"), pattern="peer_prompt_presets.py"),
+    ])
     result = unittest.TextTestRunner(verbosity=1).run(suite)
     return 0 if result.wasSuccessful() else 1
 

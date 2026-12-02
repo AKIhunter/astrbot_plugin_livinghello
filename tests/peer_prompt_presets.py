@@ -34,7 +34,7 @@ OLD_SEGMENT = (
     "同一段内不要仅因出现句号就换行；不要输出分段编号或分隔标签。"
 )
 # Load the real LE modules without running the framework entry point.
-package = ModuleType("_lhle_candidate")
+package = ModuleType("_livingemotion_candidate")
 package.__path__ = [str(LE)]
 sys.modules[package.__name__] = package
 class LazyPeer:
@@ -43,7 +43,7 @@ class LazyPeer:
         self.name = name
 
     def __getattr__(self, name):
-        return getattr(importlib.import_module("_lhle_candidate." + self.name), name)
+        return getattr(importlib.import_module("_livingemotion_candidate." + self.name), name)
 
 
 le_bundle = LazyPeer("prompt_bundle")
@@ -395,8 +395,8 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
                 lh_bundle.request_shared_settings(request(), value)
 
     async def test_actual_le_application_retains_dynamic_state_and_relationship(self):
-        application = importlib.import_module("_lhle_candidate.runtime.application")
-        adapter = importlib.import_module("_lhle_candidate.adapters.astrbot")
+        application = importlib.import_module("_livingemotion_candidate.runtime.application")
+        adapter = importlib.import_module("_livingemotion_candidate.adapters.astrbot")
         class Host:
             def __init__(self, guard):
                 self.guard = guard

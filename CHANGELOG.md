@@ -10,13 +10,14 @@
 ### 🔁 命名清理
 
 - 事件状态键从 `_at_guard_*` 统一为 `_livinghello_*`；跨 LivingEmotion 读取的投递计划、阻断、顶替和发送复核键保留一版旧名双写，下一版删除。
+- 共享提示词 bundle 主 marker 对齐 `livingemotion`，旧 `lhle` marker、契约和请求属性只读回退；官方 runner 已收集 `peer_prompt_presets.py`。
 - 删除无现役调用方的旧外部打分入口；测试、页面示例和文档中的旧插件名同步清理。
 - LH 恢复契约仍为 `livinghello.classifier-recovery.v1`，消息名单仍为 `livinghello.message-policy.v1`，本次不改变契约语义。
 
 ### ✅ 验证
 
-- 离线全量 1,271 项：0 失败、0 错误、43 跳过；文档与资产检查 PASS。
-- 较 2.11.15 基线 1,272 项减少 1 项（删除旧 token 守卫测试），新增失败 0。
+- 官方全量 1,407 项：0 失败、0 错误、41 跳过；跨插件 `peer_prompt_presets` 136 项通过。
+- 父 commit 8da06e3 的官方全量 1,272 项与跨插件 130 项均为 0 失败；本次新增覆盖 5 项且无新增失败。
 
 ## 2.11.15 - 2026-12-02
 
