@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.29.1-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.14-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.15-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,7 +129,7 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 
 ## 📜 更新日志
 
-**2.11.14** 重写「群消息主动判定」的设置页帮助和使用文档，用大白话说明三档区别、补判定要先过哪些门槛、私聊不受影响、补判定不发垫场句，以及成本随群消息量上升；配置项和实际行为不变。详见[更新日志](CHANGELOG.md)。
+**2.11.15** QQ 原生表情按 id 映射成中文名，纯表情消息从 `[表情:14]` 变成 `[表情:微笑]`，判定和主模型都能直接读懂；内置 294 条常用名称，宿主有表情目录时优先用目录覆盖，未知 id 保留编号。消息链路和群聊行为不变。详见[更新日志](CHANGELOG.md)。
 
 ## 交流群
 LivingEmotion & LivingHello 插件鱼群（QQ 群 991350637），扫码加入：

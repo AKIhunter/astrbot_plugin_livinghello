@@ -24,12 +24,14 @@ try:
     from ..images.guard_media import image_target
     from ..reply.guard_reply_delivery import number
     from ..images.guard_vision_choice import effective_vision_for
+    from ..face_catalog import FACE_COMPONENT_NAMES, format_face, rewrite_faces
 except ImportError:
     from reply.guard_reply_health import report_model_fault
     from reply.guard_expression import takeover
     from images.guard_media import image_target
     from reply.guard_reply_delivery import number
     from images.guard_vision_choice import effective_vision_for
+    from face_catalog import FACE_COMPONENT_NAMES, format_face, rewrite_faces
 
 
 def read(value, *names, default=""):
@@ -405,7 +407,8 @@ class Understanding:
                     name, data = "forward", {"id": xml_forward[0]}
                 text = ""
                 if name in {"plain", "text"}:
-                    text = str(read(data, "text"))
+                    # 适配器已写成 [表情:14] 的正文也转成中文名，未知 id 原样保留。
+                    text = rewrite_faces(str(read(data, "text")))
                 elif name == "at":
                     text = "@" + str(read(data, "name", "qq"))
                 elif name in {"nodes", "node", "forward"}:
@@ -534,6 +537,9 @@ class Understanding:
                         if target and target not in observation.voices:
                             observation.voices.append(target)
                         text = "[语音]"
+                elif name in FACE_COMPONENT_NAMES:
+                    # Face/Mface 只有 id，没有正文；转成可读名称供判定与主模型阅读。
+                    text = format_face(read(data, "id"))
                 else:
                     text = str(read(data, "text", default="") or ("[" + name + "]"))
                 text = text[:remaining_chars]
