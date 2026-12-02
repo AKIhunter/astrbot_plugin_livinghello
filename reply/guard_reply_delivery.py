@@ -15,8 +15,10 @@ from dataclasses import dataclass
 from astrbot.api.message_components import At, Plain, Reply
 
 try:
-    from .event_compat import set_extra as set_compat_extra
+    from ..event_compat import set_extra as set_compat_extra
 except ImportError:
+    if __package__ and "." in __package__:
+        raise
     from event_compat import set_extra as set_compat_extra
 try:
     from ..observability.guard_request_trace import emit, TRACE_KEY

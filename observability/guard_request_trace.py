@@ -15,6 +15,8 @@ from pathlib import Path
 try:
     from ..diagnostic_event import event_metadata
 except ImportError:
+    if __package__ and "." in __package__:
+        raise
     from diagnostic_event import event_metadata
 
 ID_KEY = "_livinghello_request_id"

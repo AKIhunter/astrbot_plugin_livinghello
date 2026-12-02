@@ -10,8 +10,10 @@ from astrbot.api.provider import LLMResponse
 from astrbot.core.platform.message_type import MessageType
 
 try:
-    from .event_compat import set_extra as set_compat_extra
+    from ..event_compat import set_extra as set_compat_extra
 except ImportError:
+    if __package__ and "." in __package__:
+        raise
     from event_compat import set_extra as set_compat_extra
 
 try:

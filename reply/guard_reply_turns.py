@@ -5,8 +5,10 @@ import asyncio
 import copy
 
 try:
-    from .event_compat import set_extra as set_compat_extra
+    from ..event_compat import set_extra as set_compat_extra
 except ImportError:
+    if __package__ and "." in __package__:
+        raise
     from event_compat import set_extra as set_compat_extra
 
 KEY = "_livinghello_reply_turns"
