@@ -184,12 +184,12 @@ class CouplingTests(unittest.IsolatedAsyncioTestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.registry.clear()
-        self.registry["astrbot_plugin_at_guard"] = SimpleNamespace(
+        self.registry["astrbot_plugin_LivingHello"] = SimpleNamespace(
             activated=True, star_cls=self.guard)
         # 只经 couplings 契约取值，不读本插件配置。
         self.assertEqual(module.policy(self.guard.context)["reply_freshness"]
                          ["private_watermark_window_seconds"], 60.0)
-        self.registry["astrbot_plugin_at_guard"].activated = False
+        self.registry["astrbot_plugin_LivingHello"].activated = False
         self.assertIsNone(module.policy(self.guard.context))
 
     @unittest.skipUnless((Path(__file__).resolve().parents[2]

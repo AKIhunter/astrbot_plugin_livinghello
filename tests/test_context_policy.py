@@ -208,27 +208,27 @@ class ContextTest(unittest.TestCase):
         asyncio.run(instance.guard_llm_request(self.event, req))
         # 新设计：判定期间新消息只刷新上下文，判定结论仍然生效。
         self.assertFalse(self.event.stopped)
-        decision = self.event.get_extra("_at_guard_decision")
+        decision = self.event.get_extra("_livinghello_decision")
         self.assertEqual(decision["action"], "reply")
         self.assertEqual(decision["reason"], "allowed")
-        self.assertTrue(self.event.get_extra("_at_guard_context_advanced"))
+        self.assertTrue(self.event.get_extra("_livinghello_context_advanced"))
         self.assertEqual(instance.engine.stats["allowed"], 1)
 
     def test_message_arriving_during_generation_preserves_finished_group_response(self):
-        self.event.set_extra("_at_guard_proactive", True)
-        self.event.set_extra("_at_guard_recorded_at", time.monotonic())
-        self.event.set_extra("_at_guard_judged_revision", 0)
+        self.event.set_extra("_livinghello_proactive", True)
+        self.event.set_extra("_livinghello_recorded_at", time.monotonic())
+        self.event.set_extra("_livinghello_judged_revision", 0)
         self.instance.context_revision["1001"] = 1
         response = SimpleNamespace(completion_text="过时回复", result_chain=None,
                                    tools_call_args=[], tools_call_name=[])
         asyncio.run(self.instance.suppress_no_reply_and_track(self.event, response))
         self.assertEqual(response.completion_text, "过时回复")
-        self.assertIsNone(self.event.get_extra("_at_guard_delivery_blocked"))
+        self.assertIsNone(self.event.get_extra("_livinghello_delivery_blocked"))
 
     def test_final_decoration_recheck_keeps_reply_and_marks_a_late_message(self):
-        self.event.set_extra("_at_guard_proactive", True)
-        self.event.set_extra("_at_guard_recorded_at", time.monotonic())
-        self.event.set_extra("_at_guard_judged_revision", 0)
+        self.event.set_extra("_livinghello_proactive", True)
+        self.event.set_extra("_livinghello_recorded_at", time.monotonic())
+        self.event.set_extra("_livinghello_judged_revision", 0)
         self.instance.context_revision["1001"] = 1
         result = SimpleNamespace(chain=[Plain("过时回复")])
         self.event.get_result = lambda: result
@@ -236,13 +236,13 @@ class ContextTest(unittest.TestCase):
         # 新设计：装饰后复核发现新消息，只标记上下文已推进。
         self.assertTrue(result.chain)
         self.assertFalse(self.event.stopped)
-        self.assertTrue(self.event.get_extra("_at_guard_context_advanced"))
+        self.assertTrue(self.event.get_extra("_livinghello_context_advanced"))
 
     def test_explicit_call_does_not_get_proactive_stale_filter(self):
         self.event.is_at_or_wake_command = True
         req = SimpleNamespace(extra_user_content_parts=[])
         asyncio.run(self.instance.guard_llm_request(self.event, req))
-        self.assertFalse(self.event.get_extra("_at_guard_proactive", False))
+        self.assertFalse(self.event.get_extra("_livinghello_proactive", False))
         self.assertFalse(self.event.stopped)
 
     def test_sent_hook_records_bot_line_and_timestamp(self):
@@ -250,11 +250,6 @@ class ContextTest(unittest.TestCase):
         asyncio.run(self.instance.track_sent_message(self.event))
         self.assertIn("1001", self.instance.last_bot_line_at)
         self.assertEqual(self.instance.last_bot_line["1001"], "实际进入发送阶段的话")
-
-    def test_external_score_respects_silent_veto(self):
-        self.instance.config["classifier_provider_id"] = "qwen"
-        self.instance.context.provider = FakeProvider(output("silent", 91, True, "conversation_ended"))
-        self.assertEqual(asyncio.run(self.instance.at_guard_score("行吧，到此为止")), {"score": 0})
 
     def test_memory_scope_is_checked_again_on_return(self):
         seen = {}

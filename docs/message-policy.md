@@ -54,7 +54,7 @@ LH入口按平台元数据检查名单，生成中和每条待发气泡复核最
 ## LivingEmotion配套
 
 LivingHello提供 `livinghello.message-policy.v1` 快照与判断接口，并通过事件上的
-`_livinghello_policy_send_check` 和 `_at_guard_send_check` 对本轮发送复核。
+`_livinghello_policy_send_check` 和 `_livinghello_send_check` 对本轮发送复核。
 LE的原生回复交接可以使用这些事件检查，不读取LH磁盘配置。
 
 名单保存和执行不依赖外部插件的声明。LH名单限制LH处理及投递，不能当作LE独立历史查询、

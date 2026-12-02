@@ -332,8 +332,8 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_own_preface_and_multiple_packets_do_not_cancel_image(self):
         event = Event()
-        event.extra.update(_at_guard_fragment_judged=True, _at_guard_judged_revision=12,
-                           _at_guard_recorded_at=time.monotonic())
+        event.extra.update(_livinghello_fragment_judged=True, _livinghello_judged_revision=12,
+                           _livinghello_recorded_at=time.monotonic())
         self.guard.context_revision[self.guard._group_key(event)] = 12
         self.service.begin(event)
         images = ImageSettings(self.guard)
@@ -341,27 +341,27 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             event.result = Chain([Plain(text)])
             await self.guard.track_sent_message(event)
             self.assertFalse(images.blocked(event))
-        self.assertEqual(event.get_extra("_at_guard_judged_revision"), 14)
+        self.assertEqual(event.get_extra("_livinghello_judged_revision"), 14)
         row = await self.service.get(event.get_extra(ID_KEY))
         self.assertTrue(row["features"]["context_revision"]["synced"])
         await images.close()
 
     async def test_external_change_marks_context_but_recall_and_expiry_still_cancel(self):
         event, other = Event(), Event(mid="external")
-        event.extra.update(_at_guard_fragment_judged=True, _at_guard_judged_revision=12,
-                           _at_guard_recorded_at=time.monotonic())
-        other.extra["_at_guard_judged_revision"] = 12
+        event.extra.update(_livinghello_fragment_judged=True, _livinghello_judged_revision=12,
+                           _livinghello_recorded_at=time.monotonic())
+        other.extra["_livinghello_judged_revision"] = 12
         self.guard.context_revision[self.guard._group_key(event)] = 13
         await self.guard.track_sent_message(event)
-        self.assertEqual(event.get_extra("_at_guard_judged_revision"), 12)
-        self.assertEqual(other.get_extra("_at_guard_judged_revision"), 12)
+        self.assertEqual(event.get_extra("_livinghello_judged_revision"), 12)
+        self.assertEqual(other.get_extra("_livinghello_judged_revision"), 12)
         # 新设计：外部新消息只标记，不进入 stale 原因集合。
         self.assertEqual(self.guard._stale_reason(event, self.guard._group_key(event)), "")
         self.assertTrue(self.guard._context_advanced(event, self.guard._group_key(event)))
-        event.extra["_at_guard_source_recalled"] = True
+        event.extra["_livinghello_source_recalled"] = True
         self.assertEqual(self.guard._stale_reason(event, self.guard._group_key(event)), "message_recalled")
-        event.extra["_at_guard_source_recalled"] = False
-        event.extra["_at_guard_recorded_at"] = time.monotonic() - 10000
+        event.extra["_livinghello_source_recalled"] = False
+        event.extra["_livinghello_recorded_at"] = time.monotonic() - 10000
         self.assertEqual(self.guard._stale_reason(event, self.guard._group_key(event)), "message_expired")
 
     async def test_preface_success_agent_done_and_failed_final_send_are_distinct(self):
@@ -376,7 +376,7 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["state"], "awaiting_delivery")
         event.result = Chain([Plain("最后正文")])
         await self.guard.recheck_before_send(event)
-        plan = event.get_extra("_at_guard_delivery_plan")
+        plan = event.get_extra("_livinghello_delivery_plan")
         # 实际send异常不会伪装为成功；已有成功包保留。
         ReplyDelivery.trace_failure(event, OSError("secret exception"))
         plan["failed"] = True
@@ -428,7 +428,7 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
 def actual_host_namespace(guard):
     """执行当前宿主注册表、派发函数及MainAgentHooks方法体。"""
     stars = {type(guard).__module__: SimpleNamespace(activated=True, star_cls=guard,
-                                                   name="astrbot_plugin_at_guard",
+                                                   name="astrbot_plugin_LivingHello",
                                                    display_name="LivingHello")}
     ns = {"enum": enum, "Generic": typing.Generic, "T": typing.TypeVar("T"),
           "overload": typing.overload, "star_map": stars, "inspect": inspect, "traceback": traceback,
@@ -510,7 +510,7 @@ class ImageTraceTests(unittest.IsolatedAsyncioTestCase):
         from test_image_generation import Event as ImageEvent
         event = ImageEvent()
         self.trace.begin(event)
-        event.extra["_at_guard_delivery_blocked"] = "context_changed"
+        event.extra["_livinghello_delivery_blocked"] = "context_changed"
         result = await self.service.generate(event, "画猫")
         self.assertIn("已取消", result)
         row = await self.trace.get(event.get_extra(ID_KEY))

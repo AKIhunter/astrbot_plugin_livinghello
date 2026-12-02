@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.29.1-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.15-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.16-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -128,6 +128,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.16** 清理回复链路的标点处理与旧技术名：事件状态键统一为 `_livinghello_*`，跨插件读取的键保留一版旧名双写；移除无调用的旧打分入口，并同步测试、页面示例和文档。标点清理与本次改名均见[更新日志](CHANGELOG.md)。
 
 **2.11.15** QQ 原生表情按 id 映射成中文名，纯表情消息从 `[表情:14]` 变成 `[表情:微笑]`，判定和主模型都能直接读懂；内置 294 条常用名称，宿主有表情目录时优先用目录覆盖，未知 id 保留编号。消息链路和群聊行为不变。详见[更新日志](CHANGELOG.md)。
 

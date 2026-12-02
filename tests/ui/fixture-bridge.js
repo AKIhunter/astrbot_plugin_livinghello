@@ -93,7 +93,7 @@
     understand_voice_provider_id: "",
     reply_recall_group: true,
     reply_recall_private: false,
-    bot_names: ["小绫", "绫"],
+    bot_names: ["小助手", "助手"],
     empty_mention_mode: "fixed",
     empty_mention_reply: "在呢，继续说。",
     empty_mention_persona_prompt: "",

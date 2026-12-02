@@ -29,13 +29,13 @@
 | --- | --- | --- |
 | `ALARM_STALE_SUMMARY` | 本轮已投递成功，但 summary 仍是 `failed`（本轮内先失败后成功） | 说明告警已按失败发出，成功分支不覆盖 |
 | `INTENTIONAL_COERCED_FAILED` | 预期静默类别没有被 `finish` 拦截，即将被改判为 `model_reply_missing` | 暴露静默判定与失败收尾的边界错位 |
-| `CONTEXT_CHANGED_TYPEERROR` | `cancel(context_changed)` 缺少 `_at_guard_judged_revision`，下一行会抛 `TypeError` | 标记旧闸门兼容路径，保留原异常行为 |
+| `CONTEXT_CHANGED_TYPEERROR` | `cancel(context_changed)` 缺少 `_livinghello_judged_revision`，下一行会抛 `TypeError` | 标记旧闸门兼容路径，保留原异常行为 |
 
 锚点只增加诊断信息，不改变分类结果、重试次数或投递行为。
 
 ## 水位顶替
 
-水位从消息到达时刻（`_at_guard_received_at`）起算，不按租约、也不按主模型开始时间。
+水位从消息到达时刻（`_livinghello_received_at`）起算，不按租约、也不按主模型开始时间。
 `private_watermark_window_seconds`（默认 15 秒）内同一会话又收到新消息时：
 
 - 尚未发送的旧回复被顶替，发送前复核按 `superseded_by_new_message` 丢弃正文。

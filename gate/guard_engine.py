@@ -1024,7 +1024,7 @@ class GateEngine:
                     raise asyncio.TimeoutError
                 response = await asyncio.wait_for(
                     provider.text_chat(
-                        prompt=prompt, session_id="at_guard_classifier_health_probe",
+                        prompt=prompt, session_id="livinghello_classifier_health_probe",
                         contexts=[], system_prompt=GATE_SYSTEM_PROMPT + correction,
                         model=model or None, request_max_retries=1, max_tokens=256),
                     remaining)
@@ -1366,7 +1366,7 @@ class GateEngine:
             if min(deadline, call_deadline) <= call_started:
                 attempt["status"] = "deadline"
                 raise GateFailure("deadline")
-            kwargs = dict(prompt=value, session_id=f"at_guard_gate:{group_key}",
+            kwargs = dict(prompt=value, session_id=f"livinghello_gate:{group_key}",
                           contexts=[], system_prompt=GATE_SYSTEM_PROMPT if stage == "text" else VISION_SYSTEM_PROMPT,
                           model=target.model or None, request_max_retries=1,
                           max_tokens=256 if stage == "text" else 900)

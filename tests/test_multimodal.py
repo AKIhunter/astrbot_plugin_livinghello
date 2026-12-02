@@ -366,7 +366,7 @@ class ImageSourceTest(unittest.TestCase):
         self.assertEqual(req.image_urls, ["https://example.invalid/reply"])
         self.assertNotIn("image_urls", text.requests[0])
         self.assertEqual(vision.requests[0]["image_urls"], req.image_urls)
-        self.assertEqual(event.extra["_at_guard_decision"]["stage"], "vision")
+        self.assertEqual(event.extra["_livinghello_decision"]["stage"], "vision")
 
     def test_event_pipeline_does_not_send_on_visual_silence(self):
         p = plugin(gate_config(

@@ -54,7 +54,7 @@ class RecoveryReplay:
     @staticmethod
     def attempted(event):
         health = event.get_extra("_livinghello_reply_health") or {}
-        plan = event.get_extra("_at_guard_delivery_plan") or {}
+        plan = event.get_extra("_livinghello_delivery_plan") or {}
         return bool(event.get_extra("_livinghello_any_send_attempted")
                     or event.get_extra("_livinghello_recovery_tool_attempted")
                     or plan.get("attempted") or health.get("failed") or health.get("sent"))
@@ -76,8 +76,8 @@ class RecoveryReplay:
         event.call_llm = True
         event.is_wake = True
         event.set_extra(KEY, work.event_id)
-        event.set_extra("_at_guard_recorded_at", source.get_extra("_at_guard_recorded_at"))
-        event.set_extra("_at_guard_received_at", source.get_extra("_at_guard_received_at"))
+        event.set_extra("_livinghello_recorded_at", source.get_extra("_livinghello_recorded_at"))
+        event.set_extra("_livinghello_received_at", source.get_extra("_livinghello_received_at"))
         return event
 
     async def native_reply(self, event):
@@ -134,15 +134,15 @@ class RecoveryReplay:
                         self.messages[key] = replay
                         ready = await asyncio.wait_for(self.native_reply(replay), self.TIMEOUT)
                         health = replay.get_extra("_livinghello_reply_health") or {}
-                        plan = replay.get_extra("_at_guard_delivery_plan") or {}
-                        delivered = (replay.get_extra("_at_guard_actual_sent")
-                                     and replay.get_extra("_at_guard_sent_has_content")
+                        plan = replay.get_extra("_livinghello_delivery_plan") or {}
+                        delivered = (replay.get_extra("_livinghello_actual_sent")
+                                     and replay.get_extra("_livinghello_sent_has_content")
                                      and health.get("model_done") and health.get("sent"))
                         if delivered and not health.get("failed") and not plan.get("failed"):
                             status = BackfillStatus.COMPLETED
                         elif self.attempted(replay):
                             status = BackfillStatus.SEND_UNKNOWN
-                        elif health.get("fault") or (replay.get_extra("_at_guard_decision") or {}).get("source") == "error":
+                        elif health.get("fault") or (replay.get_extra("_livinghello_decision") or {}).get("source") == "error":
                             status = BackfillStatus.RETRY_PENDING
                         elif (not self.valid(replay, work) or replay.get_extra("_livinghello_intentional_silence")
                               or getattr(replay, "is_stopped", lambda: False)()):

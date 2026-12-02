@@ -48,8 +48,8 @@ class RuntimeFlowAuditTests(unittest.IsolatedAsyncioTestCase):
             triggered = [item async for item in guard.coalesce_message_fragments(event)]
         self.assertEqual(triggered, [("llm", "新的问题需要回复")])
         await guard.guard_llm_request(event, request())
-        self.assertIn("inflight", event.get_extra("_at_guard_observation_rules"))
-        self.assertIsNotNone(event.get_extra("_at_guard_decision"))
+        self.assertIn("inflight", event.get_extra("_livinghello_observation_rules"))
+        self.assertIsNotNone(event.get_extra("_livinghello_decision"))
 
     async def test_cooldown_and_disabled_proactive_entry_still_do_not_trigger(self):
         for config, cooling in (({"proactive_group_judge": "off"}, False),
@@ -64,7 +64,7 @@ class RuntimeFlowAuditTests(unittest.IsolatedAsyncioTestCase):
     async def test_private_without_participation_still_saves_current_image_summary(self):
         guard = self.guard(apply_to_private=False)
         event = Event(group="")
-        event.set_extra("_at_guard_understanding",
+        event.set_extra("_livinghello_understanding",
                         SimpleNamespace(vision_summary="合成图片：一只橙色的猫"))
         req = request()
         await guard.guard_llm_request(event, req)
@@ -75,7 +75,7 @@ class RuntimeFlowAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("橙色的猫", summaries[0].text)
         self.assertFalse(getattr(summaries[0], "no_save", False))
         self.assertFalse(event.stopped)
-        self.assertIsNone(event.get_extra("_at_guard_decision"))
+        self.assertIsNone(event.get_extra("_livinghello_decision"))
         guard.context.provider.prompts.clear()
         # Hook repetition must not append a second persisted caption.
         await guard.attach_reply_contract(event, req)
@@ -86,7 +86,7 @@ class RuntimeFlowAuditTests(unittest.IsolatedAsyncioTestCase):
         guard = self.guard(message_blacklist_qq=["123"])
         event, req = Event(group=""), request()
         event.get_platform_name = lambda: "aiocqhttp"
-        event.set_extra("_at_guard_understanding",
+        event.set_extra("_livinghello_understanding",
                         SimpleNamespace(vision_summary="不应保存的图片观察"))
         await guard.attach_reply_contract(event, req)
         self.assertFalse(any(p.text.startswith(SUMMARY_PREFIX)
@@ -164,7 +164,7 @@ class RuntimeFlowAuditTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual("recall_long_term_memory" in names, memory_on)
                 self.assertIn("memorize_long_term_memory", names)
                 self.assertEqual(len(shared.tools), 3)
-                self.assertIsNone(event.get_extra("_at_guard_decision"))
+                self.assertIsNone(event.get_extra("_livinghello_decision"))
                 memory.search_memories_for_event.assert_not_awaited()
                 self.assertEqual(api.get_availability.await_count, int(emotion_on))
                 event.result = Chain([Plain("合成最终回复")])
@@ -237,7 +237,7 @@ class RuntimeFlowAuditTests(unittest.IsolatedAsyncioTestCase):
         await guard.listen_livingemotion(event, req)
         await guard.guard_llm_request(event, req)
         self.assertTrue(event.stopped)
-        self.assertIsNone(event.get_extra("_at_guard_decision"))
+        self.assertIsNone(event.get_extra("_livinghello_decision"))
 
 
 class HistoryAuthorizationAuditTests(unittest.IsolatedAsyncioTestCase):

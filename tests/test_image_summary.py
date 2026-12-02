@@ -163,7 +163,7 @@ class HandoffTest(unittest.TestCase):
         asyncio.run(p.guard_llm_request(event, req))
         # 新设计：判定期间群友插话不撤销已生成的回复，摘要照常注入。
         self.assertFalse(event.stopped)
-        self.assertTrue(event.get_extra("_at_guard_context_advanced"))
+        self.assertTrue(event.get_extra("_livinghello_context_advanced"))
         text = "\n".join(part.text for part in req.extra_user_content_parts)
         self.assertIn("左边红色圆形", text)
 
@@ -181,7 +181,7 @@ class HandoffTest(unittest.TestCase):
             asyncio.run(p.guard_llm_request(event,req))
             self.assertEqual(event.stopped,expected_stop)
             if expected_stop:
-                self.assertEqual(event.extra["_at_guard_decision"]["reason"],"reply_no_vision")
+                self.assertEqual(event.extra["_livinghello_decision"]["reason"],"reply_no_vision")
                 self.assertEqual(req.extra_user_content_parts,[])
             else:
                 self.assertEqual(req.image_urls,[])

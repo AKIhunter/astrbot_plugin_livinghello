@@ -41,13 +41,13 @@ class ProactiveGroupJudgeTest(unittest.IsolatedAsyncioTestCase):
     async def test_plain_group_message_triggers_when_whitelist_empty(self):
         event = JudgeEvent("这个任务怎么做")
         self.assertEqual(await self.trigger(event), [("llm", "这个任务怎么做")])
-        self.assertTrue(event.get_extra("_at_guard_proactive_judge_requested"))
+        self.assertTrue(event.get_extra("_livinghello_proactive_judge_requested"))
 
     async def test_plain_group_message_skips_when_whitelist_not_empty(self):
         self.guard = plugin(group_config(message_whitelist_groups=["1001"]), self.provider)
         event = JudgeEvent("这个任务怎么做")
         self.assertEqual(await self.trigger(event), [])
-        self.assertFalse(event.get_extra("_at_guard_proactive_judge_requested"))
+        self.assertFalse(event.get_extra("_livinghello_proactive_judge_requested"))
 
     async def test_all_mode_ignores_whitelist_but_still_skips_blacklist(self):
         self.guard = plugin(group_config(
@@ -59,7 +59,7 @@ class ProactiveGroupJudgeTest(unittest.IsolatedAsyncioTestCase):
             proactive_group_judge="all", message_blacklist_groups=["1001"]), self.provider)
         blocked = JudgeEvent("这个任务怎么做")
         self.assertEqual(await self.trigger(blocked), [])
-        self.assertFalse(blocked.get_extra("_at_guard_proactive_judge_requested"))
+        self.assertFalse(blocked.get_extra("_livinghello_proactive_judge_requested"))
 
     async def test_blacklist_group_never_triggers(self):
         self.guard = plugin(group_config(message_blacklist_groups=["1001"]), self.provider)
@@ -70,7 +70,7 @@ class ProactiveGroupJudgeTest(unittest.IsolatedAsyncioTestCase):
         self.guard = plugin(group_config(message_graylist_groups=["1001"]), self.provider)
         plain = JudgeEvent("这个任务怎么做")
         self.assertEqual(await self.trigger(plain), [])
-        self.assertFalse(plain.get_extra("_at_guard_proactive_judge_requested"))
+        self.assertFalse(plain.get_extra("_livinghello_proactive_judge_requested"))
 
         explicit = JudgeEvent(
             "现在回我", components=[At(qq="bot"), Plain("现在回我")], explicit=True)
@@ -116,9 +116,9 @@ class ProactiveGroupJudgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.trigger(event), [("llm", "这个任务怎么做")])
         await self.judge(event)
         self.assertTrue(event.stopped)
-        self.assertEqual(event.extra["_at_guard_decision"]["action"], "silence")
-        self.assertEqual(event.extra["_at_guard_decision"]["reason"], "others_talking")
-        self.assertTrue(event.get_extra("_at_guard_proactive"))
+        self.assertEqual(event.extra["_livinghello_decision"]["action"], "silence")
+        self.assertEqual(event.extra["_livinghello_decision"]["reason"], "others_talking")
+        self.assertTrue(event.get_extra("_livinghello_proactive"))
         self.assertEqual(self.guard.engine.stats["gen_skipped"], 1)
 
     async def test_reply_decision_keeps_request_alive(self):
@@ -127,8 +127,8 @@ class ProactiveGroupJudgeTest(unittest.IsolatedAsyncioTestCase):
         await self.trigger(event)
         await self.judge(event)
         self.assertFalse(event.stopped)
-        self.assertTrue(event.get_extra("_at_guard_proactive"))
-        self.assertEqual(event.extra["_at_guard_decision"]["action"], "reply")
+        self.assertTrue(event.get_extra("_livinghello_proactive"))
+        self.assertEqual(event.extra["_livinghello_decision"]["action"], "reply")
 
     async def test_cooldown_skips_but_inflight_keeps_new_question(self):
         self.guard = plugin(group_config(proactive_cooldown_seconds=60), self.provider)
@@ -151,12 +151,12 @@ class ProactiveGroupJudgeTest(unittest.IsolatedAsyncioTestCase):
         await guard.observe_message_fragments(first)
         clock.now = 2
         await guard.observe_message_fragments(second)
-        clock.now = first.extra["_at_guard_fragment_ticket"].batch.deadline
+        clock.now = first.extra["_livinghello_fragment_ticket"].batch.deadline
         self.assertEqual(
             [item async for item in guard.coalesce_message_fragments(second)],
             [("llm", "我想问\n这个任务怎么做")])
-        self.assertTrue(second.get_extra("_at_guard_proactive_judge_requested"))
-        self.assertFalse(first.get_extra("_at_guard_proactive_judge_requested"))
+        self.assertTrue(second.get_extra("_livinghello_proactive_judge_requested"))
+        self.assertFalse(first.get_extra("_livinghello_proactive_judge_requested"))
 
 
 if __name__ == "__main__":

@@ -211,7 +211,7 @@ class ReplyHealthTests(unittest.IsolatedAsyncioTestCase):
         for reason in ("no_reply", "message_recalled", "context_changed", "message_expired", "policy_changed"):
             event = self.event_for()
             self.health.watch(event, expected=True)
-            event.set_extra("_at_guard_delivery_blocked", reason)
+            event.set_extra("_livinghello_delivery_blocked", reason)
             await self.health.finish(event)
         self.assertEqual(self.sent, [])
         event = self.event_for()

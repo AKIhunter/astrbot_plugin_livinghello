@@ -10,6 +10,11 @@ from astrbot.api.provider import LLMResponse
 from astrbot.core.platform.message_type import MessageType
 
 try:
+    from .event_compat import set_extra as set_compat_extra
+except ImportError:
+    from event_compat import set_extra as set_compat_extra
+
+try:
     from .guard_reply_health import (
         ERROR_LABELS, FAIL_REPORT, KEY, NOT_AN_ERROR, RETRY_THEN_ROTATE,
         ROTATE_NOW_REPORT, classify,
@@ -168,7 +173,7 @@ class ReplyFallback:
 
     def stop_reason(self, event, runner, state, *, retrying=False):
         health = event.get_extra(KEY) or {}
-        plan = event.get_extra("_at_guard_delivery_plan") or {}
+        plan = event.get_extra("_livinghello_delivery_plan") or {}
         if state.get("state") == "cancelled":
             return state["reason"]
         if not self.enabled:
@@ -242,18 +247,18 @@ class ReplyFallback:
         metadata = {}
         if reason == "context_changed":
             group = self.plugin._group_key(event)
-            judged = event.get_extra("_at_guard_judged_revision")
+            judged = event.get_extra("_livinghello_judged_revision")
             if judged is None:
                 # 只在旧闸门兼容路径出现：先留锚点，原有 TypeError 行为保持不变。
                 rid = str(event.get_extra("_livinghello_request_id") or "")
                 self.plugin.logger.warning(
                     "[ReplyFault] code=CONTEXT_CHANGED_TYPEERROR stage=hello "
                     "category=not_an_error disposition=not_an_error%s "
-                    "reason=cancel(context_changed) 缺少 _at_guard_judged_revision，"
+                    "reason=cancel(context_changed) 缺少 _livinghello_judged_revision，"
                     "下一行将抛 TypeError",
                     f" request_id={rid}" if rid else "",
                 )
-            bumps = int(event.get_extra("_at_guard_early_ack_bumps", 0) or 0)
+            bumps = int(event.get_extra("_livinghello_early_ack_bumps", 0) or 0)
             metadata = {"judged": judged, "before": judged + bumps,
                         "after": self.plugin.context_revision.get(group, 0),
                         "count": bumps, "source": "retry"}
@@ -261,7 +266,7 @@ class ReplyFallback:
         # 正常保护取消不会触发“未回复”误报；期限耗尽保留失败收尾。
         if reason not in {"retry_deadline", "send_already_attempted"}:
             event.set_extra("_livinghello_intentional_silence", reason)
-            event.set_extra("_at_guard_delivery_blocked", reason)
+            set_compat_extra(event, "_livinghello_delivery_blocked", reason)
         emit(event, "reply_retry", "cancelled", reason=reason, **metadata)
         # 空生成器本身不会让宿主进入终态；必须通知当前runner结束，禁止重放Agent。
         runner.request_stop()

@@ -5,7 +5,7 @@ LivingEmotion与LivingMemory按各自公开接口提供可选情绪和记忆。
 
 ## 回复方式
 
-「回复与私聊 → 回复方式」只有四项：
+「回复与私聊 → 回复方式」当前配置项：
 
 | 配置 | 作用 |
 | --- | --- |
@@ -13,6 +13,9 @@ LivingEmotion与LivingMemory按各自公开接口提供可选情绪和记忆。
 | `reply_quote_enabled` | 开启后首条可承载头的正文引用当前有效原消息 |
 | `reply_mention_enabled` | 开启后群聊首条正文原生@当前发送者 |
 | `expression_strip_emoji` | 清理Emoji/颜文字，保留原字、标点、换行和代码 |
+| `expression_punct_cleanup` | 开启后按“要清理的标点”清理聊天标点；留空使用全部内置标点 |
+| `expression_punct_chars` | 留空=全部内置标点；填写后只清理列出的字符 |
+| `expression_punct_space` | 标点替换成几个空格：1、2 或随机 1~2 |
 
 引用与@独立、可同时开启；开启后每次生效，无概率、冷却或次数比例。首条可使用「引用 + @用户 + 正文」，后续段仅正文。无有效消息ID不伪造引用；私聊及不支持的平台不伪造@。工具已有语义引用和正文中对他人的@保留，不重复加头。
 

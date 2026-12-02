@@ -111,7 +111,7 @@ class ReasoningRetryTests(unittest.IsolatedAsyncioTestCase):
         cases = (
             ("recalled", lambda: setattr(self.guard, "_delivery",
                                          lambda: SimpleNamespace(recalled=lambda _event: True))),
-            ("blocked", lambda: self.event.set_extra("_at_guard_delivery_blocked", "no_reply")),
+            ("blocked", lambda: self.event.set_extra("_livinghello_delivery_blocked", "no_reply")),
             ("policy", lambda: setattr(self.guard, "_policy_send_reason",
                                        lambda _event: "policy_changed")),
         )

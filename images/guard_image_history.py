@@ -29,8 +29,8 @@ class ImageHistory:
         event.set_extra("_livinghello_image_history_attached", True)
         # 只保存本轮已经成功得到的观察，不为旧图额外调用视觉模型。
         notes = []
-        for source in event.get_extra("_at_guard_fragment_sources", ()) or (event,):
-            observation = source.get_extra("_at_guard_understanding")
+        for source in event.get_extra("_livinghello_fragment_sources", ()) or (event,):
+            observation = source.get_extra("_livinghello_understanding")
             summary = getattr(observation, "vision_summary", "")
             if isinstance(summary, str) and summary.strip():
                 notes.append(summary[:SUMMARY_LIMIT])

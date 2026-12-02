@@ -247,7 +247,7 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         return event
 
     async def finish(self, event):
-        ticket = event.get_extra("_at_guard_fragment_ticket")
+        ticket = event.get_extra("_livinghello_fragment_ticket")
         if ticket and ticket.batch:
             self.clock.now = ticket.batch.deadline
         return [item async for item in self.guard.coalesce_message_fragments(event)]
@@ -269,9 +269,9 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(c.is_at_or_wake_command)
         req = await self.judge(c)
         self.assertEqual(self.provider.prompts, [])
-        self.assertEqual(len(c.extra["_at_guard_fragments"]), 3)
-        self.assertTrue(c.extra["_at_guard_fragment_judged"])
-        self.assertNotIn("_at_guard_empty_mention_persona", c.extra)
+        self.assertEqual(len(c.extra["_livinghello_fragments"]), 3)
+        self.assertTrue(c.extra["_livinghello_fragment_judged"])
+        self.assertNotIn("_livinghello_empty_mention_persona", c.extra)
         self.assertIn("我想问", req.extra_user_content_parts[0].text)
         self.assertEqual(req.prompt, "宿主已经构造的原始问题")
         self.assertEqual([row[0] for row in self.archived], ["", "我想问", "怎么加点"])
@@ -290,7 +290,7 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
                 await self.judge(event)
                 self.assertFalse(event.stopped)
                 self.assertEqual(provider.prompts, [])
-                self.assertNotIn("_at_guard_decision", event.extra)
+                self.assertNotIn("_livinghello_decision", event.extra)
                 self.assertEqual(self.guard.engine.stats["model_calls"], 0)
 
     async def test_native_at_works_without_host_wake_flag(self):
@@ -321,7 +321,7 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         await self.finish(event)
         await self.judge(event)
         self.assertTrue(event.stopped)
-        self.assertEqual(event.extra["_at_guard_decision"]["reason"], "others_talking")
+        self.assertEqual(event.extra["_livinghello_decision"]["reason"], "others_talking")
         self.assertEqual(len(self.guard.context.provider.prompts), 1)
 
     async def test_native_at_keeps_active_proactive_request_and_duplicate_protection(self):
@@ -338,7 +338,7 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         await self.guard.suppress_no_reply_and_track(event, response)
         self.assertEqual(response.completion_text, "收到")
         self.assertFalse(event.stopped)
-        self.assertFalse(event.get_extra("_at_guard_proactive", False))
+        self.assertFalse(event.get_extra("_livinghello_proactive", False))
         self.assertEqual(self.guard.proactive_inflight_until["1001"], inflight)
         await self.guard.recheck_before_send(event)
         await event.send(event.result)
@@ -356,11 +356,11 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         await self.finish(expired)
         await self.judge(expired)
         self.assertFalse(expired.stopped)
-        expired.set_extra("_at_guard_recorded_at",
+        expired.set_extra("_livinghello_recorded_at",
                           time.monotonic() - self.guard.engine.reply_max_age() - 1)
         await self.guard.recheck_before_send(expired)
         self.assertTrue(expired.stopped)
-        self.assertEqual(expired.extra["_at_guard_delivery_blocked"], "message_expired")
+        self.assertEqual(expired.extra["_livinghello_delivery_blocked"], "message_expired")
         self.assertEqual(expired.result.chain, [])
         self.assertEqual(self.provider.prompts, [])
 
@@ -374,8 +374,8 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         await self.guard.recheck_before_send(advanced)
         self.assertFalse(advanced.stopped)
         self.assertTrue(advanced.result.chain)
-        self.assertTrue(advanced.get_extra("_at_guard_context_advanced"))
-        self.assertIsNone(advanced.get_extra("_at_guard_delivery_blocked"))
+        self.assertTrue(advanced.get_extra("_livinghello_context_advanced"))
+        self.assertIsNone(advanced.get_extra("_livinghello_delivery_blocked"))
         self.assertEqual(self.provider.prompts, [])
 
     async def test_native_at_ignores_recall_after_fragment_window(self):
@@ -420,7 +420,7 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         await self.judge(event)
         self.assertFalse(event.stopped)
         self.assertEqual(self.provider.prompts, [])
-        self.assertTrue(event.extra["_at_guard_fragment_judged"])
+        self.assertTrue(event.extra["_livinghello_fragment_judged"])
         task = event.get_extra("_livinghello_early_ack")
         self.assertIsNotNone(task)
         await task
@@ -435,7 +435,7 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         await self.judge(b)
         self.assertFalse(b.stopped)
         self.assertEqual(self.guard.context.provider.prompts, [])
-        self.assertTrue(b.extra["_at_guard_fragment_judged"])
+        self.assertTrue(b.extra["_livinghello_fragment_judged"])
 
     async def test_explicit_batch_bypasses_cooldown_and_preserves_other_inflight(self):
         self.guard.last_proactive_reply["1001"] = time.monotonic()
@@ -446,8 +446,8 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         await self.finish(event)
         await self.judge(event)
         self.assertFalse(event.stopped)
-        self.assertTrue(event.extra["_at_guard_fragment_judged"])
-        self.assertFalse(event.get_extra("_at_guard_proactive", False))
+        self.assertTrue(event.extra["_livinghello_fragment_judged"])
+        self.assertFalse(event.get_extra("_livinghello_proactive", False))
         response = SimpleNamespace(completion_text="在呢。")
         await self.guard.suppress_no_reply_and_track(event, response)
         self.assertEqual(self.guard.proactive_inflight_until["1001"], inflight)
@@ -472,16 +472,16 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         await self.judge(b)
         self.assertTrue(a.stopped)
         self.assertFalse(b.stopped)
-        self.assertTrue(b.extra["_at_guard_proactive"])
+        self.assertTrue(b.extra["_livinghello_proactive"])
         self.assertEqual(len(self.provider.prompts), 1)
 
     async def test_other_user_not_in_batch_and_does_not_reset_original_deadline(self):
         a = await self.incoming(FragmentEvent("助手，我想问"))
         await self.incoming(FragmentEvent("别人说话", sender="bob", mid="2"), 2)
-        self.assertEqual(a.extra["_at_guard_fragment_ticket"].batch.deadline, 3)
+        self.assertEqual(a.extra["_livinghello_fragment_ticket"].batch.deadline, 3)
         await self.finish(a)
         req = await self.judge(a)
-        self.assertEqual(len(a.extra["_at_guard_fragments"]), 1)
+        self.assertEqual(len(a.extra["_livinghello_fragments"]), 1)
         self.assertNotIn("别人说话", req.extra_user_content_parts[0].text)
 
     async def test_private_switch_is_independent_of_participation_filter(self):
@@ -499,11 +499,11 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
     async def test_group_batch_honors_total_cap(self):
         self.guard.config["fragment_max_wait_seconds"] = 5
         a = await self.incoming(FragmentEvent("我想问"))
-        first_deadline = a.extra["_at_guard_fragment_ticket"].batch.deadline
+        first_deadline = a.extra["_livinghello_fragment_ticket"].batch.deadline
         b = await self.incoming(FragmentEvent("再补充", mid="2"), 2)
-        second_deadline = b.extra["_at_guard_fragment_ticket"].batch.deadline
+        second_deadline = b.extra["_livinghello_fragment_ticket"].batch.deadline
         c = await self.incoming(FragmentEvent("还有", mid="3"), 4)
-        third_deadline = c.extra["_at_guard_fragment_ticket"].batch.deadline
+        third_deadline = c.extra["_livinghello_fragment_ticket"].batch.deadline
         # 同一批次对象会随续发更新 deadline，因此逐个当场取值。
         self.assertEqual(first_deadline, 3)
         self.assertEqual(second_deadline, 5)
@@ -511,28 +511,28 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         await self.finish(a)
         await self.finish(b)
         await self.finish(c)
-        self.assertEqual(len(c.extra["_at_guard_fragments"]), 3)
+        self.assertEqual(len(c.extra["_livinghello_fragments"]), 3)
 
     async def test_private_batch_honors_total_cap_only_when_switch_is_on(self):
         self.guard.config.update(fragment_wait_private=True, fragment_max_wait_seconds=5)
         a = await self.incoming(FragmentEvent("我想问", group=""))
-        first_deadline = a.extra["_at_guard_fragment_ticket"].batch.deadline
+        first_deadline = a.extra["_livinghello_fragment_ticket"].batch.deadline
         b = await self.incoming(FragmentEvent("再补充", group="", mid="2"), 2)
-        second_deadline = b.extra["_at_guard_fragment_ticket"].batch.deadline
+        second_deadline = b.extra["_livinghello_fragment_ticket"].batch.deadline
         self.assertEqual(first_deadline, 3)
         self.assertEqual(second_deadline, 5)
         await self.finish(a)
         await self.finish(b)
         self.assertTrue(a.stopped)
         self.assertFalse(b.stopped)
-        self.assertIn("我想问", b.extra["_at_guard_fragments"][0]["text"])
+        self.assertIn("我想问", b.extra["_livinghello_fragments"][0]["text"])
 
     async def test_private_without_switch_has_no_fragment_batch(self):
         self.guard.config["fragment_max_wait_seconds"] = 5
         a = await self.incoming(FragmentEvent("我想问", group=""))
         b = await self.incoming(FragmentEvent("再补充", group="", mid="2"), 2)
-        self.assertIsNone(a.get_extra("_at_guard_fragment_ticket"))
-        self.assertIsNone(b.get_extra("_at_guard_fragment_ticket"))
+        self.assertIsNone(a.get_extra("_livinghello_fragment_ticket"))
+        self.assertIsNone(b.get_extra("_livinghello_fragment_ticket"))
 
     async def test_private_filter_and_fragment_wait_can_both_be_enabled(self):
         self.guard.config.update(fragment_wait_private=True, apply_to_private=True)
@@ -545,7 +545,7 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
     async def test_private_default_does_not_wait_even_when_filter_is_on(self):
         self.guard.config["apply_to_private"] = True
         event = await self.incoming(FragmentEvent(group=""))
-        self.assertIsNone(event.get_extra("_at_guard_fragment_ticket"))
+        self.assertIsNone(event.get_extra("_livinghello_fragment_ticket"))
         await self.judge(event)
         self.assertEqual(len(self.provider.prompts), 1)
 
@@ -560,7 +560,7 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
     async def test_zero_wait_keeps_explicit_call_direct_behavior(self):
         self.guard.config["fragment_wait_seconds"] = 0
         event = await self.incoming(FragmentEvent(explicit=True))
-        self.assertIsNone(event.get_extra("_at_guard_fragment_ticket"))
+        self.assertIsNone(event.get_extra("_livinghello_fragment_ticket"))
         await self.judge(event)
         self.assertFalse(self.provider.prompts)
         self.assertFalse(event.stopped)
@@ -613,7 +613,7 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         response = SimpleNamespace(completion_text="过时的回答")
         await self.guard.suppress_no_reply_and_track(event, response)
         self.assertEqual(response.completion_text, "过时的回答")
-        self.assertIsNone(event.get_extra("_at_guard_delivery_blocked"))
+        self.assertIsNone(event.get_extra("_livinghello_delivery_blocked"))
 
     async def test_earlier_source_recall_blocks_complete_batch_before_generation(self):
         self.guard.config.update(reply_recall_group=True, reply_recall_private=True)
@@ -648,9 +648,9 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         await self.guard.observe_message_fragments(notice)
         own = FragmentEvent(sender="bot", mid="2")
         await self.guard.observe_message_fragments(own)
-        self.assertIsNone(notice.get_extra("_at_guard_fragment_ticket"))
-        self.assertIsNone(own.get_extra("_at_guard_fragment_ticket"))
-        self.assertEqual(event.extra["_at_guard_fragment_ticket"].batch.deadline, 3)
+        self.assertIsNone(notice.get_extra("_livinghello_fragment_ticket"))
+        self.assertIsNone(own.get_extra("_livinghello_fragment_ticket"))
+        self.assertEqual(event.extra["_livinghello_fragment_ticket"].batch.deadline, 3)
 
     async def test_recall_registration_does_not_delay_fragment_arrival_clock(self):
         self.guard.config.update(reply_recall_group=True)
@@ -660,8 +660,8 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         self.clock.now = 2
         b = FragmentEvent("补充问题", mid="2")
         await self.guard.observe_message_fragments(b)
-        self.assertEqual(b.extra["_at_guard_fragment_ticket"].batch.deadline, 5)
-        self.assertIs(a.extra["_at_guard_fragment_ticket"].batch, b.extra["_at_guard_fragment_ticket"].batch)
+        self.assertEqual(b.extra["_livinghello_fragment_ticket"].batch.deadline, 5)
+        self.assertIs(a.extra["_livinghello_fragment_ticket"].batch, b.extra["_livinghello_fragment_ticket"].batch)
 
     async def test_arrival_keeps_generated_reply_before_new_message_processing(self):
         self.guard.config.update(reply_recall_group=True)
@@ -674,7 +674,7 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         response = SimpleNamespace(completion_text="旧回答")
         await self.guard.suppress_no_reply_and_track(event, response)
         self.assertEqual(response.completion_text, "旧回答")
-        self.assertIsNone(event.get_extra("_at_guard_delivery_blocked"))
+        self.assertIsNone(event.get_extra("_livinghello_delivery_blocked"))
 
     async def test_reload_stops_pending_pipeline_without_reply(self):
         event = await self.incoming(FragmentEvent("助手，问题"))

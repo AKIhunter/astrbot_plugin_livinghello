@@ -42,7 +42,7 @@ class Event(GateEvent):
         return "123"
     def set_extra(self, key, value):
         super().set_extra(key, value)
-        if key == "_at_guard_recall_record":
+        if key == "_livinghello_recall_record":
             self.ready.set()
     async def send(self, message, *args, **kwargs):
         self.sent.append(message)
@@ -67,9 +67,17 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.delivery, self.event = self.guard._delivery(), Event()
         self.window(self.event)
 
+    def test_cross_plugin_delivery_keys_keep_legacy_dual_write(self):
+        from event_compat import set_extra
+
+        event = Event()
+        set_extra(event, "_livinghello_delivery_blocked", "blocked")
+        self.assertEqual(event.get_extra("_livinghello_delivery_blocked"), "blocked")
+        self.assertEqual(event.get_extra("_at_guard_delivery_blocked"), "blocked")
+
     @staticmethod
     def window(event):
-        event.set_extra("_at_guard_fragment_ticket", SimpleNamespace(
+        event.set_extra("_livinghello_fragment_ticket", SimpleNamespace(
             batch=SimpleNamespace(deadline=time.monotonic() + 60, clock=time.monotonic)))
     async def arm(self, **config):
         self.guard.config.update(expression_takeover_enabled=True, **config)
@@ -88,7 +96,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
             event = Event(group=group)
             event.unified_msg_origin = scope
             await self.delivery.prepare(event)
-            self.assertEqual(event.get_extra(OWNER_KEY), "at_guard")
+            self.assertEqual(event.get_extra(OWNER_KEY), "livinghello")
 
     async def test_native_packets_preserve_text_and_consume_residue_once(self):
         await self.arm(expression_punct_cleanup=False)
@@ -212,7 +220,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         earlier = Event(mid="old")
         self.window(earlier)
         await self.delivery.prepare(earlier)
-        self.event.set_extra("_at_guard_fragment_sources", (earlier,))
+        self.event.set_extra("_livinghello_fragment_sources", (earlier,))
         await self.event.send(self.event.result.derive([Plain("开场")]))
         task = asyncio.create_task(
             self.event.send(self.event.result.derive([Plain("字" * 25)])))
@@ -241,32 +249,32 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_context_change_still_cancels_between_bubbles(self):
         await self.arm()
-        self.event.set_extra("_at_guard_send_check", lambda: "context_changed" if self.event.sent else "")
+        self.event.set_extra("_livinghello_send_check", lambda: "context_changed" if self.event.sent else "")
         await self.event.send(self.event.result)
         self.assertEqual(len(self.event.sent), 1)
 
     async def test_typing_excluded_from_ttl_and_context_advance_is_only_marked(self):
-        self.event.set_extra("_at_guard_recorded_at", time.monotonic() - 80)
-        self.event.set_extra("_at_guard_typing_seconds", 65)
+        self.event.set_extra("_livinghello_recorded_at", time.monotonic() - 80)
+        self.event.set_extra("_livinghello_typing_seconds", 65)
         self.guard.config["gate_reply_max_age_seconds"] = 30
         self.assertEqual(self.guard._stale_reason(self.event, "1001"), "")
-        self.event.set_extra("_at_guard_judged_revision", -1)
+        self.event.set_extra("_livinghello_judged_revision", -1)
         # 新设计：上下文推进不再算过期原因，只单独打标记。
         self.assertEqual(self.guard._stale_reason(self.event, "1001"), "")
         self.assertTrue(self.guard._context_advanced(self.event, "1001"))
 
     async def test_generated_group_reply_survives_new_message_but_expiry_does_not(self):
-        self.event.set_extra("_at_guard_judged_revision", -1)
+        self.event.set_extra("_livinghello_judged_revision", -1)
         self.event.set_extra("_livinghello_response_ready", True)
         self.assertEqual(self.guard._stale_reason(self.event, "1001"), "")
-        self.event.set_extra("_at_guard_recorded_at", time.monotonic() - 80)
+        self.event.set_extra("_livinghello_recorded_at", time.monotonic() - 80)
         self.guard.config["gate_reply_max_age_seconds"] = 30
         self.assertEqual(self.guard._stale_reason(self.event, "1001"), "message_expired")
 
     async def test_valid_response_does_not_mark_actual_delivery(self):
         self.guard.config["gate_mode"] = "enforce"
-        self.event.set_extra("_at_guard_proactive", True)
-        self.event.set_extra("_at_guard_judged_revision", -1)
+        self.event.set_extra("_livinghello_proactive", True)
+        self.event.set_extra("_livinghello_judged_revision", -1)
         response = SimpleNamespace(completion_text="这是一条已经生成的完整回答")
         await self.guard.suppress_no_reply_and_track(self.event, response)
         self.assertEqual(response.completion_text, "这是一条已经生成的完整回答")
@@ -275,7 +283,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_generated_private_reply_marks_context_advance_without_cancelling(self):
         self.event._group = ""
-        self.event.set_extra("_at_guard_judged_revision", -1)
+        self.event.set_extra("_livinghello_judged_revision", -1)
         self.event.set_extra("_livinghello_response_ready", True)
         # 私聊也走同一套新规则：新消息只标记，不再按“上下文已变”撤销。
         self.assertEqual(self.guard._stale_reason(self.event, ""), "")
@@ -291,7 +299,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_stream_buffered_then_expressed_once(self):
         await self.arm(expression_punct_cleanup=False)
-        self.event.set_extra("_at_guard_expression_done", False)
+        self.event.set_extra("_livinghello_expression_done", False)
         async def stream():
             yield Chain([Plain(TEXT[:24])])
             self.assertFalse(self.event.sent)
@@ -333,7 +341,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
     async def test_canceled_unsent_reply_does_not_create_phantom_cooldown(self):
         await self.arm(reply_recall_group=True)
         self.guard.config["gate_mode"] = "enforce"
-        self.event.set_extra("_at_guard_proactive", True)
+        self.event.set_extra("_livinghello_proactive", True)
         self.delivery.notice(recall(self.event))
         await self.event.send(self.event.result)
         await self.guard.track_sent_message(self.event)
@@ -342,7 +350,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
     async def test_expired_or_disabled_fragment_window_does_not_cancel(self):
         for batch in (None, SimpleNamespace(deadline=time.monotonic() - 1, clock=time.monotonic)):
             event = Event(mid=str(id(batch)))
-            event.set_extra("_at_guard_fragment_ticket", SimpleNamespace(batch=batch))
+            event.set_extra("_livinghello_fragment_ticket", SimpleNamespace(batch=batch))
             self.guard.config["reply_recall_group"] = True
             await self.delivery.prepare(event)
             self.delivery.notice(recall(event, mid=event.message_obj.message_id))
@@ -352,7 +360,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.guard.config["reply_recall_group"] = True
         await self.delivery.prepare(self.event)
         self.delivery.notice(recall(self.event))
-        self.event.get_extra("_at_guard_fragment_ticket").batch.deadline = 0
+        self.event.get_extra("_livinghello_fragment_ticket").batch.deadline = 0
         self.assertTrue(self.delivery.recalled(self.event))
 
 

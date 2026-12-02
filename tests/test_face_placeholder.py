@@ -137,5 +137,5 @@ class FacePlaceholderTest(unittest.IsolatedAsyncioTestCase):
         await guard.check_incoming_message_policy(event)
         await guard.stop_readonly_message_policy(event)
         self.assertTrue(event.stopped)
-        self.assertEqual(event.get_extra("_at_guard_delivery_blocked"), "gray_silent")
+        self.assertEqual(event.get_extra("_livinghello_delivery_blocked"), "gray_silent")
         await guard.terminate()

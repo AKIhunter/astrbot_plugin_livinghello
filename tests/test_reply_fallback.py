@@ -380,12 +380,12 @@ class ReplyFallbackTests(unittest.IsolatedAsyncioTestCase):
 
             async def cancel(_):
                 if reason == "message_recalled":
-                    self.event.set_extra("_at_guard_source_recalled", True)
+                    self.event.set_extra("_livinghello_source_recalled", True)
                 elif reason == "blacklist_user":
                     self.event.set_extra("_livinghello_policy_send_check", lambda: reason)
                 elif reason == "context_changed":
-                    self.event.set_extra("_at_guard_proactive", True)
-                    self.event.set_extra("_at_guard_judged_revision", 0)
+                    self.event.set_extra("_livinghello_proactive", True)
+                    self.event.set_extra("_livinghello_judged_revision", 0)
                     self.guard.context_revision["1001"] = 1
                 elif reason == "retry_disabled":
                     self.guard.config["reply_fallback_enabled"] = False
@@ -401,9 +401,9 @@ class ReplyFallbackTests(unittest.IsolatedAsyncioTestCase):
         self.guard.context.send_message.assert_not_called()
 
     async def test_failed_wait_time_discount_does_not_erase_generation_expiry(self):
-        self.event.set_extra("_at_guard_recorded_at", self.now[0])
-        self.event.set_extra("_at_guard_proactive", True)
-        self.event.set_extra("_at_guard_judged_revision", 0)
+        self.event.set_extra("_livinghello_recorded_at", self.now[0])
+        self.event.set_extra("_livinghello_proactive", True)
+        self.event.set_extra("_livinghello_judged_revision", 0)
         import main
         with patch.object(main, "time", SimpleNamespace(
                 monotonic=lambda: self.now[0], time=time.time)):

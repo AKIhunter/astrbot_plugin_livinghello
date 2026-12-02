@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import random
 import re
+from functools import lru_cache
 
 from astrbot.api.message_components import At, Plain, Reply
 
@@ -39,7 +40,24 @@ _COMMAND_LINE = re.compile(
     r"(?=[ \t]|$)[^\r\n]*"
 )
 _JSON_START = re.compile(r"[\[{]")
-_CHAT_PUNCT = re.compile(r"""[，,、；;：:。．.！!？?…~～“”‘’「」『』（）()【】\[\]《》〈〉"'—–]+""")
+_DEFAULT_CHAT_PUNCT = (
+    # 现有常见聊天标点
+    "，,、；;：:。．.！!？?…~～“”‘’「」『』（）()【】[]《》〈〉\"'—–"
+    # 少见标点与符号
+    "‥‧・･〜〝〞〟＂＇｢｣〖〗〘〙〚〛〔〕｟｠¡¿«»‹›„‟‚‛§¶"
+    "‼⁇⁈⁉‽⁏⁂⁎⁑⁒⁓⁕⁖⁗⁘⁙⁚⁛⁜⁝⁞⁀⁃⁅⁆⁍⁐†‡•‣′″‴‵‶‷‸※〃〄〽‐‑‒―‖‗"
+    "﹉﹊﹋﹌﹍﹎﹏﹐﹑﹒﹔﹕﹖﹗﹘﹙﹚﹛﹜﹝﹞﹅﹆﹡﹨﹪﹫｡､"
+    # 全角技术符号；半角 % & * / \ < > | + = ^ _ @ # $ 等默认不纳入
+    "＄％＆＊＋－／＜＝＞＠＾＿｀｜＃＼［］｛｝"
+)
+
+
+@lru_cache(maxsize=16)
+def _punct_pattern(chars):
+    return re.compile("[" + re.escape(chars) + "]+")
+
+
+_CHAT_PUNCT = _punct_pattern(_DEFAULT_CHAT_PUNCT)
 
 # 整段气泡保留标点：代码、链接、场景动作、括号引用或多段长文。
 _CODE_OR_LINK = re.compile(r"```|~~~|`[^`\n]+`|https?://\S+|www\.\S+", re.I)
@@ -127,24 +145,26 @@ def protected_parts(text):
         yield False, text[cursor:]
 
 
-def normalize_punctuation(text, keep_inner_period=False, space="1"):
+def normalize_punctuation(text, keep_inner_period=False, space="1", chars=None):
     """把标点换成间隔。幂等：重复调用结果不变。
 
     keep_inner_period 为旧调用兼容参数；当前聊天规则统一清理标点。
     space  '1' 一个空格 / '2' 两个空格 / 'random' 每处随机 1~2
+    chars  要清理的字符集合；留空使用内置聊天标点集合
     """
     if not text or len(text) > MAX_CLEANUP_CHARS:
         return text
     # 表格的管道、分隔行属于结构，不能套用聊天清理。
     if len(re.findall(r"(?m)^[ \t]*\|.+\|[ \t]*$", text)) >= 2:
         return text
+    pattern = _punct_pattern(chars or _DEFAULT_CHAT_PUNCT)
     parts = []
     for protected, part in protected_parts(text):
         if protected:
             parts.append(part)
             continue
         value = part
-        value = _CHAT_PUNCT.sub(_GAP, value)
+        value = pattern.sub(_GAP, value)
         value = _GAP_RUN.sub(_GAP, value)
         value = _GAP_PAD.sub(_GAP, value)
         if space == "1":
@@ -173,6 +193,13 @@ def punct_space_mode(config):
     getter = getattr(config, "get", None)
     value = getter("expression_punct_space") if callable(getter) else None
     return value if value in ("1", "2", "random") else "1"
+
+
+def punct_chars(config):
+    """要清理的字符集合：留空使用内置集合，有值只清理列出的字符。"""
+    getter = getattr(config, "get", None)
+    value = getter("expression_punct_chars") if callable(getter) else None
+    return value.strip() if isinstance(value, str) and value.strip() else _DEFAULT_CHAT_PUNCT
 
 
 def forbid_phrases(config):
@@ -267,13 +294,15 @@ class Expression:
         """发送副本统一清理，独立于私聊自动引用/Emoji复用开关。"""
         if not takeover(self.config) or not punct_cleanup_enabled(self.config):
             return list(chain)
+        chars = punct_chars(self.config)
         result = []
         for component in chain:
             if isinstance(component, Plain):
                 if preserve_punctuation(component.text):
                     result.append(component)
                     continue
-                text = normalize_punctuation(component.text, space=punct_space_mode(self.config))
+                text = normalize_punctuation(component.text, space=punct_space_mode(self.config),
+                                             chars=chars)
                 # 未改变正文时保留组件身份；发送去重按原组件跟踪。
                 if text != component.text:
                     component = Plain(text)
@@ -289,13 +318,14 @@ class Expression:
         messages = arguments.get("messages")
         if not isinstance(messages, list):
             return
+        chars = punct_chars(self.config)
         cleaned = []
         for item in messages:
             if (isinstance(item, dict) and item.get("type") == "plain"
                     and isinstance(item.get("text"), str)
                     and not preserve_punctuation(item["text"])):
                 item = {**item, "text": normalize_punctuation(
-                    item["text"], space=punct_space_mode(self.config))}
+                    item["text"], space=punct_space_mode(self.config), chars=chars)}
             cleaned.append(item)
         arguments["messages"] = cleaned
 

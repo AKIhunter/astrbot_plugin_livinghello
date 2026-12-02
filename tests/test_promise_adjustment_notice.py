@@ -99,7 +99,7 @@ class AdjustmentNoticeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_delivery_plan_cannot_claim_asked(self):
         event = fixtures.Event()
-        event.set_extra("_at_guard_delivery_plan", {"failed": True})
+        event.set_extra("_livinghello_delivery_plan", {"failed": True})
         job = dict(prompt="窗边的猫", use_reference=False)
         data = self.service._image_failure(event, job, "content_rejected")
         with patch("images.guard_image_settings.image_followup", AsyncMock()) as handoff:

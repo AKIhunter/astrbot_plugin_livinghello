@@ -13,6 +13,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from astrbot.api.message_components import At, Plain, Reply
+
+try:
+    from .event_compat import set_extra as set_compat_extra
+except ImportError:
+    from event_compat import set_extra as set_compat_extra
 try:
     from ..observability.guard_request_trace import emit, TRACE_KEY
     from .guard_reply_health import KEY as HEALTH_KEY, send_accepted
@@ -28,10 +33,10 @@ try:
 except ImportError:
     from reply.guard_thinking_filter import strip_thinking_chain
 
-# 兼容用的历史标识：已有事件、发送保护和本插件回归按此键名判断
-# 回复归属；这是本插件的存量技术标识，保留以兼容已有链路。
-OWNER_KEY = "_at_guard_reply_owner"
-RECALLED_KEY = "_at_guard_source_recalled"
+# 新键归 LivingHello；旧的 _at_guard_reply_owner 仅在发送时双写一版，
+# 供回滚和旧消费者读取，下一版删除。
+OWNER_KEY = "_livinghello_reply_owner"
+RECALLED_KEY = "_livinghello_source_recalled"
 ONEBOT_SEND_KEY = "_livinghello_onebot_send_message"
 
 
@@ -154,8 +159,8 @@ class ReplyDelivery:
         if event.get_extra(RECALLED_KEY, False):
             return True
         # 合并输入的任意原消息撤回，都必须取消整个尚未发送的回复。
-        for source in (event, *event.get_extra("_at_guard_fragment_sources", ())):
-            row = source.get_extra("_at_guard_recall_record")
+        for source in (event, *event.get_extra("_livinghello_fragment_sources", ())):
+            row = source.get_extra("_livinghello_recall_record")
             if source.get_extra(RECALLED_KEY, False) or (row and row["recalled"].is_set()):
                 event.set_extra(RECALLED_KEY, True)
                 return True
@@ -167,7 +172,7 @@ class ReplyDelivery:
         if service:
             service.finish(event, "cancelled", "message_recalled")
         event.set_extra(RECALLED_KEY, True)
-        event.set_extra("_at_guard_delivery_blocked", "message_recalled")
+        set_compat_extra(event, "_livinghello_delivery_blocked", "message_recalled")
         result = event.get_result()
         if result is not None:
             result.chain = []
@@ -184,8 +189,8 @@ class ReplyDelivery:
             self.block(event)
             return False
         if seconds > 0:
-            rows = [source.get_extra("_at_guard_recall_record") for source in
-                    (event, *event.get_extra("_at_guard_fragment_sources", ()))]
+            rows = [source.get_extra("_livinghello_recall_record") for source in
+                    (event, *event.get_extra("_livinghello_fragment_sources", ()))]
             waits = [asyncio.create_task(row["recalled"].wait()) for row in rows if row]
             if waits:
                 try:
@@ -211,7 +216,7 @@ class ReplyDelivery:
         reason = checker() if callable(checker) else ""
         if not reason:
             return True
-        event.set_extra("_at_guard_delivery_blocked", reason)
+        set_compat_extra(event, "_livinghello_delivery_blocked", reason)
         result = event.get_result()
         if result is not None:
             result.chain = []
@@ -226,9 +231,9 @@ class ReplyDelivery:
             return False
         if self.raw(event).get("post_type") == "notice":
             return True
-        if event.get_extra("_at_guard_received_at") is None:
-            event.set_extra("_at_guard_received_at", time.monotonic())
-        if event.get_extra("_at_guard_delivery_prepared", False):
+        if event.get_extra("_livinghello_received_at") is None:
+            event.set_extra("_livinghello_received_at", time.monotonic())
+        if event.get_extra("_livinghello_delivery_prepared", False):
             return not self.recalled(event)
         recall = self.recall_enabled(event)
         style = self.owns_expression()
@@ -236,15 +241,17 @@ class ReplyDelivery:
         segmenting = bool(segments and segments.active(event))
         if not recall and not style and not segmenting:
             return True
-        event.set_extra("_at_guard_delivery_prepared", True)
+        event.set_extra("_livinghello_delivery_prepared", True)
         if recall and (key := self.key(event)):
             row = self._record(key)
-            row.batch = getattr(event.get_extra("_at_guard_fragment_ticket"), "batch", None)
-            event.set_extra("_at_guard_recall_record", row)
-        event.set_extra("_at_guard_expression_received", time.monotonic())
+            row.batch = getattr(event.get_extra("_livinghello_fragment_ticket"), "batch", None)
+            event.set_extra("_livinghello_recall_record", row)
+        event.set_extra("_livinghello_expression_received", time.monotonic())
         # 直接event.send只复核撤回；主模型最终输出才执行表达计划。
         if self.patch(event) and style:
-            event.set_extra(OWNER_KEY, "at_guard")
+            event.set_extra(OWNER_KEY, "livinghello")
+            # 下一版删除：兼容旧回复所有权键。
+            event.set_extra("_at_guard_reply_owner", "at_guard")
         task = asyncio.current_task()
         self.tasks.add(task)
         try:
@@ -272,23 +279,23 @@ class ReplyDelivery:
 
     async def typing_pause(self, event, seconds):
         started = time.monotonic()
-        previous = event.get_extra("_at_guard_typing_seconds", 0)
-        event.set_extra("_at_guard_typing_started", started)
+        previous = event.get_extra("_livinghello_typing_seconds", 0)
+        event.set_extra("_livinghello_typing_started", started)
         emit(event, "typing", "running" if seconds else "disabled")
         try:
             return await self.pause(event, seconds)
         finally:
-            event.set_extra("_at_guard_typing_seconds", previous + max(0, time.monotonic() - started))
-            event.set_extra("_at_guard_typing_started", None)
+            event.set_extra("_livinghello_typing_seconds", previous + max(0, time.monotonic() - started))
+            event.set_extra("_livinghello_typing_started", None)
             emit(event, "typing", "cancelled" if self.recalled(event) else "success" if seconds else "disabled",
                  ms=round((time.monotonic() - started) * 1000, 2))
 
     def arm(self, event, result, *, streaming=False):
         """登记结果身份；派生链继承局部标记，宿主可自由创建Plain或转换媒体。"""
-        if event.get_extra(OWNER_KEY) != "at_guard" or not (
+        if event.get_extra(OWNER_KEY) != "livinghello" or not (
                 streaming or getattr(result, "is_llm_result", lambda: False)()):
             return
-        if event.get_extra("_at_guard_delivery_plan"):
+        if event.get_extra("_livinghello_delivery_plan"):
             return
         original_derive = getattr(result, "derive", None)
         if not callable(original_derive):
@@ -298,21 +305,21 @@ class ReplyDelivery:
         try:
             def owned_derive(chain=None):
                 message = original_derive(chain)
-                message._at_guard_delivery_token = token
+                message._livinghello_delivery_token = token
                 return message
             result.derive = owned_derive
-            result._at_guard_delivery_token = token
+            result._livinghello_delivery_token = token
         except (AttributeError, TypeError):
             self.logger.warning("[LivingHello] 当前结果不能登记发送策略，保留原生回复")
             return
-        event.set_extra("_at_guard_delivery_plan", {
+        set_compat_extra(event, "_livinghello_delivery_plan", {
             "token": token, "semantic_headers": {
                 id(c): c for c in result.chain or [] if isinstance(c, (Reply, At))},
             "attempted": {}, "header_sent": False, "body_sent": False, "failed": False,
         })
-        event.set_extra("_at_guard_actual_sent", False)
-        event.set_extra("_at_guard_sent_has_content", False)
-        event.set_extra("_at_guard_sent_text", "")
+        event.set_extra("_livinghello_actual_sent", False)
+        event.set_extra("_livinghello_sent_has_content", False)
+        event.set_extra("_livinghello_sent_text", "")
 
     @staticmethod
     def _native_onebot_sender(event, original):
@@ -337,7 +344,7 @@ class ReplyDelivery:
     @staticmethod
     def has_onebot_receipts(event):
         method = event.get_extra(ONEBOT_SEND_KEY)
-        return bool(event.get_extra("_at_guard_send_patched") and method
+        return bool(event.get_extra("_livinghello_send_patched") and method
                     and method == getattr(event, "send_message", None))
 
     async def _send_packet(self, event, original, identity, packet, *args, **kwargs):
@@ -377,7 +384,7 @@ class ReplyDelivery:
         return result
 
     def patch(self, event):
-        if event.get_extra("_at_guard_send_patched", False):
+        if event.get_extra("_livinghello_send_patched", False):
             return True
         original = getattr(event, "send", None)
         if not callable(original):
@@ -410,14 +417,14 @@ class ReplyDelivery:
                         if await health["service"].suppress_native_error(
                                 event, message, native_exception=native_error):
                             return
-                    plan = event.get_extra("_at_guard_delivery_plan")
+                    plan = event.get_extra("_livinghello_delivery_plan")
                     incoming = getattr(message, "chain", []) or []
-                    belongs = bool(plan and getattr(message, "_at_guard_delivery_token", None)
+                    belongs = bool(plan and getattr(message, "_livinghello_delivery_token", None)
                                    is plan["token"])
                     if not belongs:
                         identity = message
                         expression = getattr(self, "expression", None)
-                        if expression and event.get_extra(OWNER_KEY) == "at_guard":
+                        if expression and event.get_extra(OWNER_KEY) == "livinghello":
                             # 失败提示等原生直发也可能带引用；只移除私聊当前消息头。
                             chain = expression.private_headers(event, incoming)
                             if chain != list(incoming):
@@ -452,14 +459,14 @@ class ReplyDelivery:
                     plan["attempted"].update({id(c): c for c in pending})
                     event.set_extra("_livinghello_any_send_attempted", True)
                     expression = getattr(self, "expression", None)
-                    checker = event.get_extra("_at_guard_send_check")
+                    checker = event.get_extra("_livinghello_send_check")
                     reason = checker() if callable(checker) else ""
                     if reason:
                         emit(event, "delivery", "cancelled", reason=reason)
                         service = event.get_extra(TRACE_KEY)
                         if service:
                             service.finish(event, "cancelled", reason)
-                        event.set_extra("_at_guard_delivery_blocked", reason)
+                        set_compat_extra(event, "_livinghello_delivery_blocked", reason)
                         plan["failed"] = True
                         return
                     # 首泡立即发出，先让用户看到内容；后续气泡再按打字速度模拟节奏。
@@ -473,7 +480,7 @@ class ReplyDelivery:
                         service = event.get_extra(TRACE_KEY)
                         if service:
                             service.finish(event, "cancelled", reason)
-                        event.set_extra("_at_guard_delivery_blocked", reason)
+                        set_compat_extra(event, "_livinghello_delivery_blocked", reason)
                         plan["failed"] = True
                         return
                     if expression:
@@ -504,7 +511,7 @@ class ReplyDelivery:
 
         try:
             event.send = wrapped
-            event.set_extra("_at_guard_send_patched", True)
+            event.set_extra("_livinghello_send_patched", True)
             if onebot_sender is not None:
                 event.set_extra(ONEBOT_SEND_KEY, onebot_sender)
         except (AttributeError, TypeError):
@@ -518,9 +525,9 @@ class ReplyDelivery:
                 task = asyncio.current_task()
                 self.tasks.add(task)
                 try:
-                    if event.get_extra("_at_guard_stream_consumed", False):
+                    if event.get_extra("_livinghello_stream_consumed", False):
                         return
-                    event.set_extra("_at_guard_stream_consumed", True)
+                    event.set_extra("_livinghello_stream_consumed", True)
                     chain, template = [], None
                     async for chunk in stream:
                         if not await self.pause(event, 0):
@@ -553,7 +560,7 @@ class ReplyDelivery:
                     if health_row and health_row["model_done"]:
                         # 生成器完全耗尽之后才认领；工具直接发送不继承该标记。
                         full._livinghello_reply_token = health_row["token"]
-                    if (event.get_extra(OWNER_KEY) == "at_guard"
+                    if (event.get_extra(OWNER_KEY) == "livinghello"
                             or event.get_extra("_livinghello_reply_approved")):
                         removed = remove_tool_step_texts(
                             full.chain, event.get_extra("_livinghello_tool_step_texts"))
@@ -567,12 +574,12 @@ class ReplyDelivery:
                             expression.clean_chain(full, event)
                         if not full.chain:
                             return
-                        plan = event.get_extra("_at_guard_delivery_plan")
+                        plan = event.get_extra("_livinghello_delivery_plan")
                         if plan is None:
                             self.arm(event, full, streaming=True)
-                            plan = event.get_extra("_at_guard_delivery_plan")
+                            plan = event.get_extra("_livinghello_delivery_plan")
                         if plan:
-                            full._at_guard_delivery_token = plan["token"]
+                            full._livinghello_delivery_token = plan["token"]
                     if health_row and health_row["model_done"]:
                         health_row["service"].arm(event, full, streaming=True)
                     segments = getattr(self, "segments", None)
@@ -593,10 +600,10 @@ class ReplyDelivery:
     async def note_sent(self, event, chain):
         if not chain:
             return
-        event.set_extra("_at_guard_actual_sent", True)
-        event.set_extra("_at_guard_sent_has_content", True)
-        previous = event.get_extra("_at_guard_sent_text", "")
-        event.set_extra("_at_guard_sent_text", previous + "".join(
+        event.set_extra("_livinghello_actual_sent", True)
+        event.set_extra("_livinghello_sent_has_content", True)
+        previous = event.get_extra("_livinghello_sent_text", "")
+        event.set_extra("_livinghello_sent_text", previous + "".join(
             c.text for c in chain if isinstance(c, Plain)))
 
     @staticmethod

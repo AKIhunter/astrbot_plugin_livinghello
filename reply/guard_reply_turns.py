@@ -4,6 +4,11 @@ from __future__ import annotations
 import asyncio
 import copy
 
+try:
+    from .event_compat import set_extra as set_compat_extra
+except ImportError:
+    from event_compat import set_extra as set_compat_extra
+
 KEY = "_livinghello_reply_turns"
 
 
@@ -26,8 +31,8 @@ class ReplyTurns:
 
     @staticmethod
     def valid(event):
-        return not (event.get_extra("_at_guard_superseded")
-                    or event.get_extra("_at_guard_delivery_blocked"))
+        return not (event.get_extra("_livinghello_superseded")
+                    or event.get_extra("_livinghello_delivery_blocked"))
 
     def lease(self, event, manager):
         return PreparationLease(self, event, manager)
@@ -70,7 +75,7 @@ class ReplyTurns:
 
     def close(self):
         for event, _ in list(self.tasks.values()):
-            event.set_extra("_at_guard_superseded", True)
+            set_compat_extra(event, "_livinghello_superseded", True)
             self.cancel(event)
 
 

@@ -51,14 +51,14 @@ def stages(guard, intermediate_decorator=None):
             "native_pipeline_streaming_response_event", default=None
         ),
         registered_stages=[], ContentSafetyCheckStage=object,
-        star_map={"at_guard": SimpleNamespace(name="at_guard")},
+        star_map={"livinghello": SimpleNamespace(name="livinghello")},
         EventType=SimpleNamespace(OnDecoratingResultEvent="decorate", OnAfterMessageSentEvent="after"),
         star_handlers_registry=SimpleNamespace(get_handlers_by_event_type=lambda *a, **kw: [
-            SimpleNamespace(handler_module_path="at_guard", handler_name="reply_merge",
+            SimpleNamespace(handler_module_path="livinghello", handler_name="reply_merge",
                             handler=guard.deduplicate_before_decoration),
-            *([SimpleNamespace(handler_module_path="at_guard", handler_name="peer_decoration",
+            *([SimpleNamespace(handler_module_path="livinghello", handler_name="peer_decoration",
                                handler=intermediate_decorator)] if intermediate_decorator else []),
-            SimpleNamespace(handler_module_path="at_guard", handler_name="reply_modes",
+            SimpleNamespace(handler_module_path="livinghello", handler_name="reply_modes",
                             handler=guard.recheck_before_send)]),
         SessionServiceManager=SimpleNamespace(should_process_tts_request=AsyncMock(return_value=True)),
         html_renderer=SimpleNamespace(render_t2i=AsyncMock(return_value="https://example.invalid/render")),
@@ -138,11 +138,11 @@ class NativePipelineTests(unittest.IsolatedAsyncioTestCase):
         if cancel == "recall":
             guard.config["reply_recall_group"] = True
             # 提前登记原消息；发送首段后模拟平台撤回通知。
-            event.set_extra("_at_guard_recall_record", guard._delivery()._record(
+            event.set_extra("_livinghello_recall_record", guard._delivery()._record(
                 guard._delivery().key(event)))
             event.after_send = AsyncMock(side_effect=lambda: guard._delivery().notice(recall(event)))
         elif cancel:
-            event.set_extra("_at_guard_send_check", lambda: cancel if event.sent else "")
+            event.set_extra("_livinghello_send_check", lambda: cancel if event.sent else "")
         if streaming:
             event.result.result_content_type = "stream"
             async def chunks():
@@ -248,7 +248,7 @@ class NativePipelineTests(unittest.IsolatedAsyncioTestCase):
         for reason in ("recall", "context_changed"):
             event, _, _ = await self.run_pipeline(cancel=reason)
             self.assertEqual(len(event.sent), 2 if reason == "recall" else 1)
-            self.assertEqual(event.get_extra("_at_guard_delivery_blocked"),
+            self.assertEqual(event.get_extra("_livinghello_delivery_blocked"),
                              None if reason == "recall" else reason)
 
     async def test_actual_native_stream_finish_does_not_replay_text(self):

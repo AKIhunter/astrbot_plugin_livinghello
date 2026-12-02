@@ -114,7 +114,7 @@ class RuntimePolicyTest(unittest.IsolatedAsyncioTestCase):
                     row = await trace.get(request_id)
                     self.assertEqual(row["state"], "silent")
                     self.assertEqual(row["events"][-1]["reason"],
-                                     event.get_extra("_at_guard_delivery_blocked"))
+                                     event.get_extra("_livinghello_delivery_blocked"))
                     self.assertNotIn("BLACK_BODY", str(row))
                     self.assertNotIn("judged_input", row)
                     await guard.terminate()
@@ -180,5 +180,5 @@ class RuntimePolicyTest(unittest.IsolatedAsyncioTestCase):
         guard.config["message_blacklist_qq"] = ["789"]
         await event.send(Chain([Plain("可能引用了789的旧资料")]))
         self.assertFalse(event.sent)
-        self.assertEqual(event.get_extra("_at_guard_delivery_blocked"), "policy_changed")
+        self.assertEqual(event.get_extra("_livinghello_delivery_blocked"), "policy_changed")
         await guard.terminate()

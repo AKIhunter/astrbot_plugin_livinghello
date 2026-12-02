@@ -54,7 +54,7 @@ class UnlimitedContextTests(unittest.TestCase):
 
     def test_zero_context_does_not_disable_reply_expiration(self):
         event=GateEvent()
-        event.set_extra("_at_guard_recorded_at",time.monotonic()-1000)
+        event.set_extra("_livinghello_recorded_at",time.monotonic()-1000)
         self.assertEqual(self.guard._stale_reason(event,"test"),"message_expired")
 
     def test_character_cap_remains(self):

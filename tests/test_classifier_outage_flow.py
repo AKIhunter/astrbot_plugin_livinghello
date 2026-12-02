@@ -213,7 +213,7 @@ class ClassifierOutageFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(guard._outage().current_event.affected_sessions, {})
         self.assertIn(
             "classifier_cooling",
-            second.get_extra("_at_guard_observation_rules"),
+            second.get_extra("_livinghello_observation_rules"),
         )
 
     async def test_explicit_call_bypasses_cooling(self):
@@ -272,7 +272,7 @@ class ClassifierOutageFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(event.stopped)
         self.assertEqual(provider.calls, 0)
         self.assertEqual(
-            event.get_extra("_at_guard_decision")["reason"], "error"
+            event.get_extra("_livinghello_decision")["reason"], "error"
         )
         self.assertIsNone(guard._outage().current_event)
 
@@ -286,14 +286,14 @@ class ClassifierOutageFlowTests(unittest.IsolatedAsyncioTestCase):
         budget_event = self.event(group="1001")
         await guard.guard_llm_request(budget_event, self.request())
         self.assertEqual(
-            budget_event.get_extra("_at_guard_decision")["reason"], "budget"
+            budget_event.get_extra("_livinghello_decision")["reason"], "budget"
         )
         self.assertIsNone(guard._outage().current_event)
 
         semantic_event = self.event(group="1002")
         await guard.guard_llm_request(semantic_event, self.request())
         self.assertEqual(
-            semantic_event.get_extra("_at_guard_decision")["reason"],
+            semantic_event.get_extra("_livinghello_decision")["reason"],
             "others_talking",
         )
         self.assertIsNone(guard._outage().current_event)
@@ -390,7 +390,7 @@ class ClassifierProbeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(guard.context.sent, [])
         request = provider.requests[0]
         payload = json.dumps(request, ensure_ascii=False, default=str)
-        self.assertEqual(request["session_id"], "at_guard_classifier_health_probe")
+        self.assertEqual(request["session_id"], "livinghello_classifier_health_probe")
         self.assertEqual(request["contexts"], [])
         self.assertNotIn("private-scope", payload)
         work = callbacks[0]

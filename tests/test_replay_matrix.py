@@ -273,7 +273,7 @@ class ReplayMatrixTests(unittest.IsolatedAsyncioTestCase):
         event = self.h.event(mid="m2")
         self.h.begin(guard, event)
         guard.reply_health.watch(event, expected=True)
-        event.set_extra("_at_guard_delivery_blocked", "no_reply")
+        event.set_extra("_livinghello_delivery_blocked", "no_reply")
         await guard.reply_health.finish(event)
         got = self.h.terminal(guard, event)
         self.add(self.h.row(
@@ -303,7 +303,7 @@ class ReplayMatrixTests(unittest.IsolatedAsyncioTestCase):
         guard = self.h.guard()
         event = self.h.event()
         event.is_at_or_wake_command = True
-        event.set_extra("_at_guard_bypass_reason", "at_call")
+        event.set_extra("_livinghello_bypass_reason", "at_call")
         self.assertFalse(guard._judged_event(event))
         got = await self.h.complete_turn(guard, event)
         self.add(self.h.row(
@@ -312,7 +312,7 @@ class ReplayMatrixTests(unittest.IsolatedAsyncioTestCase):
             "completed", got["packets"], note="绕过仅跳过判定，仍须有最终投递证据。",
             expect_reason="final_delivery_confirmed",
         ))
-        self.assertIsNone(event.get_extra("_at_guard_send_check"))
+        self.assertIsNone(event.get_extra("_livinghello_send_check"))
         self.assertEqual(got["state"], "completed")
 
     # ④ 碎片合并 ---------------------------------------------------------
@@ -441,13 +441,13 @@ class ReplayMatrixTests(unittest.IsolatedAsyncioTestCase):
         guard = self.h.guard(expression_takeover_enabled=True,
                              private_watermark_window_seconds=window)
         event = event or self.h.event(group="")
-        event.set_extra("_at_guard_received_at", started)
+        event.set_extra("_livinghello_received_at", started)
         guard._note_reply_turn(event)
         if watermark != lease_watermark:
             later = self.h.event(group="", mid="new-watermark")
-            later.set_extra("_at_guard_received_at", latest)
+            later.set_extra("_livinghello_received_at", latest)
             guard._note_reply_turn(later)
-        event.set_extra("_at_guard_send_check",
+        event.set_extra("_livinghello_send_check",
                         lambda: guard._stale_reason(event, guard._group_key(event)))
         async def human_watermark(_context):
             return watermark
@@ -456,7 +456,7 @@ class ReplayMatrixTests(unittest.IsolatedAsyncioTestCase):
         lease = {"watermark": lease_watermark, "started_at": started}
         valid = await app.Application._native_freshness_valid(
             probe, event, SimpleNamespace(scene_kind=app.SceneKind.PRIVATE, scope_key="s1"), lease)
-        return valid, event.get_extra("_at_guard_delivery_blocked")
+        return valid, event.get_extra("_livinghello_delivery_blocked")
 
     async def test_06_private_watermark(self):
         equal, _ = await self._freshness(window=15, watermark=8, lease_watermark=8,
@@ -503,7 +503,7 @@ class ReplayMatrixTests(unittest.IsolatedAsyncioTestCase):
             "06c", "私聊被新消息顶替", "生成期间新消息推进水位，回复 lease 失效",
             "cancelled/superseded_by_new_message", got["state"], got["reason"],
             "cancelled", got["packets"],
-            note="LivingEmotion 回传具体原因，at_guard 立即按主动取消收尾。",
+            note="LivingEmotion 回传具体原因，livinghello 立即按主动取消收尾。",
             expect_reason="superseded_by_new_message",
         ))
         self.assertEqual((got["state"], got["reason"]),
@@ -535,7 +535,7 @@ class ReplayMatrixTests(unittest.IsolatedAsyncioTestCase):
         async def stale_after(age, max_age=30):
             guard = self.h.guard(gate_reply_max_age_seconds=max_age)
             event = self.h.event()
-            event.set_extra("_at_guard_recorded_at", 1000.0)
+            event.set_extra("_livinghello_recorded_at", 1000.0)
             with patch.object(main_module.time, "monotonic", self.h.clock):
                 self.h.clock.now = 1000.0 + age
                 return guard._stale_reason(event, "1001")
@@ -560,7 +560,7 @@ class ReplayMatrixTests(unittest.IsolatedAsyncioTestCase):
         event = self.h.event(mid="m7")
         self.h.begin(guard, event)
         guard.reply_health.watch(event, expected=True)
-        event.set_extra("_at_guard_recorded_at", 1000.0)
+        event.set_extra("_livinghello_recorded_at", 1000.0)
         with patch.object(main_module.time, "monotonic", self.h.clock):
             self.h.clock.now = 1030.1
             reason = guard._stale_reason(event, "1001")
@@ -750,7 +750,7 @@ class ReplayMatrixTests(unittest.IsolatedAsyncioTestCase):
         guard.request_trace.finish(event, "silent", reason)
         got = self.h.terminal(guard, event)
         self.add(self.h.row(
-            "11b", "休眠期静默", "LivingEmotion block_chat，at_guard 记 silent",
+            "11b", "休眠期静默", "LivingEmotion block_chat，livinghello 记 silent",
             "silent/livingemotion_block_chat", got["state"], got["reason"],
             "silent", got["packets"], expect_reason="livingemotion_block_chat",
         ))
@@ -760,7 +760,7 @@ class ReplayMatrixTests(unittest.IsolatedAsyncioTestCase):
         guard = self.h.guard()
         event = self.h.event()
         self.h.begin(guard, event)
-        event.set_extra("_at_guard_context_advanced", True)
+        event.set_extra("_livinghello_context_advanced", True)
         got = await self.h.complete_turn(guard, event)
         self.add(self.h.row(
             "11c", "群聊新消息顶替", "生成期间群友继续说话（context_advanced）",
@@ -819,9 +819,9 @@ class RealReplayDataTests(unittest.IsolatedAsyncioTestCase):
     """回放脱敏历史的存储、关联和文字判定结果；不声称重跑原始聊天。"""
 
     REQUIRED = ["request_traces.sqlite3", "decisions.jsonl", "logs"]
-    # 配置文件名随插件改名变化：新导出用 LivingHello，旧导出仍是 at_guard。
+    # 配置文件名随插件改名变化：新导出用 LivingHello，旧导出仍是 livinghello。
     CONFIG_FILES = ("astrbot_plugin_LivingHello_config.json",
-                    "astrbot_plugin_at_guard_config.json")
+                    "astrbot_plugin_livinghello_config.json")
 
     def setUp(self):
         missing = [name for name in self.REQUIRED if not (REPLAY_DIR / name).exists()]
@@ -892,7 +892,7 @@ class RealReplayDataTests(unittest.IsolatedAsyncioTestCase):
                 req = SimpleNamespace(extra_user_content_parts=[], image_urls=[])
                 async def captured_decision(**_):
                     if final_reason == "message_expired":
-                        event.set_extra("_at_guard_recorded_at", __import__("time").monotonic() - 90)
+                        event.set_extra("_livinghello_recorded_at", __import__("time").monotonic() - 90)
                     elif final_reason == "context_changed":
                         guard._record_incoming(GateEvent("后来到达的群消息"), "1001")
                     return replace(result, image_count=1 if final_reason == "reply_no_vision" else 0,
@@ -901,11 +901,11 @@ class RealReplayDataTests(unittest.IsolatedAsyncioTestCase):
                 guard.context.get_using_provider_async = AsyncMock(
                     return_value=SimpleNamespace(provider_config={}, get_model=lambda: "text-only"))
                 await guard.guard_llm_request(event, req)
-                actual = event.get_extra("_at_guard_decision")
+                actual = event.get_extra("_livinghello_decision")
                 if final_reason == "context_changed":
                     # 旧版静默策略已废弃：群友新消息只标记上下文推进，保留有效结论。
                     self.assertEqual(actual["action"], "reply")
-                    self.assertTrue(event.get_extra("_at_guard_context_advanced"))
+                    self.assertTrue(event.get_extra("_livinghello_context_advanced"))
                 else:
                     self.assertEqual((actual["action"], actual["reason"]),
                                      (case["expected_action"], final_reason))

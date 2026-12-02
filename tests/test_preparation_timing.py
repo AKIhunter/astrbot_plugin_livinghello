@@ -13,10 +13,10 @@ class PreparationTest(unittest.TestCase):
     def setUp(self):
         self.guard = plugin(gate_config(gate_reply_max_age_seconds=30))
         self.event = GateEvent("这梗编得挺完整")
-        self.event.set_extra("_at_guard_recorded_at", 100)
-        self.event.set_extra("_at_guard_judged_revision", 0)
-        self.event.set_extra("_at_guard_proactive", True)
-        self.event.set_extra("_at_guard_group_key", "1001")
+        self.event.set_extra("_livinghello_recorded_at", 100)
+        self.event.set_extra("_livinghello_judged_revision", 0)
+        self.event.set_extra("_livinghello_proactive", True)
+        self.event.set_extra("_livinghello_group_key", "1001")
 
     def reason(self, age=60):
         with patch("main.time.monotonic", return_value=100 + age):
@@ -58,7 +58,7 @@ class PreparationTest(unittest.TestCase):
         self.assertEqual(self.reason(), "message_expired")
 
     def test_missing_recorded_timestamp_does_not_create_timeout(self):
-        self.event.extra.pop("_at_guard_recorded_at")
+        self.event.extra.pop("_livinghello_recorded_at")
         self.event.set_extra("livingemotion:wake_prepare_seconds", 45)
         self.assertEqual(self.reason(), "")
         self.guard.context_revision["1001"] = 1
@@ -76,14 +76,14 @@ class PreparationTest(unittest.TestCase):
         self.event.set_extra("livingemotion:wake_prepare_seconds", 45)
         for age, revision, expected in ((80, 0, "message_expired"), (60, 1, None)):
             with self.subTest(expected=expected):
-                self.event.extra.pop("_at_guard_delivery_blocked", None)
+                self.event.extra.pop("_livinghello_delivery_blocked", None)
                 self.guard.context_revision["1001"] = revision
                 response = SimpleNamespace(completion_text="旧回复", result_chain=None,
                                            tools_call_args=[], tools_call_name=[])
                 with patch("main.time.monotonic", return_value=100 + age):
                     asyncio.run(self.guard.suppress_no_reply_and_track(self.event, response))
                 self.assertEqual(response.completion_text, "" if expected else "旧回复")
-                self.assertEqual(self.event.get_extra("_at_guard_delivery_blocked"), expected)
+                self.assertEqual(self.event.get_extra("_livinghello_delivery_blocked"), expected)
 
     def test_final_send_recheck_keeps_prepared_reply_when_new_context_arrives(self):
         self.event.set_extra("livingemotion:wake_prepare_seconds", 45)
@@ -97,7 +97,7 @@ class PreparationTest(unittest.TestCase):
         # 新设计：复核时群友插话只打标记，不清空 chain、不停止事件。
         self.assertTrue(result.chain)
         self.assertFalse(self.event.stopped)
-        self.assertTrue(self.event.get_extra("_at_guard_context_advanced"))
+        self.assertTrue(self.event.get_extra("_livinghello_context_advanced"))
 
 
 class PreparationSettingsTest(unittest.TestCase):

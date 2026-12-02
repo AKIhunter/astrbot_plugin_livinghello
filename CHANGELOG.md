@@ -1,5 +1,23 @@
 # 更新日志
 
+## 2.11.16 - 2026-12-02
+
+### 🧹 标点清理
+
+- 统一清理回复正文的标点与气泡边界，保留代码、链接、文件路径和数字格式；详见本轮标点专项改动。
+- 覆盖判定前的纯文本、分段后的气泡和最终发送前复核，不改变群聊判定阈值与发送所有权。
+
+### 🔁 命名清理
+
+- 事件状态键从 `_at_guard_*` 统一为 `_livinghello_*`；跨 LivingEmotion 读取的投递计划、阻断、顶替和发送复核键保留一版旧名双写，下一版删除。
+- 删除无现役调用方的旧外部打分入口；测试、页面示例和文档中的旧插件名同步清理。
+- LH 恢复契约仍为 `livinghello.classifier-recovery.v1`，消息名单仍为 `livinghello.message-policy.v1`，本次不改变契约语义。
+
+### ✅ 验证
+
+- 离线全量 1,271 项：0 失败、0 错误、43 跳过；文档与资产检查 PASS。
+- 较 2.11.15 基线 1,272 项减少 1 项（删除旧 token 守卫测试），新增失败 0。
+
 ## 2.11.15 - 2026-12-02
 
 ### ✨ 新增
@@ -327,12 +345,12 @@ LE 0.7.1 承诺任务的未知结果不自动重发，灰名单群继续按既�
 
 ## 2.9.1 — 2026-11-19
 
-- 移除从绫注册表发现、输入接管、事件键、恢复契约、控制台兼容状态和专用测试文件。
+- 移除旧插件注册表发现、输入接管、事件键、恢复契约、控制台兼容状态和专用测试文件。
   转发、引用、卡片与媒体理解由LH独立执行，原作者与当前正文保留。
 - 人设隔离改用AstrBot原生配置、当前人格正文和会话指纹；缺少可信配置不开放历史补读。
 - 故障恢复改用LH自有有界原消息保留与原生Agent/发送流程。
   过期和屏蔽不补答，仅生成不算送达，发送或工具副作用未知不重放。
-- LE准备时间只读取LE事件计时；存量从绫私有键不再影响行为。
+- LE准备时间只读取LE事件计时；存量旧插件私有键不再影响行为。
   历史日志保留，第三方背景块只作资料展示。LE / Memory可选契约继续使用。
 - 当前手册修正第三方全局历史过滤与感知接管说明；旧实现仅在历史日志与Git中保留。
   迁移及验证边界见[独立实现](docs/independent-runtime.md)。
@@ -518,7 +536,7 @@ LE 0.7.1 承诺任务的未知结果不自动重发，灰名单群继续按既�
 
 ### 调整
 
-- 水位语义反转：`private_watermark_window_seconds` 从“窗口内照发、窗口外丢弃”改为“窗口内顶替、窗口外照发”。窗口从消息到达时刻（`_at_guard_received_at`）起算，不按租约或主模型开始时间。
+- 水位语义反转：`private_watermark_window_seconds` 从“窗口内照发、窗口外丢弃”改为“窗口内顶替、窗口外照发”。窗口从消息到达时刻（`_livinghello_received_at`）起算，不按租约或主模型开始时间。
 - 被顶替时丢弃正文并停止剩余分段气泡，已经发出的不回收；不调用 `request_agent_stop_all`，只阻止被顶替事件后续的视觉批次，已完成批次摘要保留。
 - 300 秒回复机会有效期优先级高于水位：超期一律按 `message_expired` 丢弃，先于 `superseded_by_new_message` 判定。
 - `private_watermark_window_seconds=0` 语义改为“关闭水位顶替，旧回复一律发送”（原为严格水位）。
@@ -541,7 +559,7 @@ LE 0.7.1 承诺任务的未知结果不自动重发，灰名单群继续按既�
 
 - 回复错误分类统一为 `classify(value) -> (category, disposition)`：`category` 只用于展示与日志，`disposition` 收敛为 `retry_then_rotate`、`rotate_now_report`、`not_an_error`、`fail_report` 四种处置，主模型重试层直接按处置分支，不再逐个状态码写判断。
 - 配额关键字先于状态码判断，避免 403/429 同时可能是欠费时被误当成限流；4xx/5xx、超时、连接错误与协议异常分别映射到固定处置。
-- `[ReplyFault]` 异常锚点，共 3 个调用点、3 个场景码：`ALARM_STALE_SUMMARY`（本轮已投递成功但 summary 仍为 failed）、`INTENTIONAL_COERCED_FAILED`（预期静默类别未被 finish 拦截、被改判为失败）、`CONTEXT_CHANGED_TYPEERROR`（旧闸门缺少 `_at_guard_judged_revision`，下一行将抛 TypeError）。每条带 category、disposition 与 request_id。
+- `[ReplyFault]` 异常锚点，共 3 个调用点、3 个场景码：`ALARM_STALE_SUMMARY`（本轮已投递成功但 summary 仍为 failed）、`INTENTIONAL_COERCED_FAILED`（预期静默类别未被 finish 拦截、被改判为失败）、`CONTEXT_CHANGED_TYPEERROR`（旧闸门缺少 `_livinghello_judged_revision`，下一行将抛 TypeError）。每条带 category、disposition 与 request_id。
 - `fragment_max_wait_seconds` 碎片批次总等待上限：从该批第一条消息到达时刻起算，默认 10 秒，范围 0–30 秒，`0` 表示不限制。续发只重置静默计时，不再延长总时长；到点即使用户仍在续发，也用当前已合并内容进入判断。
 - 私聊水位宽限 `private_watermark_window_seconds`：默认 15 秒，生成开始后窗口内到达的新消息视为同一轮连发，已生成的回复照常发送；超过窗口才按新话题丢弃，`0` 恢复严格水位。该配置经 `livinghello.reply-freshness.v1` 契约下发给 LivingEmotion。
 
@@ -586,7 +604,7 @@ LE 0.7.1 承诺任务的未知结果不自动重发，灰名单群继续按既�
 - “流程与试跑”明确区分判断结论与线上处理，观察模式判断静默时仍显示继续主回复。
 - 最近判定详情使用紧凑多栏和技术健康状态色；原始输入按规则、实际输入、输出要求分段，支持复制到文字试跑。
 - 正式名称改为 LivingHello，仓库更名为 `astrbot_plugin_livinghello`。
-- 保留 `astrbot_plugin_at_guard` 技术 ID、旧数据目录及 API，无需迁移已保存数据。
+- 保留 `astrbot_plugin_LivingHello` 技术 ID、旧数据目录及 API，无需迁移已保存数据。
 - 上下文有效期0关闭时间过滤，按流水条数选消息；字符、会话隔离及回复机会有效期继续生效。
 - 回退模型改为逐项下拉，支持添加、移除和排序；人格放到原生配置卡片顶部，编辑范围按需展开。
 - 移除原生图片理解桥，统一使用独立内容理解的图片模型；原生 `t2i` 继续只负责文字排版转图。

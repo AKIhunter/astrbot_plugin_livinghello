@@ -154,6 +154,34 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(prompt.preset_value({"prompt_segment_text": OLD_GENERAL}, "prompt_segment"),
                          OLD_GENERAL)
 
+    def test_prompt_defaults_do_not_ask_to_remove_punctuation(self):
+        schema = json.loads((ROOT / "_conf_schema.json").read_text())
+        for key in ("general_prompt_text", "expression_short_prompt_text"):
+            self.assertNotIn("不用书面标点", schema[key]["default"])
+            self.assertNotIn("句末不加", schema[key]["default"])
+            self.assertNotIn("以空格表达停顿", schema[key]["default"])
+        for variant in ("v3", "v4"):
+            self.assertNotIn("不用书面标点",
+                             prompt.preset_default("general_prompt", variant))
+
+    def test_old_short_prompt_punctuation_ban_migrates(self):
+        import hashlib
+        old = (
+            "称呼沿用当前人设，不称对方为用户。普通闲聊尽量每条8～15字，超过40字应少见；"
+            "明确要求解释、代码、配置或完整结果时，以回答完整为准。"
+            "聊天不用列表、加粗或标题，句末不加中文句号。"
+            "每段表达一个完整意思；是否分成多条消息遵循当前分段设置"
+        )
+        self.assertIn(hashlib.sha256(old.encode()).hexdigest(),
+                      prompt.LEGACY_SHORT_PROMPT_HASHES)
+        config = {"expression_short_prompt_enabled": True, "expression_short_prompt_text": old}
+        text = prompt.expression_text(config, group=True)
+        self.assertIn("口语短句", text)
+        self.assertNotIn("句末不加中文句号", text)
+        self.assertIn("聊天不用列表、加粗或标题。", text)
+        config["expression_short_prompt_text"] = old + " "
+        self.assertIn("句末不加中文句号", prompt.expression_text(config, group=True))
+
     def test_image_builtin_migration_keeps_custom_and_disabled_text(self):
         old_order = (
             "生图需求必须先调用livinghello_generate_image取得本轮决定，然后才给承接或婉拒的文字；工具决定前不要承诺会画。\n"
@@ -280,6 +308,18 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
                 result = await self.save(guard, body)
                 self.assertIn("error", result)
                 self.assertEqual((dict(config), config.path.read_bytes()), before)
+
+    async def test_punct_chars_empty_save_persists(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = DiskConfig(Path(folder) / "config.json", **gate_config())
+            config.save_config()
+            guard = self.guard(config)
+            result = await self.save(guard, {"expression_punct_chars": ""})
+            self.assertTrue(result["data"]["saved"], result)
+            self.assertEqual(config["expression_punct_chars"], "")
+            result = await self.save(guard, {"expression_punct_chars": "，。，。"})
+            self.assertTrue(result["data"]["saved"], result)
+            self.assertEqual(config["expression_punct_chars"], "，。")
 
     async def test_save_failure_rolls_back_then_unrelated_save_succeeds(self):
         with tempfile.TemporaryDirectory() as folder:
