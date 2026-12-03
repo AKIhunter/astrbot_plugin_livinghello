@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 import os
 from pathlib import Path
@@ -161,18 +162,23 @@ class NativeSettings(NativeReply):
             return
         # 清除已停用实例的包装，重载不会形成多层选择器。
         original = getattr(resolver, "__dict__", {}).get("_livinghello_original", resolver)
-        async def selected(*, umo, conversation_persona_id, platform_name, provider_settings=None):
+        # 宿主换过这套接口：旧版收四个关键字参数、返回四项；4.30 起只收 umo/platform_name、返回三项。
+        # 按宿主实际签名适配，避免平台升级后人格装配整体失效。
+        legacy = "conversation_persona_id" in inspect.signature(original).parameters
+        async def selected(*, umo, platform_name, conversation_persona_id=None, provider_settings=None):
             pid = self.fixed_persona_id(umo)
             if pid is None:
-                return await original(umo=umo, conversation_persona_id=conversation_persona_id,
-                                      platform_name=platform_name, provider_settings=provider_settings)
+                if legacy:
+                    return await original(umo=umo, conversation_persona_id=conversation_persona_id,
+                                          platform_name=platform_name, provider_settings=provider_settings)
+                return await original(umo=umo, platform_name=platform_name)
             if pid == "[%None]":
-                return pid, None, pid, False
+                return (pid, None, pid, False) if legacy else (None, None, False)
             persona = next((p for p in manager.personas_v3 if p["name"] == pid), None)
             if persona is None:
                 # 固定人格丢失时明确报错，防止无声切换到会话旧人格。
                 raise NativeReplyError("固定人格不存在，请在原生设置中重新选择人格", 503)
-            return pid, persona, pid, False
+            return (pid, persona, pid, False) if legacy else (pid, persona, False)
         selected._livinghello_original = original
         self._original, self._wrapper = original, selected
         manager.resolve_selected_persona = selected
