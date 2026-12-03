@@ -5,7 +5,8 @@
 ## 原生配置保存
 
 先选择原生配置，再展开模型、人格、图片理解或文本排版转图分组。每个配置标题右侧
-的问号解释用途。主对话模型保存到`agent_runner.config.model.provider_id`，
+的问号解释用途。主对话模型保存到`agent.config.model.provider_id`（4.29.x 为
+`agent_runner.config.model.provider_id`），
 判定小模型仍由判定设置单独选择。回退模型只能选择真实注册的提供者，
 不将插件路由的虚拟上游ID写进AstrBot原生配置。
 

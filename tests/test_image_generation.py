@@ -638,6 +638,30 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             await self.service.resolve_character_card(Event(), self.service.values), "")
 
+    async def test_character_card_reads_430_three_tuple_persona_result(self):
+        persona = {"name": "persona-a", "prompt": "外貌：黑色短发、绿色眼睛。"}
+        async def modern(*, umo, platform_name):
+            self.assertEqual((umo, platform_name), ("test:group:one", ""))
+            return "persona-a", persona, False
+        self.context.persona_manager = SimpleNamespace(
+            personas_v3=[persona], resolve_selected_persona=modern)
+        self.service.values["character_card"] = ""
+        card = await self.service.resolve_character_card(Event(), self.service.values)
+        self.assertIn("黑色短发", card)
+
+    async def test_character_card_keeps_legacy_four_argument_persona_call(self):
+        persona = {"name": "persona-a", "prompt": "外貌：黑色短发、绿色眼睛。"}
+        calls = []
+        async def legacy(*, umo, conversation_persona_id, platform_name, provider_settings=None):
+            calls.append(conversation_persona_id)
+            return "persona-a", persona, "persona-a", False
+        self.context.persona_manager = SimpleNamespace(
+            personas_v3=[persona], resolve_selected_persona=legacy)
+        self.service.values["character_card"] = ""
+        card = await self.service.resolve_character_card(Event(), self.service.values)
+        self.assertIn("黑色短发", card)
+        self.assertEqual(calls, [None])
+
     def test_follow_server_time_is_always_prepended(self):
         now = datetime(2026, 11, 16, 20, 30)
         self.assertEqual(ImageSettings.timed_prompt("画猫", False, now), "画猫")

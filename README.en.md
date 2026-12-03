@@ -4,8 +4,8 @@
 
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
-[![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.29.1-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.16-3a8060)](CHANGELOG.md)
+[![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.30.2-3a8060)](https://docs.astrbot.app/)
+[![Version](https://img.shields.io/badge/version-2.11.17-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -31,7 +31,7 @@ See the [independent runtime guide](docs/independent-runtime.md) for freshness a
 
 ## 🚀 Quick start
 
-1. Install on AstrBot 4.29.1 or later and open the `guard` page.
+1. Install on AstrBot 4.29.1 or later (verified on 4.29.1 and 4.30.2) and open the `guard` page.
 2. Open **快速开始** (Quick Start) and review the gate mode, classifier, reply scope, and native reply model.
 3. Adjust reply behavior, media, integrations, and outage recovery as needed. Set the persona in AstrBot.
 4. Save your changes, send a message in a test conversation, and check its decision and delivery in Recent Decisions.
@@ -114,6 +114,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.17** supports AstrBot 4.29.1–4.30.2: the persona resolver adapts to both the four-argument/four-tuple and two-argument/three-tuple host signatures; native model and persona settings read both `agent_runner.config.*` and `agent.config.*`, and runtime detection accepts both `runner_type == "local"` and `runtime == "astrbot"`; outage replay passes `agent_runtimes` only on hosts that require it. See the [changelog](CHANGELOG.md).
 
 **2.11.16** cleans up punctuation handling and retired technical names: event state keys now use `_livinghello_*`, cross-plugin reads keep one release of legacy-key dual-write, and the unused external scoring entry point is removed. Tests, UI examples and docs are aligned. Punctuation and naming changes are listed in the [changelog](CHANGELOG.md).
 

@@ -4,8 +4,8 @@
 
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
-[![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.29.1-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.16-3a8060)](CHANGELOG.md)
+[![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.30.2-3a8060)](https://docs.astrbot.app/)
+[![Version](https://img.shields.io/badge/version-2.11.17-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -36,7 +36,7 @@
 
 ## 🚀 第一次使用
 
-1. 在AstrBot≥4.29.1插件管理中通过本仓库地址安装，打开插件页面 `guard`。
+1. 在AstrBot≥4.29.1插件管理中通过本仓库地址安装（已验证 4.29.1 与 4.30.2），打开插件页面 `guard`。
 2. 点顶部「快速开始」，依次核对闸门模式、判定模型、回复范围和 AstrBot 主模型。
 3. 按需调整回复方式、分段、视觉、语音、生图、配套插件和故障提醒。人格在 AstrBot 面板设置。
 4. 点「保存更新」，在测试会话发一条消息，到「运行概览 → 最近判定」确认判断、生成和发送结果。
@@ -129,6 +129,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.17** 同时兼容 AstrBot 4.29.1–4.30.2：人格解析器按宿主签名适配四参数/四元组与两参数/三元组；原生模型、人格配置同时识别 `agent_runner.config.*` 和 `agent.config.*`，运行器同时识别 `runner_type == "local"` 与 `runtime == "astrbot"`；断线补答按宿主版本传入 `agent_runtimes`。详见[更新日志](CHANGELOG.md)。
 
 **2.11.16** 清理回复链路的标点处理与旧技术名：事件状态键统一为 `_livinghello_*`，跨插件读取的键保留一版旧名双写；移除无调用的旧打分入口，并同步测试、页面示例和文档。标点清理与本次改名均见[更新日志](CHANGELOG.md)。
 

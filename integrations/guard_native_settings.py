@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 import os
 from pathlib import Path
@@ -50,12 +51,105 @@ def get_path(config, path):
     return copy.deepcopy(node)
 
 
+def _native_paths(path):
+    """4.30.x 把 agent_runner 段更名为 agent；返回新键优先的候选路径。"""
+    if path.startswith("agent_runner."):
+        return ("agent." + path[len("agent_runner."):], path)
+    return (path,)
+
+
+def _has_path(config, path):
+    try:
+        get_path(config, path)
+        return True
+    except (KeyError, TypeError):
+        return False
+
+
+def native_config_path(config, path):
+    """返回配置对象中实际存在的等价字段路径；4.30 用 agent，4.29 用 agent_runner。"""
+    candidates = _native_paths(path)
+    if len(candidates) == 1:
+        return candidates[0]
+    for candidate in candidates:
+        if _has_path(config, candidate):
+            return candidate
+    return candidates[0]
+
+
+def get_native_value(config, path):
+    """读取 4.30 的 agent.config.* 或 4.29 的 agent_runner.config.* 字段。"""
+    for candidate in _native_paths(path):
+        try:
+            return get_path(config, candidate)
+        except (KeyError, TypeError):
+            continue
+    raise KeyError(path)
+
+
+def native_agent_section(config):
+    """返回 4.30 的 agent 段或 4.29 的 agent_runner 段。"""
+    if isinstance(config, dict):
+        section = config.get("agent")
+        if isinstance(section, dict):
+            return section
+        section = config.get("agent_runner")
+        if isinstance(section, dict):
+            return section
+    return {}
+
+
+def native_agent_runtime(config):
+    """4.30.x 用 agent.runtime，4.29.x 用 agent_runner.runner_type。"""
+    section = native_agent_section(config)
+    runtime = section.get("runtime")
+    if isinstance(runtime, str):
+        return runtime
+    runner_type = section.get("runner_type")
+    return runner_type if isinstance(runner_type, str) else ""
+
+
+def native_local_runner(config):
+    """宿主内建 Agent 在 4.30 叫 astrbot，在 4.29 叫 local。"""
+    return native_agent_runtime(config) in {"astrbot", "local"}
+
+
+def persona_resolver_legacy(resolver):
+    """判断人格解析器是否仍是 4.29 的 4 参数/4 元组形态。"""
+    marker = getattr(resolver, "_livinghello_persona_legacy", None)
+    if isinstance(marker, bool):
+        return marker
+    try:
+        parameters = inspect.signature(resolver).parameters
+    except (TypeError, ValueError):
+        return False
+    return any(name in parameters for name in ("conversation_persona_id", "provider_settings"))
+
+
+def resolve_persona(manager, *, umo, conversation_persona_id=None, platform_name=""):
+    """按宿主签名调用人格解析器；返回宿主原始结果（可能为 awaitable）。"""
+    resolver = getattr(manager, "resolve_selected_persona", None)
+    if not callable(resolver):
+        raise AttributeError("resolve_selected_persona")
+    if persona_resolver_legacy(resolver):
+        return resolver(umo=umo, conversation_persona_id=conversation_persona_id,
+                        platform_name=platform_name)
+    return resolver(umo=umo, platform_name=platform_name)
+
+
+def persona_result(result):
+    """把 4.29 的 4 元组和 4.30 的 3 元组统一成 (id, persona, special)。"""
+    if isinstance(result, (tuple, list)) and len(result) >= 3:
+        return result[0], result[1], bool(result[-1])
+    return None, None, False
+
+
 def route_main_provider_id(context, umo):
     """读取目标会话生效的主对话模型，不使用控制台当前选中的配置。"""
     config = context.get_config(umo)
-    if config["agent_runner"]["runner_type"] != "local":
+    if not native_local_runner(config):
         return ""  # 其他运行器没有「主对话模型」这一设置。
-    value = get_path(config, FIELDS["provider_id"][0])
+    value = get_native_value(config, FIELDS["provider_id"][0])
     if not isinstance(value, str):
         raise ValueError("invalid native main provider id")
     return value if value.strip() else ""
@@ -124,13 +218,13 @@ class NativeSettings(NativeReply):
     def read(self, config_id="default"):
         result = super().read(config_id)
         config = self.manager().confs[config_id]
-        local = config.get("agent_runner", {}).get("runner_type") == "local"
+        local = native_local_runner(config)
         data, fields = {}, []
         for key, (path, group, title, kind, help_text) in FIELDS.items():
             if path.startswith("agent_runner.") and not local:
                 continue
             try:
-                data[key] = get_path(config, path)
+                data[key] = get_native_value(config, path)
             except KeyError:
                 continue
             fields.append(dict(key=key, group=group, title=title, kind=kind, help=help_text))
@@ -149,7 +243,7 @@ class NativeSettings(NativeReply):
         """
         config = self.manager().get_conf(umo)
         try:
-            value = get_path(config, FIELDS["persona_id"][0])
+            value = get_native_value(config, FIELDS["persona_id"][0])
         except (KeyError, TypeError):
             return None
         return value if isinstance(value, str) and value.strip() else None
@@ -161,19 +255,36 @@ class NativeSettings(NativeReply):
             return
         # 清除已停用实例的包装，重载不会形成多层选择器。
         original = getattr(resolver, "__dict__", {}).get("_livinghello_original", resolver)
-        async def selected(*, umo, conversation_persona_id, platform_name, provider_settings=None):
+        # 4.29.x：四个关键字参数、返回四元组；4.30.x：只收 umo/platform_name、返回三元组。
+        # 按宿主实际签名适配，不能只保留任一版，否则另一版的主对话会整体失败。
+        legacy = persona_resolver_legacy(original)
+        unset = object()
+
+        async def selected(*, umo, platform_name, conversation_persona_id=unset,
+                           provider_settings=unset):
             pid = self.fixed_persona_id(umo)
+            # 部分宿主替身/包装没有稳定签名；调用方显式传旧参数时仍按四元组返回。
+            call_legacy = (legacy or conversation_persona_id is not unset
+                           or provider_settings is not unset)
             if pid is None:
-                return await original(umo=umo, conversation_persona_id=conversation_persona_id,
-                                      platform_name=platform_name, provider_settings=provider_settings)
+                if legacy:
+                    return await original(
+                        umo=umo,
+                        conversation_persona_id=(None if conversation_persona_id is unset
+                                                 else conversation_persona_id),
+                        platform_name=platform_name,
+                        provider_settings=(None if provider_settings is unset
+                                           else provider_settings))
+                return await original(umo=umo, platform_name=platform_name)
             if pid == "[%None]":
-                return pid, None, pid, False
+                return (pid, None, pid, False) if call_legacy else (pid, None, False)
             persona = next((p for p in manager.personas_v3 if p["name"] == pid), None)
             if persona is None:
                 # 固定人格丢失时明确报错，防止无声切换到会话旧人格。
                 raise NativeReplyError("固定人格不存在，请在原生设置中重新选择人格", 503)
-            return pid, persona, pid, False
+            return (pid, persona, pid, False) if call_legacy else (pid, persona, False)
         selected._livinghello_original = original
+        selected._livinghello_persona_legacy = legacy
         self._original, self._wrapper = original, selected
         manager.resolve_selected_persona = selected
 
@@ -217,12 +328,12 @@ class NativeSettings(NativeReply):
     def _persist_fields(self, config, patch):
         disk = json.loads(Path(config.config_path).read_text(encoding="utf-8-sig"))
         for key, value in patch.items():
-            put_path(disk, FIELDS[key][0], value)
+            put_path(disk, native_config_path(disk, FIELDS[key][0]), value)
         _, save_revision = config._prepare_config_snapshot(None)
         if not config._write_config_snapshot(disk, save_revision, 2):
             raise RuntimeError("原生配置保存版本已被替代")
         for key, value in patch.items():
-            put_path(config, FIELDS[key][0], value)
+            put_path(config, native_config_path(config, FIELDS[key][0]), value)
 
     async def save(self, request, body, providers):
         if not isinstance(body, dict) or set(body) - {"config_id", "expected_revision", "values"}:
@@ -237,7 +348,7 @@ class NativeSettings(NativeReply):
             config = self.manager().confs[config_id]
             try:
                 disk = json.loads(Path(config.config_path).read_text(encoding="utf-8-sig"))
-                if any(get_path(disk, FIELDS[key][0]) != current["values"][key] for key in patch):
+                if any(get_native_value(disk, FIELDS[key][0]) != current["values"][key] for key in patch):
                     raise NativeReplyError("运行与磁盘设置不一致，请重新读取", 409)
             except NativeReplyError:
                 raise
@@ -247,13 +358,13 @@ class NativeSettings(NativeReply):
             try:
                 self._persist_fields(config, patch)
                 await svc.core_lifecycle.reload_pipeline_scheduler(config_id)
-                if any(get_path(config, FIELDS[key][0]) != value for key, value in patch.items()):
+                if any(get_native_value(config, FIELDS[key][0]) != value for key, value in patch.items()):
                     raise RuntimeError("原生设置生效校验失败")
             except Exception as exc:
                 try:
                     # 异步刷新期间若其他写入者更改了本字段，不能回退覆盖对方修改。
                     latest = json.loads(Path(config.config_path).read_text(encoding="utf-8-sig"))
-                    if any(get_path(latest, FIELDS[key][0]) not in (value, before[key])
+                    if any(get_native_value(latest, FIELDS[key][0]) not in (value, before[key])
                            for key, value in patch.items()):
                         raise RuntimeError("原生设置发生并行修改")
                     self._persist_fields(config, before)

@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import unittest
 import threading
 
-from integrations.guard_native_settings import NativeSettings
+from integrations.guard_native_settings import NativeSettings, route_main_provider_id
 from reply.guard_native_reply import NativeReplyError
 import test_native_reply as fixture
 
@@ -47,7 +47,9 @@ class NativeSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.persona_mgr = SimpleNamespace(personas_v3=[dict(name="persona-a", system_prompt="A"),
             dict(name="persona-b", system_prompt="B")], resolve_selected_persona=self.resolver)
         self.mgr.get_conf = lambda umo: self.mgr.confs["other" if umo == "other" else "default"]
-        self.context = SimpleNamespace(astrbot_config_mgr=self.mgr, persona_manager=self.persona_mgr)
+        self.context = SimpleNamespace(astrbot_config_mgr=self.mgr,
+                                       get_config=lambda umo: self.mgr.get_conf(umo),
+                                       persona_manager=self.persona_mgr)
         self.plugin = SimpleNamespace(context=self.context, data_dir=Path(self.folder.name), logger=logging.getLogger())
         self.settings = NativeSettings(self.plugin, self.bridge)
         self.settings.install()
@@ -126,6 +128,77 @@ class NativeSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.resolve())[:1], ("persona-a",))
         replacement.close()
         self.assertIs(self.persona_mgr.resolve_selected_persona,self.resolver)
+
+    async def test_persona_wrapper_keeps_legacy_four_argument_shape(self):
+        self.settings.close()
+        async def legacy(*, umo, conversation_persona_id, platform_name, provider_settings=None):
+            self.assertEqual((umo, conversation_persona_id, platform_name, provider_settings),
+                             ("default", "conversation-old", "webchat", {}))
+            return "conversation-old", {}, None, False
+        self.persona_mgr.resolve_selected_persona = legacy
+        self.settings = NativeSettings(self.plugin, self.bridge)
+        self.settings.install()
+        self.assertEqual(
+            await self.persona_mgr.resolve_selected_persona(
+                umo="default", conversation_persona_id="conversation-old",
+                platform_name="webchat", provider_settings={}),
+            ("persona-a", {"name": "persona-a", "system_prompt": "A"}, "persona-a", False))
+        self.conf["agent_runner"]["config"]["persona"]["persona_id"] = "[%None]"
+        self.assertEqual(
+            await self.persona_mgr.resolve_selected_persona(
+                umo="default", conversation_persona_id="conversation-old",
+                platform_name="webchat", provider_settings={}),
+            ("[%None]", None, "[%None]", False))
+
+    async def test_persona_wrapper_adapts_430_two_argument_three_tuple_shape(self):
+        self.settings.close()
+        async def modern(*, umo, platform_name):
+            self.assertEqual((umo, platform_name), ("default", "webchat"))
+            return "conversation-old", {}, False
+        self.persona_mgr.resolve_selected_persona = modern
+        self.settings = NativeSettings(self.plugin, self.bridge)
+        self.settings.install()
+        self.assertEqual(
+            await self.persona_mgr.resolve_selected_persona(umo="default", platform_name="webchat"),
+            ("persona-a", {"name": "persona-a", "system_prompt": "A"}, False))
+        self.conf["agent_runner"]["config"]["persona"]["persona_id"] = "[%None]"
+        self.assertEqual(
+            await self.persona_mgr.resolve_selected_persona(umo="default", platform_name="webchat"),
+            ("[%None]", None, False))
+
+    async def test_430_agent_section_reads_routes_and_saves(self):
+        self.conf.pop("agent_runner")
+        self.conf["agent"] = dict(runtime="astrbot", config=dict(
+            model=dict(provider_id="chat-b", fallback_provider_ids=[], request_max_retries=3),
+            persona=dict(persona_id="persona-b")))
+        self.conf.save_config()
+        self.assertEqual(route_main_provider_id(self.context, "default"), "chat-b")
+        self.assertEqual(self.settings.fixed_persona_id("default"), "persona-b")
+        values = self.settings.read()["values"]
+        self.assertEqual(values["provider_id"], "chat-b")
+        self.assertEqual(values["persona_id"], "persona-b")
+        saved = await self.settings.save(self.request, self.settings_body(
+            provider_id="chat-a", persona_id="persona-a"), self.providers)
+        self.assertEqual(saved["values"]["provider_id"], "chat-a")
+        self.assertEqual(self.conf["agent"]["config"]["model"]["provider_id"], "chat-a")
+        self.assertEqual(self.conf["agent"]["config"]["persona"]["persona_id"], "persona-a")
+        self.assertNotIn("agent_runner", self.conf)
+        disk = json.loads(Path(self.conf.config_path).read_text(encoding="utf-8-sig"))
+        self.assertEqual(disk["agent"]["config"]["model"]["provider_id"], "chat-a")
+        self.assertNotIn("agent_runner", disk)
+
+    async def test_430_external_runtime_hides_and_rejects_main_model_fields(self):
+        self.conf.pop("agent_runner")
+        self.conf["agent"] = dict(runtime="dify", config={"persona_id": "persona-b"})
+        self.conf.save_config()
+        self.assertEqual(route_main_provider_id(self.context, "default"), "")
+        self.assertNotIn("provider_id", self.settings.read()["values"])
+        with self.assertRaises(NativeReplyError):
+            await self.settings.save(self.request, self.settings_body(provider_id="chat-a"), self.providers)
+
+    def test_legacy_agent_runner_route_and_persona_still_work(self):
+        self.assertEqual(route_main_provider_id(self.context, "default"), "chat-a")
+        self.assertEqual(self.settings.fixed_persona_id("default"), "persona-a")
 
     async def test_manual_change_and_none_are_explicit(self):
         await self.settings.save(self.request,self.settings_body(persona_id="persona-a"),self.providers)
