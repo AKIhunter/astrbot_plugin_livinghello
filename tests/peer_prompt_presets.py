@@ -264,17 +264,23 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(schema["prompt_image_description_text"]["default"], prompt.IMAGE_DESCRIPTION)
         self.assertEqual(schema["prompt_image_prepared_text"]["default"], prompt.IMAGE_PREPARED)
 
-    def test_character_card_and_body_only_prompt_structure(self):
-        from images.guard_image_contract import IMAGE_CHARACTER_CARD
-        self.assertIn("你是「恰比」22岁人类女大学生", IMAGE_CHARACTER_CARD)
-        self.assertIn("人类的耳朵", IMAGE_CHARACTER_CARD)
-        self.assertIn("一对白龙犄角", IMAGE_CHARACTER_CARD)
-        self.assertNotIn("不要鱼鳍", IMAGE_CHARACTER_CARD)
+    def test_character_card_comes_from_user_sources(self):
+        from images.guard_image_contract import extract_character_card
+        card = extract_character_card(
+            "你是「阿岚」，22岁大学生。你说话简洁，不主动加班。"
+            "外貌：黑色短发、绿色眼睛，常穿白衬衫。喜欢雨天。")
+        self.assertIn("黑色短发", card)
+        self.assertIn("绿色眼睛", card)
+        self.assertIn("白衬衫", card)
+        self.assertNotIn("不主动加班", card)
+        self.assertNotIn("喜欢雨天", card)
+        self.assertEqual(extract_character_card(""), "")
         self.assertIn("只写本轮的动作、穿搭、场景和镜头", prompt.IMAGE_CONTRACT)
         self.assertIn("角色/自拍类", prompt.IMAGE_CONTRACT)
-        self.assertIn("不要重复人物外貌", prompt.IMAGE_CONTRACT)
-        self.assertIn("系统固定补充", prompt.IMAGE_DESCRIPTION)
-        self.assertIn("不要重复", prompt.IMAGE_DESCRIPTION)
+        self.assertIn("用户角色卡或当前会话人格", prompt.IMAGE_CONTRACT)
+        self.assertIn("没有配置时不补充", prompt.IMAGE_CONTRACT)
+        self.assertIn("用户角色卡或当前会话人格", prompt.IMAGE_DESCRIPTION)
+        self.assertIn("不要重复人物外貌", prompt.IMAGE_DESCRIPTION)
 
     def test_previous_image_order_default_migrates_without_count_cap(self):
         import hashlib

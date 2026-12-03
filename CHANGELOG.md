@@ -14,9 +14,14 @@
 - 删除无现役调用方的旧外部打分入口；测试、页面示例和文档中的旧插件名同步清理。
 - LH 恢复契约仍为 `livinghello.classifier-recovery.v1`，消息名单仍为 `livinghello.message-policy.v1`，本次不改变契约语义。
 
+### 角色卡来源
+
+- 删除内置个人角色卡与专有触发词；角色/自拍类生图改用 `image_generation.json` 的 `character_card`，留空时读取当前会话人格外貌原文，两者都没有时不注入角色卡。
+- 旧配置升级后内置卡不再生效；旧版默认提示词逐字一致时自动迁移到新默认，手写提示词保持原样；部署只替换代码，不覆盖数据目录中的 `image_generation.json`、`image_prompt_rules.json`、`astrbot_plugin_LivingHello_config.json` 等配置、映射表和用户数据。
+
 ### ✅ 验证
 
-- 官方全量 1,407 项：0 失败、0 错误、41 跳过；跨插件 `peer_prompt_presets` 136 项通过。
+- 官方全量 1,411 项：0 失败、0 错误、41 跳过；含跨插件 `peer_prompt_presets`。
 - 父 commit 8da06e3 的官方全量 1,272 项与跨插件 130 项均为 0 失败；本次新增覆盖 5 项且无新增失败。
 
 ## 2.11.15 - 2026-12-02

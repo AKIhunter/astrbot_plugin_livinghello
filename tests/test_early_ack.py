@@ -35,20 +35,20 @@ class EarlyAckTest(unittest.IsolatedAsyncioTestCase):
     async def test_name_call_with_fragments_arms_early_ack(self):
         provider = FakeProvider("不应触发参与判定")
         guard = plugin(gate_config(
-            bot_names=["恰比姐"],
+            bot_names=["助手"],
             reply_early_ack_texts=["我看看"],
             reply_early_ack_seconds=0.001,
             reply_early_ack_cooldown_seconds=0,
         ), provider)
         guard.context.send_message = send = AsyncMock()
-        event = GateEvent(text="恰比姐在吗")
+        event = GateEvent(text="助手在吗")
         event.is_at_or_wake_command = True
-        event.set_extra("_livinghello_fragments", [fragment("恰比姐在吗")])
+        event.set_extra("_livinghello_fragments", [fragment("助手在吗")])
         req = SimpleNamespace(extra_user_content_parts=[], contexts=[])
 
         await guard.guard_llm_request(event, req)
 
-        self.assertTrue(guard._starts_with_bot_name("恰比姐在吗"))
+        self.assertTrue(guard._starts_with_bot_name("助手在吗"))
         self.assertFalse(event.stopped)
         self.assertEqual(provider.calls, 0)
         self.assertEqual(guard.engine.log.recent(1)[0]["reason"], "wake")
@@ -60,15 +60,15 @@ class EarlyAckTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_name_call_with_fragments_respects_group_cooldown(self):
         guard = plugin(gate_config(
-            bot_names=["恰比姐"],
+            bot_names=["助手"],
             reply_early_ack_seconds=0.001,
             reply_early_ack_cooldown_seconds=3600,
         ))
         guard.context.send_message = AsyncMock()
         guard.early_ack_at["1001"] = time.monotonic() - 3599
-        event = GateEvent(text="恰比姐在吗")
+        event = GateEvent(text="助手在吗")
         event.is_at_or_wake_command = True
-        event.set_extra("_livinghello_fragments", [fragment("恰比姐在吗")])
+        event.set_extra("_livinghello_fragments", [fragment("助手在吗")])
         req = SimpleNamespace(extra_user_content_parts=[], contexts=[])
 
         await guard.guard_llm_request(event, req)

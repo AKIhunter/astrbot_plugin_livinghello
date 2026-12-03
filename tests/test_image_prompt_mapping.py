@@ -8,11 +8,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from images.guard_image_contract import IMAGE_CHARACTER_CARD
 from images.guard_image_prompt import ImagePromptMapping, PromptReviewError, substitutions
 from images.guard_image_settings import DEFAULTS, ImageSettings
 from reply.guard_native_reply import NativeReplyError
-from test_image_generation import Event
+from test_image_generation import Event, TEST_CARD
 
 
 class MappingTests(unittest.TestCase):
@@ -341,18 +340,21 @@ class MappingGenerationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_style_is_appended_fully_without_truncation(self):
         self.service.values["style_prompt"] = "风" * 1000
+        self.service.values["character_card"] = TEST_CARD
         event = Event()
-        await self.service.generate(event, "恰比" + "猫" * 500, _execute=True)
+        prompt = "自拍" + "猫" * 500
+        await self.service.generate(event, prompt, _execute=True)
         guarded = event.get_extra("_livinghello_prompt_guard")
-        self.assertTrue(guarded["styled_prompt"].startswith(IMAGE_CHARACTER_CARD + "\n"))
-        self.assertIn("恰比" + "猫" * 500, guarded["styled_prompt"])
+        self.assertTrue(guarded["styled_prompt"].startswith(TEST_CARD + "\n"))
+        self.assertIn(prompt, guarded["styled_prompt"])
         self.assertTrue(guarded["styled_prompt"].endswith("\n" + "风" * 1000))
         self.assertGreater(len(guarded["styled_prompt"]), 1500)
         self.assertEqual(guarded["style_len"], 1000)
 
     async def test_trace_lengths_use_full_style_and_card(self):
         self.service.values["style_prompt"] = "风" * 1000
-        prompt = "恰比" + "猫" * 500
+        self.service.values["character_card"] = TEST_CARD
+        prompt = "自拍" + "猫" * 500
         event = Event()
         with patch("images.guard_image_settings.emit") as trace:
             await self.service.generate(event, prompt, _execute=True)
@@ -361,7 +363,7 @@ class MappingGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(entries), 1)
         guarded = event.get_extra("_livinghello_prompt_guard")
         self.assertEqual({k: entries[0][k] for k in ("desc_len", "card_len", "style_len", "time_len")},
-                         {"desc_len": len(prompt), "card_len": len(IMAGE_CHARACTER_CARD),
+                         {"desc_len": len(prompt), "card_len": len(TEST_CARD),
                           "style_len": 1000, "time_len": 0})
         self.assertEqual(entries[0]["total_len"], len(guarded["styled_prompt"]))
 
