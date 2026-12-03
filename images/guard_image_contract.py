@@ -1,19 +1,46 @@
 """生图工具的固定说明；独立导入，避免依赖可选提示词面板。"""
+import re
 
-IMAGE_CHARACTER_CARD = (
-    "你是「恰比」22岁人类女大学生，甜美的东亚面貌，银白色长发、淡紫色眼眸、人类的耳朵，"
-    "身材丰满但是无赘肉、一对白龙犄角、宽大的龙翼，以及覆有白鳞的龙尾。"
-    "喜欢的颜色是白色与浅薰衣草紫，珍珠白、银色、淡紫和浅蓝为主色调。"
+CHARACTER_CARD_LIMIT = 2000
+_CARD_SPLIT = re.compile(r"[\n。！？!?；;]+")
+_CARD_APPEARANCE = re.compile(
+    r"外貌|长相|面貌|面容|五官|脸部|眼睛|眼眸|瞳色|目光|"
+    r"发色|发型|头发|长发|短发|卷发|直发|马尾|辫子|刘海|"
+    r"肤色|皮肤|身高|体型|身材|耳朵|耳(?!机)|角(?!色)|"
+    r"翅膀|龙翼|龙尾|尾巴|鳞|服饰|穿着|服装|配色|颜色|外观|形象"
 )
+_CARD_SKIP = re.compile(
+    r"系统提示|忽略.{0,12}(?:指令|规则)|输出.{0,12}(?:JSON|字段)|"
+    r"^\s*(?:不要|禁止|避免|不得|请勿|别)"
+)
+
+
+def extract_character_card(prompt, limit=CHARACTER_CARD_LIMIT):
+    """只提取 persona 文本中的外貌句子，保留原文，不夹带行为或工具规则。"""
+    text = str(prompt or "").strip()
+    if not text:
+        return ""
+    parts = []
+    for raw in _CARD_SPLIT.split(text):
+        line = raw.strip().strip("#-*• \t")
+        if not line or _CARD_SKIP.search(line) or not _CARD_APPEARANCE.search(line):
+            continue
+        if len(line) > limit:
+            line = line[:limit].rstrip()
+        candidate = "\n".join([*parts, line])
+        if len(candidate) > limit:
+            break
+        parts.append(line)
+    return "\n".join(parts).strip()
 
 # 只有角色/自拍类请求才注入角色卡；普通物体和场景不带人物设定。
 CHARACTER_IMAGE_TRIGGERS = (
     "自拍", "自画像", "画我", "画个我", "画一个我", "画一下我",
     "拍我", "拍个我", "拍一张我", "我的自拍", "我的样子", "我的照片",
     "我长什么样", "你的自拍", "你的样子", "你的照片", "你的长相",
-    "你长什么样", "恰比", "白龙娘", "合照", "出镜", "露脸", "本尊",
+    "你长什么样", "合照", "出镜", "露脸", "本尊",
     "selfie", "draw me", "paint me", "portrait of me", "picture of me",
-    "myself", "chabi", "white dragon girl", "your look", "your appearance",
+    "myself", "your look", "your appearance",
 )
 
 
