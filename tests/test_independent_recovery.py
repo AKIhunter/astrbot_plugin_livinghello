@@ -3,15 +3,33 @@ import asyncio
 from pathlib import Path
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from gate.guard_classifier_outage import BackfillStatus, OutageState
-from gate.guard_recovery_replay import KEY
+from gate.guard_recovery_replay import KEY, pipeline_context_extra
 import test_classifier_outage_flow as recovery_fixtures
 from test_reply_delivery import Event
 
 
 class IndependentRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def test_pipeline_context_adapts_430_agent_runtimes_only(self):
+        class LegacyPipelineContext:
+            def __init__(self, config, manager, config_id, db=None):
+                pass
+
+        class ModernPipelineContext:
+            def __init__(self, config, manager, config_id, db=None, agent_runtimes=None):
+                pass
+
+        runtimes = {"astrbot": object()}
+        context = SimpleNamespace(agent=SimpleNamespace(_runtimes=runtimes))
+        self.assertEqual(pipeline_context_extra(context, LegacyPipelineContext), {})
+        self.assertEqual(pipeline_context_extra(context, ModernPipelineContext),
+                         {"agent_runtimes": runtimes})
+        self.assertEqual(pipeline_context_extra(SimpleNamespace(), ModernPipelineContext),
+                         {"agent_runtimes": {}})
+
     def ready(self):
         self.guard, self.outage_event, self.work = recovery_fixtures.ClassifierRecoveryCallbackTests.ready(
             self, sessions=("1001",))

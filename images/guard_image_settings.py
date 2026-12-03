@@ -29,6 +29,7 @@ try:
     from ..observability.guard_request_trace import emit, TRACE_KEY, touch
     from ..reply.guard_reply_health import report_model_fault
     from ..integrations.guard_livingemotion import image_permission, image_followup, image_prompt_retry_ready, image_result
+    from ..integrations.guard_native_settings import persona_result, resolve_persona
     from .guard_image_contract import extract_character_card, is_character_image_request
     from .guard_image_failure import describe_failure, http_failure, payload_failure, REASONS
     from .guard_image_delivery import send_event_image
@@ -42,6 +43,7 @@ except ImportError:
     from observability.guard_request_trace import emit, TRACE_KEY, touch
     from reply.guard_reply_health import report_model_fault
     from integrations.guard_livingemotion import image_permission, image_followup, image_prompt_retry_ready, image_result
+    from integrations.guard_native_settings import persona_result, resolve_persona
     from images.guard_image_contract import extract_character_card, is_character_image_request
     from images.guard_image_failure import describe_failure, http_failure, payload_failure, REASONS
     from images.guard_image_delivery import send_event_image
@@ -656,9 +658,10 @@ class ImageSettings:
             conversations = self.context.conversation_manager
             cid = await conversations.get_curr_conversation_id(route)
             conv = await conversations.get_conversation(route, cid) if cid else None
-            pid, _, _, special = await self.context.persona_manager.resolve_selected_persona(
-                umo=route, conversation_persona_id=conv.persona_id if conv else None,
-                platform_name=getattr(getattr(event, "platform_meta", None), "name", ""))
+            pid, _, special = persona_result(await resolve_persona(
+                self.context.persona_manager, umo=route,
+                conversation_persona_id=conv.persona_id if conv else None,
+                platform_name=getattr(getattr(event, "platform_meta", None), "name", "")))
             event.set_extra("_livinghello_image_persona", pid if pid and not special else None)
         except Exception:
             event.set_extra("_livinghello_image_persona", None)
@@ -719,19 +722,16 @@ class ImageSettings:
                                 conversation = getter(route, cid)
                                 if inspect.isawaitable(conversation):
                                     conversation = await conversation
-                    resolver = getattr(manager, "resolve_selected_persona", None)
-                    if callable(resolver):
-                        result = resolver(
-                            umo=route,
-                            conversation_persona_id=(getattr(conversation, "persona_id", None)
-                                                      if conversation else None),
-                            platform_name=getattr(getattr(event, "platform_meta", None), "name", ""))
-                        if inspect.isawaitable(result):
-                            result = await result
-                        if isinstance(result, tuple) and len(result) > 1:
-                            pid, persona = result[0], result[1]
-                            if pid:
-                                event.set_extra("_livinghello_image_persona", pid)
+                    result = resolve_persona(
+                        manager, umo=route,
+                        conversation_persona_id=(getattr(conversation, "persona_id", None)
+                                                  if conversation else None),
+                        platform_name=getattr(getattr(event, "platform_meta", None), "name", ""))
+                    if inspect.isawaitable(result):
+                        result = await result
+                    pid, persona, _ = persona_result(result)
+                    if pid:
+                        event.set_extra("_livinghello_image_persona", pid)
                 if isinstance(persona, dict):
                     text = str(persona.get("prompt") or persona.get("system_prompt") or "")
                 elif persona is not None:

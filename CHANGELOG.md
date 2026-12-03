@@ -1,5 +1,19 @@
 # 更新日志
 
+## 2.11.17 - 2026-12-03
+
+### 🧩 宿主兼容
+
+- 同时兼容 AstrBot 4.29.x 与 4.30.x：`resolve_selected_persona` 包装按宿主实际签名适配，4.29 保持四参数/四元组，4.30 使用 `umo`/`platform_name` 两参数/三元组；固定人格、无人格和人格丢失报错行为不变。
+- 原生模型、人格与主模型路由同时读取 `agent_runner.config.*`（4.29）和 `agent.config.*`（4.30）；运行器判断同时接受 `agent_runner.runner_type == "local"` 与 `agent.runtime == "astrbot"`，保存时写回宿主实际使用的配置段。
+- 断线补答构造 `PipelineContext` 时检测宿主签名：4.30 传入从 `context.agent._runtimes` 取得的 `agent_runtimes`，4.29 保持原四参数构造。
+- 身份指纹和生图角色卡读取同步两版配置键与人格返回值；4.29.x 的调用形态保持可用。
+
+### ✅ 验证
+
+- 新增双版本人格签名/返回值、`agent`/`agent_runner` 配置键、身份指纹与 recovery 两版构造用例。
+- 全量离线回归通过；详见本轮执行记录。
+
 ## 2.11.16 - 2026-12-02
 
 ### 🧹 标点清理

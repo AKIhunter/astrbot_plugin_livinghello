@@ -20,10 +20,14 @@ def request_identity(plugin, event, request=None, *, include_system_prompt=True)
         if request is None:
             request = event.get_extra("_livinghello_provider_request")
         conversation = value(request, "conversation")
-        runner = config.get("agent_runner", {})
+        # 4.30.x 使用 agent.runtime，4.29.x 使用 agent_runner.runner_type。
+        runner = config.get("agent")
+        if not isinstance(runner, dict):
+            runner = config.get("agent_runner", {})
         settings = runner.get("config", {})
+        runtime = runner.get("runtime") or runner.get("runner_type")
         configured = (settings.get("persona", {}).get("persona_id")
-                      if runner.get("runner_type") == "local"
+                      if runtime in {"astrbot", "local"}
                       else settings.get("persona_id"))
         # 宿主构建请求时写入最终人格（含会话选择）；配置与人格正文也纳入
         # 指纹，避免同 ID 改正文、换原生配置或切会话后继续读旧证据。

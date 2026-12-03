@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | LivingHello 参数 | AstrBot 保存的本插件配置 | 本插件；已保存值优先于下表默认值 |
 | 原生模型、人格、语音、排版、分段 | 所选 AstrBot 原生配置 | 实际分配到该配置的会话 |
-| 固定人格 | 所选原生配置 agent_runner.config.persona.persona_id | 覆盖会话旧人格；旧 native_persona_pins.json 不再读取 |
+| 固定人格 | 所选原生配置 agent.config.persona.persona_id（4.29.x 为 agent_runner.config.persona.persona_id） | 覆盖会话旧人格；旧 native_persona_pins.json 不再读取 |
 | 独立AI生图 | 本插件 image_generation.json | 全插件能力，复用所选模型连接 |
 
 统一保存栏逐域返回结果，失败草稿保留。后端检查字段白名单、类型、范围和读取版本，共享保存锁，合并最新磁盘字段并刷新对应原生流水线。保存失败恢复本次触及字段及人格固定，不持久化运行时临时唤醒词或动态路由配置。选择原生配置只改变编辑目标；不替代 AstrBot 的会话分配。
@@ -371,7 +371,7 @@ XML 必须有 `m_resid/resid` 才能获取内部正文；缺失 ID 的预览只�
 
 ## AstrBot 原生字段
 
-这些字段读取所选原生配置的实际值，不在本插件 schema 中重新定义默认值。
+这些字段读取所选原生配置的实际值，不在本插件 schema 中重新定义默认值。4.29.x 使用 `agent_runner.config.*` 与 `agent_runner.runner_type == "local"`；4.30.x 的对应段为 `agent.config.*` 与 `agent.runtime == "astrbot"`，插件按宿主实际配置段读取并写回。
 
 | 控件键 | AstrBot 字段 | 用途 |
 | --- | --- | --- |

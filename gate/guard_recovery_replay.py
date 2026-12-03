@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import inspect
 from collections import OrderedDict
 
 try:
@@ -12,6 +13,18 @@ except ImportError:
 
 CONTRACT = "livinghello.classifier-recovery.v1"
 KEY = "_livinghello_classifier_recovery"
+
+
+def pipeline_context_extra(context, pipeline_context):
+    """4.30.x 的 PipelineContext 增加 agent_runtimes；4.29.x 保持四参数构造。"""
+    try:
+        parameters = inspect.signature(pipeline_context).parameters
+    except (TypeError, ValueError):
+        return {}
+    if "agent_runtimes" not in parameters:
+        return {}
+    runtimes = getattr(getattr(context, "agent", None), "_runtimes", None)
+    return {"agent_runtimes": runtimes if isinstance(runtimes, dict) else {}}
 
 
 class RecoveryReplay:
@@ -97,7 +110,8 @@ class RecoveryReplay:
         if not config.get("provider_settings", {}).get("enable", True):
             return False
         config_id = context.astrbot_config_mgr.get_conf_info(event.unified_msg_origin)["id"]
-        ctx = PipelineContext(config, manager, config_id, getattr(context, "_db", None))
+        ctx = PipelineContext(config, manager, config_id, getattr(context, "_db", None),
+                              **pipeline_context_extra(context, PipelineContext))
         scheduler = PipelineScheduler(ctx)
         scheduler.stages = [AgentRequestSubStage(), ResultDecorateStage(), RespondStage()]
         for stage in scheduler.stages:

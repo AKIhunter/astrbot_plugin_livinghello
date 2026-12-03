@@ -81,6 +81,14 @@ class EvidenceTests(unittest.TestCase):
                                 {"query": "Python字典"}, "应忽略")
         self.assertEqual(len(self.cache.rows), 0)
 
+    def test_agent_runtime_config_keys_feed_persona_identity(self):
+        self.config.pop("agent_runner")
+        self.config["agent"] = {"runtime": "astrbot",
+                                "config": {"persona": {"persona_id": "default"}}}
+        before = self.cache.scope(self.event)
+        self.config["agent"]["config"]["persona"]["persona_id"] = "other"
+        self.assertNotEqual(self.cache.scope(self.event), before)
+
     def test_mcp_content_and_bounded_retention(self):
         self.remember(SimpleNamespace(isError=False, content=[SimpleNamespace(text="官方文字")]))
         self.assertEqual(next(iter(self.cache.rows.values()))["text"], "官方文字")
