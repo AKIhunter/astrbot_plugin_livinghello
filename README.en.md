@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.30.2-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.19-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.20-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -114,6 +114,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.20** restores the AstrBot 4.30 cron marker: `AgentWakeupEvent(source=cron)` now backfills `cron_job` before ordinary message handling, so scheduled images, reply health and emotion bridging no longer miss the marker. AstrBot 4.29 `CronMessageEvent` and existing `cron_job` values are preserved, and ordinary messages are untouched. See the [changelog](CHANGELOG.md).
 
 **2.11.19** fixes group watermark supersede hitting explicit calls: ordinary group messages no longer cancel a pending @ or configured-name reply, while a new explicit call inside the window can still supersede it. Private-chat rules and defaults are unchanged. See the [changelog](CHANGELOG.md).
 

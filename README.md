@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.30.2-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.19-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.20-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,6 +129,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.20** 补齐 AstrBot 4.30 的 cron 标记：`AgentWakeupEvent(source=cron)` 在普通消息处理前回填 `cron_job`，定时生图、回复健康和情绪桥接不再因缺少标记而漏判；4.29 的 `CronMessageEvent` 与已有 `cron_job` 原样保留，普通消息不受影响。详见[更新日志](CHANGELOG.md)。
 
 **2.11.19** 修复群聊水位顶替误伤明确呼叫：普通群消息不再取消正在处理的 @ 或配置称呼回复，窗口内新的明确呼叫仍可顶替，私聊规则与默认配置不变。详见[更新日志](CHANGELOG.md)。
 

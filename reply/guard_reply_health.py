@@ -15,8 +15,10 @@ from astrbot.api.event import MessageChain
 from astrbot.api.message_components import At, Plain, Reply
 
 try:
+    from ..event_compat import is_cron_event as _is_cron_event
     from ..integrations.guard_tool_result import failed as tool_result_failed
 except ImportError:  # 兼容独立离线入口
+    from event_compat import is_cron_event as _is_cron_event
     from integrations.guard_tool_result import failed as tool_result_failed
 
 KEY = "_livinghello_reply_health"
@@ -273,11 +275,8 @@ def substantive(chain):
 
 
 def is_cron_event(event):
-    """宿主 CronMessageEvent 的平台名固定为 cron；只据此识别主动任务。"""
-    try:
-        return str(event.get_platform_name() or "") == "cron"
-    except Exception:
-        return False
+    """4.29 平台名 cron；4.30 认 AgentWakeupEvent(source=cron)，也认已补的 extra。"""
+    return _is_cron_event(event)
 
 
 def tool_result_text(tool_result):

@@ -1,6 +1,6 @@
 # 流程与集成说明
 
-面向希望理解执行链路的使用者和配套开发者。当前实现依据 [main.py](../main.py)、[gate/guard_engine.py](../gate/guard_engine.py) 及各 `guard_*` 模块。生图和回执部分于 2026-11-28 按 2.11.1 核对。完整白话分支见 [HTML 图解](flow/index.html)，四种接入组合见 [集成说明](integrations-and-flow.md)，历史反例见 [更新日志](../CHANGELOG.md)。钩子、缓存、超时或配套约定改变时更新；以下图不能代替部署状态验证。
+面向希望理解执行链路的使用者和配套开发者。当前实现依据 [main.py](../main.py)、[gate/guard_engine.py](../gate/guard_engine.py) 及各 `guard_*` 模块。生图、回执与 cron 标记部分于 2026-12-04 按 2.11.20 核对。完整白话分支见 [HTML 图解](flow/index.html)，四种接入组合见 [集成说明](integrations-and-flow.md)，历史反例见 [更新日志](../CHANGELOG.md)。钩子、缓存、超时或配套约定改变时更新；以下图不能代替部署状态验证。
 
 本地回复兜底每次调用读取LH的 `reply_primary_timeout_seconds`，缺项默认15秒，整数夹取至1–60秒。主模型在此时限内无有效输出时取消请求，复核既有保护后直接进入配置的回退模型；流式空心跳不延长等待，有效内容后保留从调用开始计算的60秒完成预算。回退模型维持60秒预算，工具步骤共享重试额度，已输出内容和已尝试发送不重放。[完整兜底链路](reply_fallback.md)。
 
@@ -11,11 +11,37 @@ OCR只提供文字证据，下载失败不猜画面。解码槽位随实际线�
 
 非流式正文先由 `deduplicate_before_decoration(priority=sys.maxsize)` 在外部装饰插件合并 Plain 前去重；比较键忽略聊天标点与空白，完整句边界允许句号位置变化。`recheck_before_send(priority=-sys.maxsize)` 保留最终分段，以包含 LE 追加的晚安；媒体和单份正文内部重复受原有保护。[去重链路](reply-merge-dedup.md)。
 
+## 定时唤醒标记
+
+2.11.20 起，`mark_cron_wakeup`（`priority=maxsize+50`）先于普通消息处理运行。AstrBot 4.30 的 `AgentWakeupEvent(source="cron")` 不带 `cron_job` extra，钩子用 `ensure_cron_marker` 从 `source_id` 或消息里的 `# CRON JOB CONTEXT` JSON 提取 `id`、`run_once`、`name`、`note`，只补真实字段，不编造业务数据。4.29 的 `CronMessageEvent` 和已有 `cron_job` 原样保留，普通消息不写入。OneBot 戳一戳不处理。
+
+```mermaid
+flowchart TD
+    W["4.30 AgentWakeupEvent(source=cron)<br/>或 4.29 CronMessageEvent"] --> K["mark_cron_wakeup<br/>priority = maxsize + 50"]
+    K --> P{"OneBot 戳一戳？"}
+    P -->|是| X["跳过，保持原事件"]
+    P -->|否| E{"已有 cron_job？"}
+    E -->|是| N["保留原标记<br/>4.29 行为不变"]
+    E -->|"否，且是 4.30 cron"| M["ensure_cron_marker<br/>从 source_id / CRON JOB CONTEXT 提取字段"]
+    E -->|"否，且非 cron"| X2["普通消息：不写入"]
+    M --> Q["进入普通消息处理链"]
+    N --> Q
+    X2 --> Q
+    Q --> T{"模型调用 livinghello_generate_image？"}
+    T -->|普通会话| G["按实时会话权限生图<br/>文生图 / 图生图"]
+    T -->|cron 会话| C["image_permission<br/>请求 LE get_action_policy"]
+    C --> R["LE registered_relationship<br/>source_contexts + 本地身份 + persona"]
+    R -->|allowed| I["deferred 生图 → 发送确认 → 记 1 条 sent"]
+    R -->|relationship_unavailable| D["统一拒绝文案<br/>不重试、不重复生图"]
+```
+
+没有 `cron_job` 时，LH 的 `image_permission` 不会向 LE 申请策略，`_current()` 因缺 `livingemotion:context` 返回空并拒绝生图。补齐标记后，LE 才能按已登记会话关系回填上下文。LE 只接受 `source_contexts` 中已登记、本地身份 revision 和当前 persona 都一致的会话；否则返回 `relationship_unavailable`，LH 不重试。G1b 用真实 4.30 cron 验证 `allowed=True`、生图 1 次、发送 1 张、无重复循环。
+
 ## 判定流程
 
 ```mermaid
 flowchart TD
-    A["原消息到达：按完整会话和用户登记"] --> B["续发重置安静期 / 收集合并输入"]
+    A0["事件到达：mark_cron_wakeup（maxsize+50）"] --> A["原消息到达：按完整会话和用户登记"] --> B["续发重置安静期 / 收集合并输入"]
     B --> C{"本地规则与唤醒路径"}
     C -->|只 @ 他人 / 长度 / 冷却 / 去重| S["静默；规则不调用模型"]
     C -->|原生 @ 当前机器人| G["进入主回复"]
@@ -75,7 +101,7 @@ flowchart TD
 
 工具从当前事件确定会话和参考图片，模型只能提供画面描述及是否使用本次图片，不能提交任意图片地址或本地路径。连接读取已注册原生提供者或多 API 路由的具体上游 client，模型名称可独立覆盖；不依赖 BiliBot。标准协议请求 `images/generations` 或 multipart `images/edits`；对话协议使用 `chat/completions` 的 image 模态。均只请求1张，响应图片需为PNG、JPEG或WebP且不超过10MiB。
 
-生图前 SQLite 事务暂时留位并保存请求散列；只有图片发送获确认才扣一次，失败、取消和未知均不计入已发送。QQ 私聊即时单图通过预检后同时启动承接和生图，文字回执、撤回、上下文和时效检查通过后才放行图片。明确拒收可重投原图，发送结果未知不盲目重发。旧记录和本日已确认计数在重载后保留。[工具回复流程](tool-turn-output.md)与[图片回执](image-delivery-receipts.md)记录具体边界。
+生图前 SQLite 事务暂时留位并保存请求散列；只有图片发送获确认才扣一次，失败、取消和未知均不计入已发送。QQ 私聊即时单图通过预检后同时启动承接和生图，文字回执、撤回、上下文和时效检查通过后才放行图片。明确拒收可重投原图，发送结果未知不盲目重发。旧记录和本日已确认计数在重载后保留。cron 会话调用生图时先经 `image_permission` 向 LE 申请关系许可；拒绝、不可用或结果未知都不重试，直接返回统一拒绝文案。[工具回复流程](tool-turn-output.md)与[图片回执](image-delivery-receipts.md)记录具体边界。
 
 `guard_image_failure` 提供受控类别，`guard_livingemotion.image_followup` 通过版本契约交接。
 `guard_image_prompt` 在扣额度前执行映射与长度校验，成功返回图片后记录局部词对。
@@ -162,7 +188,8 @@ LivingHello独立管理输入展开、参与判定和发送格式；人格使用
 AstrBot 请求钩子按优先级从高到低执行：
 
 ```text
-LH收到消息并登记原文
+LH mark_cron_wakeup（maxsize+50）为 4.30 cron 补齐 cron_job；普通消息和 4.29 原样通过
+  → LH收到消息并登记原文
   → LH独立展开引用、转发、卡片及媒体
   → AstrBot构建原生人格与会话请求
   → 可选LE/Memory钩子按各自开关提供背景

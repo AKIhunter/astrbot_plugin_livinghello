@@ -21,9 +21,9 @@ from astrbot.core.agent.message import TextPart
 from astrbot.core.platform.message_type import MessageType
 
 if __package__:
-    from .event_compat import set_extra as set_compat_extra
+    from .event_compat import ensure_cron_marker, set_extra as set_compat_extra
 else:
-    from event_compat import set_extra as set_compat_extra
+    from event_compat import ensure_cron_marker, set_extra as set_compat_extra
 
 if __package__:  # 作为插件包加载时走相对导入
     from .gate.guard_message_policy import MessagePolicy, event_source, HISTORY_CONTRACT
@@ -481,6 +481,13 @@ class Main(Star):
         # 新键归 LivingHello；set_compat_extra 会双写旧 _at_guard_delivery_blocked 一版，下一版删除。
         set_compat_extra(event, "_livinghello_delivery_blocked", reason)
         event.stop_event()
+
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=maxsize + 50)
+    async def mark_cron_wakeup(self, event: AstrMessageEvent):
+        """4.30 cron 唤醒在普通消息处理前补齐 cron_job，4.29 原样保留。"""
+        if self._is_onebot_poke(event):
+            return
+        ensure_cron_marker(event)
 
     @filter.event_message_type(filter.EventMessageType.ALL, priority=maxsize + 40)
     async def check_incoming_message_policy(self, event: AstrMessageEvent):
@@ -3385,9 +3392,8 @@ class Main(Star):
                              source="reasoning_diff", removed=_removed)
             except Exception as exc:
                 self.logger.warning("[LivingHello] reasoning 差分失败: %r", exc)
-            # 工具回合只剩一句短承接时不再按逗号切，避免口吃式多气泡。
-            self.segments.prepare(event, result, single_bubble=(
-                local is not None or bool(event.get_extra("_livinghello_tool_step_texts"))))
+            # 本地承接语由生图流程直接给出，仍按单气泡发送；工具回合按正文换行分段。
+            self.segments.prepare(event, result, single_bubble=local is not None)
             await self.expression.decorate(event, result)
             if local is not None:
                 local["rendered"] = reply_body(result.chain)

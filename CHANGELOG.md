@@ -1,5 +1,19 @@
 # 更新日志
 
+## 2.11.20 - 2026-12-04
+
+### 🐛 修复
+
+- AstrBot 4.30 的 `AgentWakeupEvent(source=cron)` 在普通消息处理前补回 `cron_job` 标记；定时生图、回复健康与情绪桥接不再因缺少标记而拒绝或漏判。
+- AstrBot 4.29 的 `CronMessageEvent`、已有 `cron_job` 与普通消息原样保留；不伪造业务字段，只从真实 wakeup 字段和 CRON JOB CONTEXT 读取。
+- 保留 2.11.19 的群聊水位修复，以及生产已有的单气泡热修。
+
+### ✅ 验证
+
+- 新增 cron 兼容测试：4.30 AgentWakeupEvent 补标记、4.29 旧标记保留、普通消息/非 cron wakeup 不加标记、重复调用不覆盖。
+- 新增真实 4.30 cron 生图桥接测试：预热 LE context 后生图策略放行；无标记时明确拒绝。
+- 全量离线回归、G1b 真实 4.30 cron 文本 + 生图复测。
+
 ## 2.11.19 - 2026-12-04
 
 ### 🐛 修复
