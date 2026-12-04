@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.30.2-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.17-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.19-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -114,6 +114,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.19** fixes group watermark supersede hitting explicit calls: ordinary group messages no longer cancel a pending @ or configured-name reply, while a new explicit call inside the window can still supersede it. Private-chat rules and defaults are unchanged. See the [changelog](CHANGELOG.md).
 
 **2.11.17** supports AstrBot 4.29.1–4.30.2: the persona resolver adapts to both the four-argument/four-tuple and two-argument/three-tuple host signatures; native model and persona settings read both `agent_runner.config.*` and `agent.config.*`, and runtime detection accepts both `runner_type == "local"` and `runtime == "astrbot"`; outage replay passes `agent_runtimes` only on hosts that require it. See the [changelog](CHANGELOG.md).
 

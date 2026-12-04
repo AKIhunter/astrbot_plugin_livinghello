@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.30.2-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.17-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.19-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,6 +129,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.19** 修复群聊水位顶替误伤明确呼叫：普通群消息不再取消正在处理的 @ 或配置称呼回复，窗口内新的明确呼叫仍可顶替，私聊规则与默认配置不变。详见[更新日志](CHANGELOG.md)。
 
 **2.11.17** 同时兼容 AstrBot 4.29.1–4.30.2：人格解析器按宿主签名适配四参数/四元组与两参数/三元组；原生模型、人格配置同时识别 `agent_runner.config.*` 和 `agent.config.*`，运行器同时识别 `runner_type == "local"` 与 `runtime == "astrbot"`；断线补答按宿主版本传入 `agent_runtimes`。详见[更新日志](CHANGELOG.md)。
 
