@@ -59,9 +59,9 @@ def _punct_pattern(chars):
 
 _CHAT_PUNCT = _punct_pattern(_DEFAULT_CHAT_PUNCT)
 
-# 整段气泡保留标点：代码、链接、场景动作、括号引用或多段长文。
+# 整段气泡保留标点：代码、链接、场景动作、括号/书名号或多段长文。
 _CODE_OR_LINK = re.compile(r"```|~~~|`[^`\n]+`|https?://\S+|www\.\S+", re.I)
-_SCENE_OR_BRACKET = re.compile(r"\*[^*\n]+\*|[（）()【】\[\]《》〈〉「」『』“”‘’]")
+_SCENE_OR_BRACKET = re.compile(r"\*[^*\n]+\*|[（）()【】\[\]《》〈〉]")
 
 
 def preserve_punctuation(text):

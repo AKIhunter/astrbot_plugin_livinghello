@@ -32,6 +32,56 @@ class PunctuationBubbleTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertTrue(preserve_punctuation(text))
 
+    def test_chinese_quotes_do_not_exempt_whole_bubble_but_brackets_still_do(self):
+        for text in ("他说“好，走吧。”", "她问：‘明天还来吗？’",
+                     "「重复。重复。」", "『已确认。』"):
+            with self.subTest(text=text):
+                self.assertFalse(preserve_punctuation(text))
+        for text in ("（笑着说，别闹。）", "(see, this)", "【说明，备注。】",
+                     "[note, here]", "《标题，副标题。》", "〈角度，标题。〉"):
+            with self.subTest(text=text):
+                self.assertTrue(preserve_punctuation(text))
+
+    def test_quote_exemption_removed_but_other_skip_rules_remain(self):
+        for text in ("看 “https://example.com/a，b。”",
+                     "“第一段。\n第二段。”",
+                     "“" + "很长的一段话。" * 20 + "”"):
+            with self.subTest(text=text):
+                self.assertTrue(preserve_punctuation(text))
+
+    def test_quote_bubble_is_cleaned_while_parenthesized_bubble_is_preserved(self):
+        native = {
+            "enable": True,
+            "only_llm_result": True,
+            "split_mode": "regex",
+            "regex": managed_regex(),
+            "split_words": [],
+            "content_cleanup_rule": "",
+        }
+        plugin = SimpleNamespace(
+            config={
+                "expression_takeover_enabled": True,
+                "expression_punct_cleanup": True,
+                "expression_punct_chars": "，。",
+                "expression_punct_space": "1",
+            },
+            context=SimpleNamespace(get_config=lambda _: {
+                "platform_settings": {"segmented_reply": native}}),
+        )
+        event = SimpleNamespace(unified_msg_origin="offline:test", get_extra=lambda *_: None)
+        result = SimpleNamespace(
+            chain=[Plain("他说“好，走吧。”后面还有一句。\n"
+                         "「重复。重复。」\n"
+                         "（笑着说，别闹。）")],
+            is_llm_result=lambda: True,
+        )
+        self.assertTrue(ReplySegments(plugin).prepare(event, result))
+        self.assertEqual([c.text for c in result.chain if isinstance(c, Plain)], [
+            "他说“好 走吧 ”后面还有一句",
+            "「重复 重复 」",
+            "（笑着说，别闹。）",
+        ])
+
 
 class PunctuationCharsTests(unittest.TestCase):
     def test_default_set_expands_rare_punctuation_and_excludes_technical_ascii(self):

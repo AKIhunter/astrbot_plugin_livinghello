@@ -10,6 +10,18 @@ try:
 except ImportError:  # 兼容插件现有单文件/顶层包测试入口。
     from reply.guard_prompt_injection import IMAGE_DESCRIPTION
 
+try:  # 4.30 cron 标记已由最早的事件入口补齐；工具侧保留直接调用时的兜底。
+    from ..event_compat import ensure_cron_marker, is_agent_wakeup_cron
+except ImportError:  # 兼容插件现有单文件/顶层包测试入口。
+    from event_compat import ensure_cron_marker, is_agent_wakeup_cron
+
+
+def _is_cron_context(event) -> bool:
+    """兼容旧 cron_job extra，并补齐 4.30 AgentWakeupEvent 的统一标记。"""
+    if ensure_cron_marker(event):
+        return True
+    return is_agent_wakeup_cron(event)
+
 
 @dataclass
 class GenerateImageTool(FunctionTool[AstrAgentContext]):
@@ -48,18 +60,19 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
                 return "缺少当前会话，不能生图或发送图片。"
         if not callable(getattr(node, "get_sender_id", None)) or self.service is None:
             return "缺少当前会话或生图能力。"
+        is_cron = _is_cron_context(node)
         pid = kwargs.get("promise_id")
         if pid is not None:
             if (not isinstance(pid, str) or not 1 <= len(pid) <= 128
                     or kwargs.get("followup_id") is not None
-                    or kwargs.get("use_reference", False) or node.get_extra("cron_job")):
+                    or kwargs.get("use_reference", False) or is_cron):
                 return "原图片事项参数无效；暂停项先按原规则恢复，不要绕过。"
         cached = node.get_extra("_livinghello_image_job")
         if cached and cached.get("promise_id") != pid:
             return "本轮已有另一张图片决定；这次事项未执行，不要声称已完成。"
         node.set_extra("_livinghello_requested_promise", pid)
         if kwargs.get("followup_id") is not None:
-            if kwargs.get("use_reference", False) or node.get_extra("cron_job"):
+            if kwargs.get("use_reference", False) or is_cron:
                 return "该待办需要用户新一轮调整文生图需求，不能用参考图或定时任务强行恢复。"
             try:
                 from ..integrations.guard_livingemotion import image_followup
@@ -71,7 +84,7 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
             if receipt and receipt.get("status") == "resumed":
                 return "已用用户调整后的画面恢复原待办，稍后由原任务交付，不要重复生图或新建承诺。"
             return "原待办没有恢复，需要明确调整画面，或先核对未知结果；不要再调用生图绕过。"
-        if node.get_extra("cron_job"):
+        if is_cron:
             # 定时主代理没有普通回复发送阶段，不能把图片挂着等 after-sent。
             if kwargs.get("use_reference", False):
                 return "定时生图没有本次用户参考图片，请使用文生图。"

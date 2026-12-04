@@ -4,9 +4,11 @@ import os
 from pathlib import Path
 import unittest
 from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
 
 from astrbot.api.message_components import Image, Plain
 from astrbot.core.agent.message import TextPart
+from astrbot.core.platform.message_type import MessageType
 
 from prompt_bundle import offer
 from reply import guard_prompt_injection as prompt
@@ -14,6 +16,8 @@ from reply.guard_native_reply import managed_regex
 from reply.guard_reply_merge import (deduplicate_text_chain, merge_text_parts,
                                      remove_tool_step_texts)
 from reply.guard_segments import ReplySegments
+from reply.guard_turn_output import LOCAL_REPLY
+from test_gate import plugin
 
 
 # 合成回放保留“相同首句、改写句、重复末段”结构，不发布真实聊天原文。
@@ -302,6 +306,117 @@ class SegmentMergeTests(unittest.TestCase):
             before = list(result.chain)
             self.assertFalse(ReplySegments(guard(**raw)).deduplicate(Event(), result))
             self.assertEqual(result.chain, before)
+
+
+class HookResult:
+    def __init__(self, text):
+        self.chain = [Plain(text)]
+
+    def is_llm_result(self):
+        return True
+
+
+class HookEvent:
+    unified_msg_origin = "offline:private:tool-turn"
+    message_obj = None
+
+    def __init__(self, result, **extra):
+        self.result = result
+        self.extra = {"_livinghello_reply_approved": True, **extra}
+        self.stopped = False
+
+    def get_result(self):
+        return self.result
+
+    def get_extra(self, key, default=None):
+        return self.extra.get(key, default)
+
+    def set_extra(self, key, value):
+        self.extra[key] = value
+
+    def get_message_type(self):
+        return MessageType.FRIEND_MESSAGE
+
+    def get_platform_name(self):
+        return "offline"
+
+    def get_group_id(self):
+        return ""
+
+    def get_sender_id(self):
+        return "tester"
+
+    def stop_event(self):
+        self.stopped = True
+
+
+class ToolTurnSegmentationTests(unittest.IsolatedAsyncioTestCase):
+    def guard(self, segments):
+        instance = plugin()
+        instance.config = {"expression_takeover_enabled": False,
+                           "expression_punct_cleanup": False}
+        instance.context = NS(get_config=lambda *_a, **_k: {
+            "platform_settings": {"segmented_reply": segments},
+            "provider_tts_settings": {"enable": False},
+        })
+        instance.segments = ReplySegments(instance)
+        instance.expression = NS(decorate=AsyncMock())
+        instance._delivery = lambda: NS(recalled=lambda _event: False,
+                                        arm=lambda *_args: None)
+        instance._reply_health = lambda: NS(
+            suppress_native_error=AsyncMock(return_value=False), arm=lambda *_args: None)
+        instance._policy_send_reason = lambda _event: ""
+        instance._applies_to_event = lambda _event: False
+        instance._judged_event = lambda _event: False
+        return instance
+
+    async def segment(self, text, *, tool_texts=None, local=None, segments=None):
+        segments = segments or {
+            "enable": True, "only_llm_result": True, "split_mode": "regex",
+            "regex": managed_regex(words_enabled=True),
+            "split_words": ["。", "？", "！", "~", "…"], "content_cleanup_rule": "",
+        }
+        result = HookResult(text)
+        extra = {}
+        if tool_texts is not None:
+            extra["_livinghello_tool_step_texts"] = tool_texts
+        if local is not None:
+            extra[LOCAL_REPLY] = local
+        await self.guard(segments).recheck_before_send(HookEvent(result, **extra))
+        return [component.text for component in result.chain if isinstance(component, Plain)]
+
+    async def test_tool_turn_follows_model_paragraphs(self):
+        bubbles = await self.segment("第一段。\n第二段。", tool_texts=["工具前的草稿。"])
+        self.assertEqual(bubbles, ["第一段。", "第二段。"])
+
+    async def test_short_tool_turn_two_paragraphs_still_split(self):
+        text = "好呀，我这就去看看现在的情况啦。\n马上回来把结果告诉你哦。"
+        self.assertEqual(len(text), 29)
+        bubbles = await self.segment(text, tool_texts=["工具前的草稿。"])
+        self.assertEqual(bubbles, text.split("\n"))
+
+    async def test_single_line_tool_continuation_stays_one_bubble(self):
+        bubbles = await self.segment("重新拍一张，给你。", tool_texts=["工具前的草稿。"])
+        self.assertEqual(bubbles, ["重新拍一张，给你。"])
+
+    async def test_long_tool_turn_keeps_all_paragraphs(self):
+        lines = [f"第{index:02d}段" + "内容" * 15 + "。" for index in range(1, 12)]
+        lines.append("第12段" + "内容" * 8 + "。")
+        self.assertEqual(len("".join(lines)), 406)
+        text = "\n".join(lines)
+        bubbles = await self.segment(text, tool_texts=["工具前的草稿。"])
+        self.assertEqual(bubbles, lines)
+
+    async def test_local_reply_still_forces_single_bubble(self):
+        text = "重新拍一张，给你。"
+        bubbles = await self.segment(
+            text, local={"text": text},
+            segments={
+                "enable": True, "only_llm_result": True, "split_mode": "regex",
+                "regex": managed_regex(words_enabled=True), "split_words": ["，"],
+                "content_cleanup_rule": "",
+            })
+        self.assertEqual(bubbles, [text])
 
 
 class ToolReplyPromptTests(unittest.TestCase):

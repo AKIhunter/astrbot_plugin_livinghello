@@ -1365,7 +1365,6 @@
     max_segments: {desc:"最多发送几段；0 表示不限，范围 0–20。",setup:"本页 → 原生分段回复；先开启分段回复。"},
     split_mode: {desc:"选择原生正则断句或分段词断句。管理模式下由上面的开关生成规则。",setup:"本页 → 原生分段回复 → 原生高级参数。"},
     regex: {desc:"AstrBot 原生正则断句规则。管理模式由开关生成，不显示此编辑项。",setup:"本页 → 原生分段回复 → 原生高级参数；仅正则模式生效。"},
-    words_count_threshold: {desc:"超过此字数时不使用原生规则拆分；0 不设此限制。",setup:"本页 → 原生分段回复 → 原生高级参数。"},
     content_cleanup_rule: {desc:"原生分段前使用的文本清理正则，留空不清理。",setup:"本页 → 原生分段回复 → 原生高级参数。"},
     streaming_response: {on:"使用 AstrBot 流式输出；实际发送仍受宿主、平台和 LE 工作模式约束。",
       off:"等主模型返回完整结果后处理回复。",setup:"本页 → 模型；分段方式在本页「原生分段回复」设置。"},
@@ -4078,7 +4077,7 @@
     })),
     {
       title:"原生分段回复",
-      items:NATIVE_FIELDS.map(([key,name])=>({key,name,...NATIVE_HELP[key]})),
+      items:NATIVE_FIELDS.map(([key,name])=>({key,name,...NATIVE_HELP[key],desc:NATIVE_HELP[key]?.desc || ""})),
     },
     {
       title:"原生模型、语音与排版",

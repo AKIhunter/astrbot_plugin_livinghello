@@ -38,6 +38,27 @@ class Event:
     def get_result(self):return self.result
 
 
+class CronMessageEvent(Event):
+    """4.29.1 cron event: cron_job arrives through the legacy extra."""
+
+
+class AgentWakeupEvent(Event):
+    """4.30.2 cron wakeup event: source=cron, no cron_job extra."""
+
+    def __init__(self, mid="cron:wakeup", source="cron", source_id="cron-job-1",
+                 prompt=None):
+        super().__init__(mid)
+        self.source = source
+        self.source_id = source_id
+        self.message_str = prompt or (
+            "<system_reminder>\n# CRON JOB CONTEXT\n"
+            "The following object describes the scheduled task that triggered you:\n"
+            '{"id": "cron-job-1", "name": "早八", "run_once": true, '
+            '"note": "早安并拍一张自拍"}\n'
+            "You are now responding to a scheduled task.\n</system_reminder>"
+        )
+
+
 class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.folder=TemporaryDirectory()
@@ -429,6 +450,64 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(event.get_extra("_livinghello_pending_image"))
         with self.service._connect() as db:
             self.assertEqual(db.execute("SELECT status FROM calls").fetchone()[0], "sent")
+
+    async def test_legacy_cron_message_event_with_extra_still_defers(self):
+        self.deferred_plugin()
+        from images.guard_image_tool import GenerateImageTool
+        tool = GenerateImageTool(service=self.service)
+        event = CronMessageEvent(mid="cron:legacy")
+        event.set_extra("cron_job", {"id": "legacy-job"})
+        result = await tool.call(SimpleNamespace(context=SimpleNamespace(event=event)), prompt="猫")
+        self.assertIn("图片已发送", result)
+        self.context.send_message.assert_awaited_once()
+
+    async def test_agent_wakeup_cron_without_extra_defers_and_builds_marker(self):
+        self.deferred_plugin()
+        from images.guard_image_tool import GenerateImageTool
+        tool = GenerateImageTool(service=self.service)
+        event = AgentWakeupEvent(mid="cron:wakeup")
+        result = await tool.call(
+            SimpleNamespace(context=SimpleNamespace(event=event)), prompt="猫")
+        self.assertIn("图片已发送", result)
+        self.assertEqual(event.get_extra("cron_job"),
+                         {"id": "cron-job-1", "run_once": True,
+                          "name": "早八", "note": "早安并拍一张自拍"})
+        self.context.send_message.assert_awaited_once()
+
+    async def test_agent_wakeup_non_cron_and_normal_message_do_not_defer(self):
+        from images.guard_image_tool import GenerateImageTool
+        tool = GenerateImageTool(service=self.service)
+        normal = Event(mid="normal:one")
+        with patch.object(self.service, "generate",
+                          AsyncMock(return_value="normal-path")) as generate:
+            result = await tool.call(
+                SimpleNamespace(context=SimpleNamespace(event=normal)), prompt="猫")
+        self.assertEqual(result, "normal-path")
+        generate.assert_awaited_once()
+        self.assertIsNone(normal.get_extra("cron_job"))
+        wakeup = AgentWakeupEvent(mid="plugin:wakeup", source="plugin")
+        with patch.object(self.service, "generate",
+                          AsyncMock(return_value="plugin-path")) as generate_wakeup:
+            result = await tool.call(
+                SimpleNamespace(context=SimpleNamespace(event=wakeup)), prompt="猫")
+        self.assertEqual(result, "plugin-path")
+        generate_wakeup.assert_awaited_once()
+        self.assertIsNone(wakeup.get_extra("cron_job"))
+
+    async def test_agent_wakeup_cron_marker_keeps_one_time_claim(self):
+        self.deferred_plugin()
+        from images.guard_image_tool import GenerateImageTool
+        tool = GenerateImageTool(service=self.service)
+        first = AgentWakeupEvent(mid="cron:first", source_id="durable-wakeup")
+        second = AgentWakeupEvent(mid="cron:second", source_id="durable-wakeup")
+        first_result = await tool.call(
+            SimpleNamespace(context=SimpleNamespace(event=first)), prompt="猫")
+        second_result = await tool.call(
+            SimpleNamespace(context=SimpleNamespace(event=second)), prompt="狗")
+        self.assertIn("图片已发送", first_result)
+        self.assertIn("未确认发送", second_result)
+        self.service._request.assert_awaited_once()
+        self.context.send_message.assert_awaited_once()
 
     async def test_cron_send_failure_cannot_retry_with_changed_prompt(self):
         self.deferred_plugin()

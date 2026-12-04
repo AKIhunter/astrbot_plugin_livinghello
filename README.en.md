@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.30.2-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.17-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.18-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 

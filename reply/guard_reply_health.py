@@ -19,6 +19,11 @@ try:
 except ImportError:  # 兼容独立离线入口
     from integrations.guard_tool_result import failed as tool_result_failed
 
+try:
+    from ..event_compat import is_cron_event as _is_cron_event
+except ImportError:  # 兼容独立离线入口
+    from event_compat import is_cron_event as _is_cron_event
+
 KEY = "_livinghello_reply_health"
 WINDOW = 600
 # 可单独勾选通知的模型；tts 由宿主执行，只能间接感知，默认不提醒。
@@ -273,11 +278,8 @@ def substantive(chain):
 
 
 def is_cron_event(event):
-    """宿主 CronMessageEvent 的平台名固定为 cron；只据此识别主动任务。"""
-    try:
-        return str(event.get_platform_name() or "") == "cron"
-    except Exception:
-        return False
+    """4.29 平台名 cron；4.30 认 AgentWakeupEvent(source=cron)，也认已补的 extra。"""
+    return _is_cron_event(event)
 
 
 def tool_result_text(tool_result):
