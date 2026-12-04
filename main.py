@@ -1436,7 +1436,7 @@ class Main(Star):
                 and not self._delivery().recalled(event)):
             if (event.get_message_type() == MessageType.GROUP_MESSAGE
                     and event.get_extra("_livinghello_recorded_at") is None):
-                # 收到即登记上下文版本，平台转发拉取不能延后新消息撤销旧回复。
+                # 收到即登记上下文版本，不等平台转发拉取。
                 self._record_incoming(event, self._group_key(event))
             claims_images = self._claims_image_understanding(event)
             if claims_images:
@@ -3741,26 +3741,27 @@ class Main(Star):
         job = event.get_extra("_livinghello_image_job")
         if job and job.get("status") in {"deciding", "prepared", "running"}:
             return  # 文字已发，后台图仍需接受后续消息顶替。
-        turns = getattr(self, "active_reply_turns", None)
-        if not turns:
+        registries = (getattr(self, "active_reply_turns", {}),
+                      getattr(self, "active_group_call_turns", {}))
+        if not any(registries):
             return
         key = self._group_key(event)
-        row = turns.get(key)
-        if row is not None and row.get("event") is event:
-            turns.pop(key, None)
+        for turns in registries:
+            row = turns.get(key)
+            if row is not None and row.get("event") is event:
+                turns.pop(key, None)
 
     def _prune_reply_turns(self, now: float) -> None:
-        turns = getattr(self, "active_reply_turns", None)
-        if not turns:
-            return
         engine = getattr(self, "engine", None)
         window = engine.private_watermark_window() if engine is not None else 15.0
         max_age = engine.reply_max_age() if engine is not None else 300.0
         limit = max(window, max_age, 60.0)
-        for key, row in list(turns.items()):
-            received = float(row.get("received_at") or 0)
-            if now - received > limit:
-                turns.pop(key, None)
+        for turns in (getattr(self, "active_reply_turns", {}),
+                      getattr(self, "active_group_call_turns", {})):
+            for key, row in list(turns.items()):
+                received = float(row.get("received_at") or 0)
+                if now - received > limit:
+                    turns.pop(key, None)
 
     def _note_reply_turn(self, event: AstrMessageEvent) -> None:
         """登记本轮回复，并顶替同一会话窗口内尚未发送的旧回复。
@@ -3786,33 +3787,44 @@ class Main(Star):
         key = self._group_key(event)
         now = float(event.get_extra("_livinghello_received_at") or time.monotonic())
         self._prune_reply_turns(now)
+        is_group = event.get_message_type() == MessageType.GROUP_MESSAGE
+        explicit = is_group and self._policy_explicit(event)
+        group_calls = getattr(self, "active_group_call_turns", None)
+        active_call = group_calls.get(key) if is_group and group_calls is not None else None
         previous = turns.get(key)
-        if previous is not None and previous.get("event") is not event:
-            window = self.engine.private_watermark_window()
-            age = max(0.0, now - float(previous.get("received_at") or now))
+        pending = [previous] if previous is not None else []
+        if active_call is not None and active_call is not previous:
+            pending.append(active_call)
+        window = self.engine.private_watermark_window() if pending else 0
+        for row in pending:
+            old = row["event"]
+            # 普通群聊仍可顶替普通轮次；明确呼叫单独保留，等下一次明确呼叫才能顶替。
+            if old is event or (row is active_call and not explicit):
+                continue
+            age = max(0.0, now - float(row.get("received_at") or now))
             # 0=关闭水位顶替；300 秒总有效期优先，超期旧回复本来就会被丢弃。
-            if window > 0 and age <= window:
-                old = previous.get("event")
-                if old is not None and not old.get_extra("_livinghello_superseded"):
-                    set_compat_extra(old, "_livinghello_superseded", True)
-                    old.set_extra("_livinghello_superseded_at", now)
-                    # 顶替是主动取消：把原因写进阻断字段，finish() 才能按
-                    # INTENTIONAL 静默收尾，不再误报 final_message_missing /
-                    # model_reply_missing。已有更具体原因时不覆盖。
-                    if not old.get_extra("_livinghello_delivery_blocked"):
-                        set_compat_extra(old, "_livinghello_delivery_blocked",
-                                      "superseded_by_new_message")
-                    coordinator = old.get_extra("_livinghello_reply_turns")
-                    if coordinator is not None:
-                        coordinator.cancel(old)
-                    emit(old, "watermark", "superseded", age_ms=round(age * 1000, 1))
-                    self.logger.debug(
-                        "[LivingHello] 水位内新消息顶替旧回复: key=%s age=%.2fs window=%.1fs",
-                        key, age, window)
+            if window > 0 and age <= window and not old.get_extra("_livinghello_superseded"):
+                set_compat_extra(old, "_livinghello_superseded", True)
+                old.set_extra("_livinghello_superseded_at", now)
+                # 顶替主动取消，已有更具体的阻断原因就保留它。
+                if not old.get_extra("_livinghello_delivery_blocked"):
+                    set_compat_extra(old, "_livinghello_delivery_blocked",
+                                     "superseded_by_new_message")
+                coordinator = old.get_extra("_livinghello_reply_turns")
+                if coordinator is not None:
+                    coordinator.cancel(old)
+                emit(old, "watermark", "superseded", age_ms=round(age * 1000, 1))
+                self.logger.debug(
+                    "[LivingHello] 水位内新消息顶替旧回复: key=%s age=%.2fs window=%.1fs",
+                    key, age, window)
         # 强引用事件本体：生成/视觉批次还在跑时，靠这条记录找到旧事件打标记。
         turns[key] = {"event": event, "received_at": now}
+        if explicit:
+            if group_calls is None:
+                group_calls = self.active_group_call_turns = {}
+            group_calls[key] = turns[key]
         if getattr(self, "_livinghello_detached_enabled", False):
-            # 仅接管原水位覆盖的会话，窗口外继续保留原顺序。
+            # 没被顶替的旧轮继续排在本轮前面。
             try:
                 from .reply.guard_reply_turns import ReplyTurns
             except ImportError:
@@ -3821,11 +3833,13 @@ class Main(Star):
             if coordinator is None:
                 coordinator = self._reply_turns = ReplyTurns()
             event.set_extra("_livinghello_reply_turns", coordinator)
-            if previous and previous.get("event") is not event:
-                old = previous["event"]
-                if not old.get_extra("_livinghello_superseded"):
-                    event.set_extra("_livinghello_reply_predecessor",
-                                    coordinator.tasks.get(id(old), (None, None))[1])
+            for row in pending:
+                old = row["event"]
+                if old is not event and not old.get_extra("_livinghello_superseded"):
+                    task = coordinator.tasks.get(id(old), (None, None))[1]
+                    if task is not None and not task.done():
+                        event.set_extra("_livinghello_reply_predecessor", task)
+                        break
 
     def _stale_reason(self, event: AstrMessageEvent, group_key: str) -> str:
         """只返回「必须拦下」的原因：消息已撤回、正文明显过期、或被新消息顶替。

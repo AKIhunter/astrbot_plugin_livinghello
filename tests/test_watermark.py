@@ -5,7 +5,7 @@ from collections import defaultdict, deque
 from types import SimpleNamespace
 from unittest import mock
 
-from astrbot.api.message_components import Image
+from astrbot.api.message_components import At, Image, Plain
 from astrbot.core.platform.message_type import MessageType
 
 from gate.guard_engine import GateEngine
@@ -209,6 +209,80 @@ class WatermarkTurnTest(unittest.TestCase):
         instance._note_reply_turn(new)
 
         self.assertTrue(old.get_extra("_livinghello_superseded"))
+
+    def test_group_image_keeps_running_mention_and_ordinary_turns_keep_their_order(self):
+        instance = plugin({"watermark_scope": "all", "private_watermark_window_seconds": 10})
+        instance._livinghello_detached_enabled = True
+        now = time.monotonic()
+        old = TurnEvent(private=False, origin="group:g1", received_at=now)
+        old.messages = [At(qq="bot"), Plain("请回复")]
+        old_runner = mock.Mock()
+        old.set_extra("_livinghello_reply_runner", old_runner)
+        instance._note_reply_turn(old)
+        old_task = mock.Mock()
+        old_task.done.return_value = False
+        old.set_extra("_livinghello_input_saved", True)
+        instance._reply_turns.tasks[id(old)] = (old, old_task)
+
+        image = TurnEvent(text="", private=False, origin="group:g1", received_at=now + 8.5)
+        image.messages = [Image(url="https://example.com/a.png")]
+        instance._note_reply_turn(image)
+
+        self.assertEqual(instance._stale_reason(old, "g1"), "")
+        self.assertIs(image.get_extra("_livinghello_reply_predecessor"), old_task)
+        old_runner.request_stop.assert_not_called()
+        old_task.cancel.assert_not_called()
+
+        plain = TurnEvent(private=False, origin="group:g1", received_at=now + 9)
+        plain.messages = [At(qq="another-user"), Plain("接着说")]
+        instance._note_reply_turn(plain)
+
+        self.assertEqual(instance._stale_reason(image, "g1"), "superseded_by_new_message")
+        self.assertEqual(instance._stale_reason(old, "g1"), "")
+        self.assertIs(plain.get_extra("_livinghello_reply_predecessor"), old_task)
+        old_task.cancel.assert_not_called()
+
+    def test_later_group_call_can_replace_mention_after_ordinary_message(self):
+        now = time.monotonic()
+        for offset, expected in ((9, "superseded_by_new_message"), (11, "")):
+            with self.subTest(offset=offset):
+                instance = plugin({"watermark_scope": "all",
+                                   "private_watermark_window_seconds": 10,
+                                   "bot_names": ["助手"]})
+                old = TurnEvent(private=False, origin="group:g1", received_at=now)
+                old.messages = [At(qq="bot"), Plain("请回复")]
+                ordinary = TurnEvent(private=False, origin="group:g1", received_at=now + 8.5)
+                call = TurnEvent(text="助手，改问下一件事", private=False,
+                                 origin="group:g1", received_at=now + offset)
+
+                instance._note_reply_turn(old)
+                instance._note_reply_turn(ordinary)
+                self.assertEqual(instance._stale_reason(old, "g1"), "")
+                instance._note_reply_turn(call)
+
+                self.assertEqual(instance._stale_reason(old, "g1"), expected)
+                self.assertEqual(instance._stale_reason(ordinary, "g1"),
+                                 "superseded_by_new_message")
+                self.assertEqual(instance._stale_reason(call, "g1"), "")
+
+    def test_clearing_latest_ordinary_turn_does_not_lose_pending_group_call(self):
+        now = time.monotonic()
+        instance = plugin({"watermark_scope": "all"})
+        old = TurnEvent(private=False, origin="group:g1", received_at=now)
+        old.messages = [At(qq="bot"), Plain("请回复")]
+        ordinary = TurnEvent(private=False, origin="group:g1", received_at=now + 5)
+        call = TurnEvent(private=False, origin="group:g1", received_at=now + 8)
+        call.messages = [At(qq="bot"), Plain("另一个问题")]
+
+        instance._note_reply_turn(old)
+        instance._note_reply_turn(ordinary)
+        instance._clear_reply_turn(ordinary)
+        self.assertEqual(instance._stale_reason(old, "g1"), "")
+        instance._note_reply_turn(call)
+
+        self.assertEqual(instance._stale_reason(old, "g1"), "superseded_by_new_message")
+        instance._clear_reply_turn(old)
+        self.assertIs(instance.active_reply_turns["g1"]["event"], call)
 
     def test_recheck_drops_chain_and_stops_event(self):
         instance = plugin()

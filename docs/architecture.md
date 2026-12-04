@@ -193,7 +193,7 @@ LE在本事件用 `set_extra("livingemotion:wake_prepare_seconds", seconds)` 上
 | 80 秒 | 45 秒 | 35 秒 | 取消过期回复 |
 | 60 秒 | 未上报或适配关闭 | 60 秒 | 按原规则取消 |
 
-普通群消息默认不启用水位顶替；`watermark_scope=all` 时按窗口使待发旧答失效。私聊默认窗口为 15 秒，窗口内顶替，窗口外保留；旧任务不保证立即停止。原生固定人格通过 `get_fixed_native_persona_id(umo)` 供兼容配套插件优先读取，避免旧会话选择覆盖。
+群聊默认不启用水位顶替。`watermark_scope=all` 时，普通消息不能顶替明确呼叫的回复；新的明确呼叫仍可在窗口内顶替。私聊默认窗口为 15 秒，窗口内顶替，窗口外保留；旧任务不保证立即停止。原生固定人格通过 `get_fixed_native_persona_id(umo)` 供兼容配套插件优先读取，避免旧会话选择覆盖。
 
 关闭 `integrate_livingemotion_catchup` 不再扣除LE准备耗时，不改变LE自身的爬楼配置。
 LH故障补答由自有恢复器执行，具体边界见[独立实现](independent-runtime.md)。
