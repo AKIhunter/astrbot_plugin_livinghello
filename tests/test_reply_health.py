@@ -243,6 +243,53 @@ class ReplyHealthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.health.summary["category"], "completion_timeout")
         self.assertEqual(len(self.sent), 1)
 
+    async def test_gate_silence_settles_without_late_alarm(self):
+        trace = self.guard._trace(self.event)
+        row = self.health.watch(self.event)
+        await self.guard._finish_gate_silence(self.event, "others_talking")
+        await self.health.finish(self.event, timed_out=True)
+        await asyncio.sleep(0)
+        self.assertTrue(row["watchdog"].cancelled())
+        record = trace.rows[trace.identity(self.event)["request_id"]]
+        self.assertEqual(record["state"], "silent")
+        self.assertEqual(record["features"]["lifecycle"]["reason"], "others_talking")
+        self.assertEqual(self.sent, [])
+
+    async def test_gate_failure_preserves_classifier_timeout(self):
+        self.health.classifier_failed(self.event, "timeout")
+        await self.guard._finish_gate_silence(self.event, "timeout")
+        self.assertEqual(self.health.summary["layer"], "classifier")
+        self.assertEqual(self.health.summary["category"], "timeout")
+
+    async def test_final_packets_with_missing_pipeline_callback(self):
+        for path in ("after_send", "watchdog", "partial"):
+            with self.subTest(path=path):
+                event = self.event_for()
+                row = self.health.watch(event, expected=True)
+                self.health.model_done(event, object())
+                event.set_extra("_livinghello_agent_done", True)
+                event.set_extra("_livinghello_reply_owner", "livinghello")
+                delivery = self.guard._delivery()
+                delivery.patch(event)
+                first, last = Plain("第一段"), Plain("第二段")
+                event.result = Chain([first, last])
+                delivery.arm(event, event.result)
+                self.health.arm(event, event.result)
+                await event.send(event.result.derive([first]))
+                await self.guard.track_sent_message(event)
+                self.assertFalse(row["ended"])
+                if path != "partial":
+                    await event.send(event.result.derive([last]))
+                if path == "after_send":
+                    await self.guard.track_sent_message(event)
+                else:
+                    await self.health.finish(event, timed_out=True)
+                self.assertTrue(row["ended"])
+                if path == "partial":
+                    self.assertEqual(self.health.summary["category"], "completion_timeout")
+                else:
+                    self.assertEqual(self.health.summary["state"], "healthy")
+
     def cron_event(self):
         event = self.event_for()
         event.get_platform_name = lambda: "cron"

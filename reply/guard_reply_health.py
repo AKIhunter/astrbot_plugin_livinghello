@@ -642,7 +642,15 @@ class ReplyHealth:
         await self.finish(event)
         return True
 
-    async def finish(self, event, *, pipeline_error=False, timed_out=False):
+    @staticmethod
+    def whole_reply_sent(event, plan):
+        # 只认本轮最终结果的全部正文；工具直发、单个气泡、仅尝试发送都不是整轮回执。
+        if not plan or plan.get("failed") or not event.get_extra("_livinghello_final_packet_sent"):
+            return False
+        body = plan.get("final_body", ())
+        return substantive(body) and all(id(c) in plan.get("accepted", ()) for c in body)
+
+    async def finish(self, event, *, pipeline_error=False, timed_out=False, gate_silent=False):
         row = event.get_extra(KEY)
         if not row or row["ended"] or self.closed:
             return
@@ -651,6 +659,8 @@ class ReplyHealth:
         watchdog = row.get("watchdog")
         if watchdog and watchdog is not asyncio.current_task():
             watchdog.cancel()
+        if gate_silent and not row["fault"]:
+            return  # 参与判定已经记录了静默原因，没有待投递的回复。
         blocked = str(event.get_extra("_livinghello_delivery_blocked") or "")
         policy = event.get_extra("_livinghello_message_policy") or {}
         intentional = (blocked in INTENTIONAL or event.get_extra("_livinghello_intentional_silence")
@@ -658,7 +668,10 @@ class ReplyHealth:
         plan = event.get_extra("_livinghello_delivery_plan") or {}
         # 普通消息仍要求带 token 的最终回复包；cron 主动任务才允许工具送达兜底。
         cron_tool = bool(row.get("cron") and row.get("tool_sent", 0) > 0)
-        delivered = (row["model_done"] and row["sent"] > 0) or cron_tool
+        whole = row["model_done"] and self.whole_reply_sent(event, plan)
+        delivered = (row["model_done"] and row["sent"] > 0) or cron_tool or whole
+        if whole and not row["failed"]:
+            timed_out = False  # 宿主未通知整轮结束，但全部正文已有成功发送证据。
         success = (delivered and not row["failed"]
                    and not plan.get("failed") and not pipeline_error and not timed_out)
         trace = event.get_extra("_livinghello_trace")

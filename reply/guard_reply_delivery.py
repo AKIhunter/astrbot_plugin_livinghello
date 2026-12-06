@@ -317,7 +317,9 @@ class ReplyDelivery:
         set_compat_extra(event, "_livinghello_delivery_plan", {
             "token": token, "semantic_headers": {
                 id(c): c for c in result.chain or [] if isinstance(c, (Reply, At))},
-            "attempted": {}, "header_sent": False, "body_sent": False, "failed": False,
+            "attempted": {}, "accepted": set(),
+            "final_body": tuple(c for c in result.chain or [] if not isinstance(c, (Reply, At))),
+            "header_sent": False, "body_sent": False, "failed": False,
         })
         event.set_extra("_livinghello_actual_sent", False)
         event.set_extra("_livinghello_sent_has_content", False)
@@ -502,6 +504,7 @@ class ReplyDelivery:
                         return sent
                     self.health_sent(event, message, True)
                     self.trace_sent(event, chain, "reply_packet")
+                    plan["accepted"].update(pending_ids)
                     if any(not isinstance(c, (Reply, At)) and type(c).__name__ != "Record"
                            for c in chain):
                         plan["header_sent"] = True

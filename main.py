@@ -2472,7 +2472,7 @@ class Main(Star):
         self._attach_fragments(event, req)
         emotion_block = await self._livingemotion_block_reason(event)
         if emotion_block:
-            self._trace().finish(event, "silent", emotion_block)
+            await self._finish_gate_silence(event, emotion_block)
             self._note_emotion_block(event, emotion_block)
             event.stop_event()
             return
@@ -2502,7 +2502,7 @@ class Main(Star):
         # bot and others together is allowed.
         if mentions_other and not mentions_self:
             if mode == "enforce":
-                self._trace().finish(event, "silent", "mentions_other")
+                await self._finish_gate_silence(event, "mentions_other")
                 self._note_gate_skip(event, "mentions_other")
                 event.stop_event()
                 return
@@ -2524,7 +2524,7 @@ class Main(Star):
             < duplicate_window
         ):
             if mode == "enforce":
-                self._trace().finish(event, "silent", "duplicate")
+                await self._finish_gate_silence(event, "duplicate")
                 self._note_gate_skip(event, "duplicate")
                 event.stop_event()
                 return
@@ -2551,7 +2551,7 @@ class Main(Star):
         cooldown = max(0.0, float(self.config.get("proactive_cooldown_seconds", 8)))
         if not explicit and now - self.last_proactive_reply.get(group_key, 0.0) < cooldown:
             if mode == "enforce":
-                self._trace().finish(event, "silent", "cooldown")
+                await self._finish_gate_silence(event, "cooldown")
                 self._note_gate_skip(event, "cooldown")
                 event.stop_event()
                 return
@@ -2693,7 +2693,7 @@ class Main(Star):
             emotion_block = await self._livingemotion_block_reason(event)
             if emotion_block:
                 self.proactive_inflight_until.pop(group_key, None)
-                self._trace().finish(event, "silent", emotion_block)
+                await self._finish_gate_silence(event, emotion_block)
                 event.stop_event()
                 return
         stale_reason = self._stale_reason(event, group_key)
@@ -2776,7 +2776,7 @@ class Main(Star):
             )
             event.stop_event()
             emit(event, "main_model", "skipped", calls=0, reason=decision.reason)
-            self._trace().finish(event, "silent", decision.reason)
+            await self._finish_gate_silence(event, decision.reason)
             return
 
         self.engine.write_log(
@@ -2962,6 +2962,10 @@ class Main(Star):
             ),
             **self._trace().identity(event),
         })
+
+    async def _finish_gate_silence(self, event, reason):
+        self._trace().finish(event, "silent", reason)
+        await self._reply_health().finish(event, gate_silent=True)
 
     async def _handle_classifier_failure(
         self,
@@ -3550,6 +3554,11 @@ class Main(Star):
         touch(event, "send")
         # 分段发送中途保留轮次，剩余气泡仍可能被新消息顶替；整轮发完才释放。
         plan = event.get_extra("_livinghello_delivery_plan")
+        health = event.get_extra("_livinghello_reply_health")
+        if (health and health.get("model_done") and not health.get("ended")
+                and health.get("owner") is None
+                and self._reply_health().whole_reply_sent(event, plan)):
+            await self._reply_health().finish(event)
         if plan:
             result = event.get_result()
             chain = getattr(result, "chain", None) or []
