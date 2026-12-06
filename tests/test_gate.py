@@ -1,7 +1,10 @@
 import asyncio
+import json
+import tempfile
 import unittest
 import time
 from collections import defaultdict, deque
+from pathlib import Path
 from types import SimpleNamespace
 
 from astrbot.api.message_components import At
@@ -204,6 +207,8 @@ def gate_config(**overrides):
         "gate_hourly_budget": 0,
         "classifier_provider_id": "",
         "fragment_wait_seconds": 0,
+        # 旧用例聚焦封批后的最终 gate；预 gate 由新增用例显式开启。
+        "fragment_pre_gate_enabled": False,
         "proactive_cooldown_seconds": 0,
         "duplicate_window_seconds": 0,
         "apply_to_private": False,
@@ -226,9 +231,11 @@ class StrictGateTest(unittest.TestCase):
         self.assertEqual(results, [("plain", "在呢。")])
         self.assertTrue(event.stopped)
 
-    def test_bot_names_are_registered_as_runtime_wake_prefixes(self):
+    def test_bot_names_are_removed_from_runtime_wake_prefixes(self):
         instance = plugin()
-        global_config = {"wake_prefix": ["醒醒"]}
+        variants = ["龙，", "龙,", "龙：", "龙:", "龙",
+                    "助手，", "助手,", "助手：", "助手:", "助手"]
+        global_config = {"wake_prefix": ["醒醒", *variants]}
 
         class Context:
             def get_config(self):
@@ -239,17 +246,11 @@ class StrictGateTest(unittest.TestCase):
 
         asyncio.run(instance.initialize())
 
-        self.assertIn("龙", global_config["wake_prefix"])
-        self.assertIn("龙，", global_config["wake_prefix"])
-        self.assertLess(
-            global_config["wake_prefix"].index("龙，"),
-            global_config["wake_prefix"].index("龙"),
-        )
-        self.assertEqual(global_config["wake_prefix"].count("醒醒"), 1)
+        self.assertEqual(global_config["wake_prefix"], ["醒醒"])
 
-    def test_runtime_wake_prefix_registration_is_idempotent(self):
+    def test_runtime_wake_prefix_cleanup_is_idempotent(self):
         instance = plugin()
-        global_config = {"wake_prefix": ["龙", "龙，"]}
+        global_config = {"wake_prefix": ["龙，", "龙,", "龙：", "龙:", "龙"]}
 
         class Context:
             def get_config(self):
@@ -261,10 +262,43 @@ class StrictGateTest(unittest.TestCase):
         asyncio.run(instance.initialize())
         asyncio.run(instance.initialize())
 
-        self.assertEqual(global_config["wake_prefix"].count("龙"), 1)
-        self.assertEqual(global_config["wake_prefix"].count("龙，"), 1)
+        self.assertEqual(global_config["wake_prefix"], [])
 
-    def test_removed_mode_migrates_to_enforce_and_registers_wake_prefix(self):
+    def test_user_wake_prefix_with_same_bare_name_is_preserved(self):
+        instance = plugin()
+        global_config = {"wake_prefix": ["醒醒", "龙"]}
+
+        class Context:
+            def get_config(self):
+                return global_config
+
+        instance.context = Context()
+        instance.config["bot_names"] = ["龙"]
+
+        asyncio.run(instance.initialize())
+
+        self.assertEqual(global_config["wake_prefix"], ["醒醒", "龙"])
+
+    def test_recorded_lh_prefix_removal_preserves_user_duplicate(self):
+        instance = plugin()
+        with tempfile.TemporaryDirectory() as directory:
+            instance.data_dir = directory
+            (Path(directory) / "lh_wake_prefixes.json").write_text(
+                json.dumps({"added": ["龙"]}), encoding="utf-8")
+            global_config = {"wake_prefix": ["醒醒", "龙", "龙"]}
+
+            class Context:
+                def get_config(self):
+                    return global_config
+
+            instance.context = Context()
+            instance.config["bot_names"] = ["龙"]
+            asyncio.run(instance.initialize())
+
+            # 只删除 LH 记录过的一个；用户自己添加的同名项保留。
+            self.assertEqual(global_config["wake_prefix"], ["醒醒", "龙"])
+
+    def test_removed_mode_migrates_to_enforce_without_registering_names(self):
         class Config(dict):
             saves = 0
 
@@ -286,7 +320,7 @@ class StrictGateTest(unittest.TestCase):
 
         self.assertEqual(config["gate_mode"], "enforce")
         self.assertEqual(config.saves, 1)
-        self.assertIn("龙", global_config["wake_prefix"])
+        self.assertNotIn("龙", global_config["wake_prefix"])
 
     def test_removed_mode_save_failure_still_uses_enforce(self):
         class Config(dict):

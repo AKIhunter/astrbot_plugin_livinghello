@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.30.2-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.19-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.26-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -114,6 +114,20 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.26** adds explicit v2 handoff for image failures: 451/`content_safety` is classified as `policy_rejected` without five same-prompt retries; cancellation/reload persists a pending handoff and retries it on startup. See the [changelog](CHANGELOG.md).
+
+**2.11.25** retries reasoning-only empty replies, adds a pre-gate total budget with vision timeout fail-open, and aggregates model-failure alerts by upstream and model. See the [changelog](CHANGELOG.md).
+
+**2.11.24** adds a "session" line to model-failure alerts: group ID for groups and peer QQ for private chat, or `-` when unavailable. See the [changelog](CHANGELOG.md).
+
+**2.11.23** adds pre-send content validation (`log` mode records only), receipt context, structured replies and validation timeout handling. See the [changelog](CHANGELOG.md).
+
+**2.11.22** fixes the fragment pre-gate helper being registered as an event handler, which made every message log `missing 2 required positional arguments`; the three-argument internal call and pre-gate behavior are unchanged. See the [changelog](CHANGELOG.md).
+
+**2.11.21** sends model-failure alerts to the administrator with four fields and a per-model/per-error-category 10-minute throttle that resets after a successful call; cron reply-health finalization now handles only the main agent, so sub-agent completion no longer ends the main turn. Also adds onboarding, pre-send content validation, owner-scoped turn watermarks, fragment pre-gate/message-count batching, and boundary-aware name matching; private chat is handled by LH by default. See the [changelog](CHANGELOG.md).
+
+**2.11.20** restores the AstrBot 4.30 cron marker: `AgentWakeupEvent(source=cron)` now backfills `cron_job` before ordinary message handling, so scheduled images, reply health and emotion bridging no longer miss the marker. AstrBot 4.29 `CronMessageEvent` and existing `cron_job` values are preserved, and ordinary messages are untouched. See the [changelog](CHANGELOG.md).
 
 **2.11.19** fixes group watermark supersede hitting explicit calls: ordinary group messages no longer cancel a pending @ or configured-name reply, while a new explicit call inside the window can still supersede it. Private-chat rules and defaults are unchanged. See the [changelog](CHANGELOG.md).
 

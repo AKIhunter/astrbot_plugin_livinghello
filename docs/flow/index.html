@@ -105,7 +105,7 @@
       <p class="eyebrow">LivingHello · 回复处理流程</p>
       <h1>从收到消息，到最后发送</h1>
       <p class="subtitle">收到消息 → 检查名单、合并连续消息、理解图片等内容 → 决定要不要接话 → 生成答案 → 一个气泡一个气泡地发送。</p>
-      <div class="meta"><span class="tag">LivingHello 2.7.5</span><span class="tag">2026-11-12 源码与合成验证</span><span class="tag">展示代码默认值，非服务器配置</span><span class="tag">离线可打开</span></div>
+      <div class="meta"><span class="tag">LivingHello 2.7.5 基线</span><span class="tag">2.11.20 更新：cron 标记</span><span class="tag">2026-11-12 源码与合成验证</span><span class="tag">展示代码默认值，非服务器配置</span><span class="tag">离线可打开</span></div>
     </header>
     <nav aria-label="流程章节">
       <a href="#overview" class="active">总览</a><a href="#input">入站与理解</a><a href="#gate">参与判定</a>
@@ -127,7 +127,8 @@
           <figcaption>图 1 · 消息到发送的总览</figcaption>
           <div class="diagram-viewport"><pre class="mermaid">
 flowchart TB
-  IN([收到消息]) --> PRE["检查名单 / 合并连续消息 / 理解媒体"]
+  IN([事件到达]) --> CRON["mark_cron_wakeup：4.30 cron 先补 cron_job<br/>普通消息与 4.29 原样通过"]
+  CRON --> PRE["检查名单 / 合并连续消息 / 理解媒体"]
   PRE --> ROUTE{"检查是否需要先判断要不要接话"}
   PRE -. "名单禁止 / 消息已撤回等" .-> STOP([本轮不回复])
   ROUTE -->|"默认私聊 / 灰名单明确呼叫 / 正常唤醒"| GEN["回复模型生成答案<br/>按需调用工具"]
@@ -142,7 +143,7 @@ flowchart TB
   class GEN current
   class STOP stop
           </pre></div>
-          <div class="diagram-note">工具自己发送的图片等内容单独记录。答案生成完成或工具执行完成，不代表最终正文已成功发送。</div>
+          <div class="diagram-note">工具自己发送的图片等内容单独记录。答案生成完成或工具执行完成，不代表最终正文已成功发送。定时任务（cron）生图还会先向 LivingEmotion 申请关系许可；拒绝时不重试。</div>
         </figure>
         <h3>代码默认设置</h3>
         <div class="table-wrap"><table>
@@ -370,7 +371,7 @@ flowchart LR
   TYPE -->|"只有思考 / 调用出错 / 空答案"| RECOVER["检查是否需要补答<br/>或结束本轮"]
   class MODEL current
           </pre></div>
-          <div class="diagram-note">重试会复用本轮情绪资料。工具可能已执行甚至已发图，但没有最终正文；这种情况不能直接重跑整套工具。</div>
+          <div class="diagram-note">重试会复用本轮情绪资料。工具可能已执行甚至已发图，但没有最终正文；这种情况不能直接重跑整套工具。cron 生图先走 LivingEmotion 关系许可，拒绝或不可用时不重试。</div>
         </figure>
         <div class="callout notice"><p><strong>“事实不足就查询或追问”是给模型的要求。</strong>当前没有独立审稿步骤来保证消除编造，也没有自动把长答案改成短答案的步骤。</p></div>
         <figure>

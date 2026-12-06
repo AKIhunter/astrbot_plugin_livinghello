@@ -144,7 +144,8 @@ class MessagePolicy:
     def check(self, *, platform="", session_kind="", sender_id="", group_id="",
               explicit_call=False, purpose="read", **_):
         base = {"contract": CONTRACT, "revision": self.revision, "read_allowed": True,
-                "reply_allowed": True, "requires_explicit": False, "reason": "allowed"}
+                "reply_allowed": True, "proactive_allowed": True,
+                "memory_allowed": True, "requires_explicit": False, "reason": "allowed"}
         if not self.active:
             return base
         if not platform:
@@ -156,9 +157,16 @@ class MessagePolicy:
         sender, group = normalize_id(sender_id), normalize_id(group_id)
         if session_kind not in {"group", "private"} or (session_kind == "group" and not group):
             return {**base, "read_allowed": False, "reply_allowed": False, "reason": "source_unknown"}
-        if (sender in self.values["message_blacklist_qq"] or
-                session_kind == "group" and group in self.values["message_blacklist_groups"]):
-            return {**base, "read_allowed": False, "reply_allowed": False, "reason": "blacklist"}
+        # QQ 黑名单保持现状（不读不回），本次不纳入改动。
+        if sender in self.values["message_blacklist_qq"]:
+            return {**base, "read_allowed": False, "reply_allowed": False,
+                    "proactive_allowed": False, "memory_allowed": False,
+                    "reason": "blacklist"}
+        # 群黑名单只监听 + 记忆：消息可进记录/记忆，但 LH 不回复/不主动。
+        if session_kind == "group" and group in self.values["message_blacklist_groups"]:
+            return {**base, "read_allowed": True, "reply_allowed": False,
+                    "proactive_allowed": False, "memory_allowed": True,
+                    "reason": "blacklist_listen_memory"}
         if not sender and self.values["message_blacklist_qq"]:
             return {**base, "read_allowed": False, "reply_allowed": False, "reason": "source_unknown"}
         white = self.values["message_whitelist_qq"] or self.values["message_whitelist_groups"]

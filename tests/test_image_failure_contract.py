@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import test_image_generation as fixtures
 from images.guard_image_failure import describe_failure, http_failure, payload_failure, REASONS
+from images.guard_image_settings import ImageQuotaError, model_fault_worth_alert
 from main import Main
 
 
@@ -49,6 +50,21 @@ class FailureClassificationTests(unittest.TestCase):
                     self.assertEqual(describe_failure(raised.exception, requested=True)[0], expected)
                     self.assertEqual(raised.exception.code, error["code"])
                     self.assertEqual(raised.exception.status, status)
+
+    def test_alert_gate_keeps_business_failures_quiet_and_reports_real_errors(self):
+        # 上游 5xx、带错误码的未知结果和超时都是真实模型失败，需要私聊告警。
+        for exc in (payload_failure(503, None),
+                    payload_failure(503, {"error": {"code": "server_error"}}),
+                    payload_failure(200, {"error": {"code": "upstream_timeout"}}),
+                    asyncio.TimeoutError()):
+            with self.subTest(exc=exc):
+                self.assertTrue(model_fault_worth_alert(exc))
+        # 内容审核、额度不足、无错误证据的未知结果按业务预期处理，不重复告警。
+        for exc in (payload_failure(451, {"error": {"code": "content_policy_violation"}}),
+                    payload_failure(200, {"error": None}),
+                    ImageQuotaError("quota_exhausted")):
+            with self.subTest(exc=exc):
+                self.assertFalse(model_fault_worth_alert(exc))
 
     def test_error_diagnostics_never_include_body_or_credentials(self):
         for value in ("sk-fixture-sensitive", "https://example.invalid/secret", "raw\nbody", "x" * 81):
@@ -131,13 +147,16 @@ class ImageFailureFlowTests(unittest.IsolatedAsyncioTestCase):
                         await self.service._notify_image_failure(event, job, failure)
                         await self.service._notify_image_failure(event, job, failure)
                     handoff.assert_awaited_once()
-                    self.assertTrue(failure["notified"])
                     if receipt:
-                        # 交接成功：LH 完全静默，由 LE 说明。
+                        # 交接成功：LH 完全静默，由 LE 说明；notified 不再参与版本判断。
                         event.send.assert_not_awaited()
+                        self.assertFalse(failure["notified"])
+                        self.assertEqual(failure["handoff_state"], "accepted")
                         self.assertFalse(failure["adjustment_asked"])
                     else:
                         event.send.assert_awaited_once()
+                        self.assertTrue(failure["notified"])
+                        self.assertEqual(failure["handoff_state"], "failed")
                         self.assertEqual(failure["adjustment_asked"], kind in {
                             "content_rejected", "prompt_too_long", "prompt_adjustment_required"})
                         notice = event.send.await_args.args[0].chain[0].text

@@ -44,7 +44,7 @@ class ReadSpyEvent(QQEvent):
 
 class RuntimePolicyTest(unittest.IsolatedAsyncioTestCase):
     async def test_quote_metadata_and_images_use_actual_origin_before_body(self):
-        guard = plugin(gate_config(message_blacklist_qq=["789"], message_blacklist_groups=["888"]))
+        guard = plugin(gate_config(message_blacklist_qq=["789"]))
         nested = Reply(id="q2", sender_id="789", message_str="BLACK_BODY", chain=[Plain("BLACK_BODY")])
         outer = Reply(id="q3", sender_id="555", message_str="允许原文 BLACK_BODY",
                       chain=[Plain("允许原文"), nested, Image.fromURL("https://invalid.test/picture")])
@@ -54,10 +54,11 @@ class RuntimePolicyTest(unittest.IsolatedAsyncioTestCase):
         # 宿主 4.29 的 Reply 是 pydantic 模型且没有 group_id 字段，
         # 用 object.__setattr__ 写进 __dict__，模拟跨群引用消息的来源。
         object.__setattr__(outer, "group_id", "888")
-        self.assertEqual(guard._event_images(event), [])
+        # 群黑名单改为只监听记忆：允许读正文/图片，只禁止回复。
+        self.assertTrue(guard._event_images(event))
         observation = await guard._understanding().parse(event)
-        self.assertNotIn("允许原文", observation.text)
-        self.assertEqual(observation.images, [])
+        self.assertIn("允许原文", observation.text)
+        self.assertTrue(observation.images)
         await guard.terminate()
 
     async def test_gray_bypass_preserves_explicit_evidence_without_fake_score(self):
@@ -73,8 +74,7 @@ class RuntimePolicyTest(unittest.IsolatedAsyncioTestCase):
     async def test_blacklist_stops_before_reading_body_or_components(self):
         for field, group, blocked in (
                 ("message_blacklist_qq", "456", "123"),
-                ("message_blacklist_qq", "", "123"),
-                ("message_blacklist_groups", "456", "456")):
+                ("message_blacklist_qq", "", "123")):
             with self.subTest(field=field, group=group):
                 guard = plugin(gate_config(**{field: [blocked]}))
                 event = ReadSpyEvent(group=group, text="BLACK_BODY")
@@ -96,8 +96,7 @@ class RuntimePolicyTest(unittest.IsolatedAsyncioTestCase):
                      "guard_llm_request", "recheck_before_send"):
             for field, group, blocked in (
                     ("message_blacklist_qq", "456", "123"),
-                    ("message_blacklist_qq", "", "123"),
-                    ("message_blacklist_groups", "456", "456")):
+                    ("message_blacklist_qq", "", "123")):
                 with self.subTest(hook=hook, field=field, group=group):
                     guard = plugin(gate_config())
                     event = ReadSpyEvent(group=group, text="BLACK_BODY")
@@ -140,18 +139,22 @@ class RuntimePolicyTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(guard.engine.snapshot()["judged"], 0)
             await guard.terminate()
 
-    async def test_gray_actual_at_and_name_bypass_model_even_private(self):
-        for group, components, text in (
-                ("456", [At(qq="999"), Plain("帮我")], "帮我"),
-                ("456", [Plain("助手 帮我")], "助手 帮我"),
-                ("", [Plain("助手 帮我")], "助手 帮我")):
+    async def test_gray_actual_at_and_name_bypass_model_only_in_group(self):
+        cases = (
+            ("456", [At(qq="999"), Plain("帮我")], "帮我", False),
+            ("456", [Plain("助手 帮我")], "助手 帮我", False),
+            # 私聊不做称呼 explicit；灰名单私聊仍按策略阻断。
+            ("", [Plain("助手 帮我")], "助手 帮我", True),
+        )
+        for group, components, text, stopped in cases:
             provider = SimpleNamespace(text_chat=AsyncMock(side_effect=AssertionError("灰名单唤醒不能参与打分")))
-            guard = plugin(gate_config(message_graylist_qq=["123"], bot_names=["助手"]), provider)
+            guard = plugin(gate_config(message_graylist_qq=["123"], bot_names=["助手"],
+                                       apply_to_private=True), provider)
             event = QQEvent(group=group, text=text, components=components)
             await guard.check_incoming_message_policy(event)
             req = SimpleNamespace(extra_user_content_parts=[], image_urls=[])
             await guard.guard_llm_request(event, req)
-            self.assertFalse(event.stopped)
+            self.assertEqual(event.stopped, stopped)
             provider.text_chat.assert_not_called()
             await guard.terminate()
 

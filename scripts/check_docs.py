@@ -13,6 +13,13 @@ import sys
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
+# 保留在 schema 里兼容旧配置，但不再出现在页面和文档的功能字段。
+DEPRECATED_FIELDS = {"fragment_max_wait_seconds"}
+
+
+def documented_schema(root: Path) -> dict:
+    schema = json.loads((root / "_conf_schema.json").read_text(encoding="utf-8"))
+    return {key: value for key, value in schema.items() if key not in DEPRECATED_FIELDS}
 
 
 def configuration_guide(root: Path) -> str:
@@ -41,7 +48,7 @@ console.log(vm.runInNewContext(code, {}, {timeout:1000}));
 """
     page = root / "pages/guard/index.html"
     data = json.loads(subprocess.check_output(["node", "-e", program, str(page)], text=True))
-    schema = json.loads((root / "_conf_schema.json").read_text(encoding="utf-8"))
+    schema = documented_schema(root)
     controls = {f["key"]: (g["title"], f) for g in data["groups"] for f in g["fields"]}
     lines = ["### 逐项设置与用法", "",
              "每项同时可在AstrBot插件配置页按字段名设置。表中位置是LH控制台入口；",
@@ -160,7 +167,7 @@ def check(root: Path) -> list[str]:
                 if unquote(target.fragment) not in anchors(destination.read_text(encoding="utf-8")):
                     failures.append(f"{path.relative_to(root)}: 无效锚点 {raw}")
 
-    schema = json.loads((root / "_conf_schema.json").read_text(encoding="utf-8"))
+    schema = documented_schema(root)
     table = (root / "docs/configuration.md").read_text(encoding="utf-8")
     generated = configuration_guide(root)
     if marked_table(table, "field-usage", failures).strip() != generated:
@@ -243,7 +250,7 @@ if __name__ == "__main__":
     if args.write:
         path = ROOT / "docs/configuration.md"
         text = path.read_text(encoding="utf-8")
-        schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        schema = documented_schema(ROOT)
         defaults = ["| 字段 | 默认值 | 说明 |", "| --- | --- | --- |"]
         defaults += [f"| `{key}` | `{json.dumps(item['default'], ensure_ascii=False)}` | "
                      f"{item['description']} |" for key, item in schema.items()]
@@ -259,7 +266,7 @@ if __name__ == "__main__":
     for error in errors:
         print(f"[FAIL] {error}")
     if not errors:
-        count = len(json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8")))
+        count = len(documented_schema(ROOT))
         image_count = len(literal_assignment(ROOT / "images/guard_image_settings.py", "DEFAULTS"))
         print(f"[PASS] 文档链接、{count}+{image_count} 项默认值、原生字段、版本、图片及 tests/ 布局")
     sys.exit(bool(errors))

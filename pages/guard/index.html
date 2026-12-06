@@ -897,6 +897,21 @@
   .intro-foot .btn + .btn { margin-left: auto; }
   .intro-foot .btn, .modal-intro .modal-close { min-height: 40px; }
   .intro-foot .btn:disabled { opacity: .35; cursor: not-allowed; transform: none; }
+  .onboarding-points { margin: 0; padding-left: 20px; color: var(--text); }
+  .onboarding-points li { margin: 6px 0; line-height: 1.6; }
+  .onboarding-points b { color: var(--accent); font-weight: 600; }
+  .onboarding-warning {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
+    margin: 14px 0 0; padding: 10px 12px; border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
+    background: color-mix(in srgb, var(--warn) 10%, var(--panel));
+    color: var(--text); font-size: 12.5px; line-height: 1.55; min-width: 0;
+  }
+  .onboarding-warning strong { color: var(--warn); }
+  .onboarding-warning span { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+  .onboarding-warning .btn { flex: 0 0 auto; min-height: 34px; }
+  .field-highlight { animation: fieldPulse 1.2s ease-out 2; outline: 2px solid var(--accent); outline-offset: 2px; }
+  @keyframes fieldPulse { 0%,100% { box-shadow: 0 0 0 0 transparent; } 50% { box-shadow: 0 0 0 4px var(--accent-soft); } }
   .watch-groups {
     display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 0 22px; margin: 14px 0 2px;
@@ -1248,6 +1263,30 @@
         <span class="intro-hint">打开设置后，再点「快速开始」可回到本步。</span>
         <button class="btn" id="introPrev" type="button">上一步</button>
         <button class="btn primary" id="introNext" type="button">下一步</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="onboardingModal">
+  <div class="modal modal-intro" role="dialog" aria-modal="true" aria-labelledby="onboardingTitle" tabindex="-1">
+    <div class="intro-rail" id="onboardingRail" aria-hidden="true"></div>
+    <div class="intro-main">
+      <div class="modal-head">
+        <h3 id="onboardingTitle">新手引导</h3>
+        <span class="spacer"></span>
+        <span class="intro-count" id="onboardingCount"></span>
+        <button class="modal-close" id="onboardingClose" type="button">关闭</button>
+      </div>
+      <div class="modal-body intro-body" id="onboardingBody">
+        <h4 id="onboardingStepTitle" tabindex="-1"></h4>
+        <p id="onboardingLead"></p>
+        <ul class="onboarding-points" id="onboardingPoints"></ul>
+      </div>
+      <div class="intro-foot">
+        <span class="intro-hint">保存一次配置后，这个引导就不会再自动出现。</span>
+        <button class="btn" id="onboardingPrev" type="button">上一步</button>
+        <button class="btn primary" id="onboardingNext" type="button">下一步</button>
       </div>
     </div>
   </div>
@@ -2185,7 +2224,8 @@
   ];
   const REPLY_FIELDS = [
     { key: "fragment_wait_seconds", label: "碎片消息等待", type: "number", min: 0, max: 5, step: 0.1, unit: "秒" },
-    { key: "fragment_max_wait_seconds", label: "碎片批次总等待上限", type: "number", min: 0, max: 30, step: 1, unit: "秒" },
+    { key: "fragment_max_messages", label: "每批最多消息条数", type: "number", min: 1, max: 50, step: 1, unit: "条" },
+    { key: "fragment_pre_gate_enabled", label: "碎片等待前先跑预 gate", type: "bool" },
     { key: "fragment_wait_private", label: "私聊也等待碎片", type: "bool" },
     { key: "proactive_cooldown_seconds", label: "主动回复冷却", type: "number", min: 0, max: 60, step: 0.1, unit: "秒" },
     { key: "proactive_group_judge", label: "群消息主动判定", type: "select", options: [["off", "关闭"], ["whitelist_empty", "白名单为空时"], ["all", "所有可回复的群"]] },
@@ -2231,10 +2271,12 @@
   ];
   const MENTION_FIELDS = [
     { key: "bot_names", label: "机器人称呼", type: "list", placeholder: "助手, bot" },
+    { key: "single_char_name_mode", label: "单字称呼匹配", type: "select", options: [["boundary", "独立成词（推荐）"], ["contains", "全文包含"]] },
+    { key: "register_bot_names_in_wake_prefix", label: "注册为宿主唤醒前缀（兼容旧行为）", type: "bool" },
     { key: "empty_mention_mode", label: "@ 回复方式", type: "select", options: [["fixed", "固定文案（不调模型）"], ["persona", "按人格生成"]] },
     { key: "empty_mention_reply", label: "@ 固定文案", type: "text", placeholder: "嗯？有事就说。" },
     { key: "empty_mention_persona_prompt", label: "@ 人格要求", type: "textarea" },
-    { key: "apply_to_private", label: "过滤私聊", type: "bool" },
+    { key: "apply_to_private", label: "接管私聊（不跑参与闸门）", type: "bool" },
   ];
   const OUTAGE_FIELDS = [
     { key: "reply_fallback_enabled", label: "兜底回复", type: "bool" },
@@ -2287,9 +2329,10 @@
     gate_hourly_budget: { desc: "每群每小时判定调用的总上限；文字、看图、兜底及记忆复判都计入。0 表示不限。", ex: "设 120 次：一条消息若用了文字和看图两层，就占 2 次，而不是 1 条消息。" },
     gate_vision_hourly_budget: { desc: "每群的多模态和主模型兜底共用此上限，同时仍受总判定上限约束。0 表示不限这一项。", ex: "设 20 次：看图 1 次再兜底 1 次，共占 2 次；用完后保持静默。" },
     gate_total_timeout_seconds: { desc: "整条判定共用的时限（1–60 秒，默认 18 秒），包含文字、看图、兜底和背景检索。碎片等待和回复生成另计。慢模型需要多等时，请同时调高本项。", ex: "总时限设 60 秒，文字已用 45 秒，后续看图和兜底合计最多还剩 15 秒。" },
-    fragment_wait_seconds: { desc: "明确 @、引用机器人、称呼唤醒和普通群聊都等待。同一会话、同一用户每次续发重置倒计时，安静结束后整批统一判断；其他用户不重置。续发只重置静默计时，整批还受「碎片批次总等待上限」约束。0关闭。", ex: "设3秒：第0秒@机器人，第2秒发「我想问」，第4秒发「怎么加点」；第7秒一起判断，只产生一次回复机会。" },
-    fragment_max_wait_seconds: { desc: "从这批碎片的第一条消息到达时刻开始算，最多等待此秒数；到点即使同一个人还在续发，也立即结束等待，用当前已合并内容进入判断。续发只重置上面的静默计时，不再延长总时长。0=不限制，默认10秒，范围0-30秒。", ex: "设8秒：第0秒开始连发，静默计时一直被续发重置，但到第8秒仍会结束等待并判断已收到的内容。" },
-    fragment_wait_private: { desc: "开启后私聊也按同用户续发重置碎片等待；默认关闭，与「过滤私聊」独立。整批同样受「碎片批次总等待上限」约束。", ex: "开启且等待3秒：连续私聊合并理解；关闭「过滤私聊」时照常直接交给主模型，不额外判参与分数。" },
+    fragment_wait_seconds: { desc: "明确 @、引用机器人、称呼唤醒和普通群聊都等待。普通群聊按 scene 共享，任何普通消息续发都会重置倒计时；明确呼叫按发送者独立。安静结束后整批统一判断。批次只由静默期和「每批最多消息条数」封批，不再有独立总时长上限。0关闭。", ex: "设3秒：第0秒@机器人，第2秒发「我想问」，第4秒发「怎么加点」；第7秒一起判断，只产生一次回复机会。" },
+    fragment_max_messages: { desc: "每批最多合并的消息条数；达到即封批并处理，不丢弃。普通群聊整批共享，明确呼叫按发送者各自计数。配合静默等待，连续快发时理论上限约为等待秒数×条数。", ex: "设10条、等待2秒：最多约20秒内封批；第10条到达时立即处理已收到的全部内容。" },
+    fragment_pre_gate_enabled: { desc: "普通群消息在进入碎片等待前先跑一次轻量参与判定；未通过不等待、不占批次、不进入后续流程。@/称呼 explicit 直接通过。判定模型故障时放行给封批后的最终 gate。", ex: "关闭：所有普通消息先等2秒再判定；开启：明显不该接的话在等待前就被静默，省一次碎片窗口。" },
+    fragment_wait_private: { desc: "开启后私聊也按同用户续发重置碎片等待；默认关闭，与「接管私聊」独立。私聊不跑参与闸门，只受碎片/水位配置影响。", ex: "开启且等待3秒：连续私聊合并理解；关闭时私聊直接交给主模型。" },
     proactive_cooldown_seconds: { desc: "上次主动回复后，同群在这段时间内不再主动接话。0 表示关闭冷却。", ex: "设 8 秒：机器人刚主动说完，接下来 8 秒不连续抢话。" },
     proactive_group_judge: { desc: "决定群里没 @、也没叫它名字的普通消息，要不要也送进判定。关闭：不补，只处理 @、称呼唤醒和 AstrBot 自己触发的消息。白名单为空时（默认）：没填群白名单才补，填了就不补。所有可回复的群：白名单里的群也补，名单外的群照旧只读不回。补判定要先过黑/灰/白名单和主动回复冷却，再走完整判定（去重、每小时预算、总时限、模型打分）；判为静默不会生成回复，也不会先发「我看看」这类垫场句。只影响群聊，私聊不受影响。每条通过预筛的普通群消息会调用一次判定模型，群越活跃费用越高。", ex: "保持默认：没填群白名单的群，普通聊天也会先判定再决定接不接话；填了白名单就不补。" },
     duplicate_window_seconds: { desc: "近期已回复的相同文字，在同群的这段时间里不重复回复。0 表示关闭去重。", ex: "设 60 秒：同群一分钟内再次问相同的「怎么下载」，避免重复回答。" },
@@ -2352,20 +2395,20 @@
     understand_voice_provider_id: { desc: "语音转写用的模型，需支持音频输入或原生 STT。清空并保存后跟随会话原生 STT；会话未配置 STT 时明确提示转写失败。", ex: "选原生 STT：用宿主语音识别转写。" },
     reply_recall_group: { desc: "群消息在判定或生成期间被撤回，就放弃这条回复。", ex: "开启：对方发完立刻撤回，机器人不再追着回。" },
     reply_recall_private: { desc: "私聊消息被撤回时同样放弃回复。", ex: "开启：私聊撤回后不再回复。" },
-    outage_notify_interval_minutes: { desc: "私聊异常提醒的最短间隔；每次异常仍会写入最近判断。", ex: "设 10 分钟：连续故障10分钟内最多私聊一次，其他异常可在列表查看。" },
+    outage_notify_interval_minutes: { desc: "非模型类私聊提醒的最短间隔；模型失败固定按「模型+错误类别」各自 10 分钟限频，不读取此项。", ex: "设 10 分钟：最终发送连续异常10分钟内最多私聊一次，其他异常可在列表查看。" },
     outage_watch_classifier: { desc: "监控判定小模型链路是否连续失败。", ex: "开启：判定上游全挂时提醒管理员。" },
     outage_watch_vision: { desc: "监控判定阶段的看图模型。", ex: "开启：看图模型报错、判定因此降级时提醒。" },
     outage_watch_understand_image: { desc: "监控图片理解（提取摘要）那条链路。", ex: "开启：图片理解超时或报错时提醒。" },
     outage_watch_understand_voice: { desc: "监控语音转写链路。", ex: "开启：语音转写失败导致忽略语音时提醒。" },
     outage_watch_main_model: { desc: "监控主对话模型是否成功生成。", ex: "开启：主模型报错、只能兜底或静默时提醒。" },
     outage_watch_tts: { desc: "监控语音回复合成；它依赖主模型，属于间接监控。", ex: "开启：语音回复合成失败时提醒。" },
-    outage_watch_image_gen: { desc: "监控 AI 生图链路。", ex: "开启：生图接口失败或额度用尽时提醒。" },
+    outage_watch_image_gen: { desc: "监控 AI 生图链路。", ex: "开启：生图接口异常、超时或上游 5xx 时提醒；内容审核拒绝、额度用尽、无错误证据的未知结果不提醒。" },
   };
   // 问号中的开启/关闭/设置位置单独明确，作用与示例仍复用后端参数手册。
   const SWITCH_HELP = {
     gate_upstream_fanout_enabled: {on:"自动路由按优先级逐个短超时尝试上游。",off:"交给所选模型或路由的原生请求流程。",setup:"判定参数 → 参与判断 → 判定小模型、单上游尝试超时；锁定上游时不轮转。"},
     gate_main_fallback_enabled: {on:"判定看图调用异常时，尝试支持图片的会话主模型；正常静默不兜底。",off:"不调用主模型补做看图判定，视觉调用失败时保持静默。",setup:"判定参数 → 图片与主模型兜底，设置视觉模型和兜底超时；主模型在原生配置页选择。"},
-    fragment_wait_private: {on:"私聊同一用户的碎片合并后处理，续发重置静默等待。",off:"私聊不等待碎片；群聊按自己的等待设置处理。",setup:"回复行为 → 回复节奏，设置碎片消息等待与批次总等待上限。"},
+    fragment_wait_private: {on:"私聊同一用户的碎片合并后处理，续发重置静默等待。",off:"私聊不等待碎片；群聊按自己的等待设置处理。",setup:"回复行为 → 回复节奏，设置碎片消息等待与每批最多消息条数。"},
     expression_takeover_enabled: {on:"使用 LH 的独立输入理解、引用、@、Emoji 清理和模拟打字。",off:"输入理解与回复方式交给宿主；撤回与碎片等待仍分别生效。",setup:"回复行为 → 回复方式与内容理解；多气泡在原生配置 → 原生分段回复设置。"},
     expression_private_reuse: {on:"私聊沿用回复方式中的引用与 Emoji 清理设置；@ 仍仅用于群聊。",off:"私聊不自动引用当前消息，并保留正文 Emoji。",setup:"回复行为 → 回复方式，先开启回复方式管理，再选择引用与清理开关。"},
     reply_quote_enabled: {on:"首条可承载头的正文引用当前有效原消息；没有有效消息 ID 不添加。",off:"不添加自动引用，工具明确引用的其他消息仍保留。",setup:"回复行为 → 回复方式；先开启回复方式管理，私聊还需开启私聊复用。"},
@@ -2390,9 +2433,9 @@
   for (const [key, model] of Object.entries({classifier:"判断",vision:"判定看图",understand_image:"图片理解",
     understand_voice:"语音转写",main_model:"主对话",tts:"语音回复（间接感知）",image_gen:"AI 生图"})) {
     SWITCH_HELP["outage_watch_"+key] = {
-      on:"此模型调用失败或超时时，按共享通知间隔私聊提醒管理员。",
+      on:"此模型调用失败或超时时，按「模型+错误类别」10 分钟限频私聊提醒管理员。",
       off:"不发送此类模型故障提醒，故障记录仍保留；最终回复未确认发出时仍按全局健康检查处理。",
-      setup:"断线恢复 → 开启断线恢复，填写提醒管理员 QQ 和提醒间隔；本项监控"+model+"链路。",
+      setup:"断线恢复 → 开启断线恢复，填写提醒管理员 QQ；本项监控"+model+"链路。",
     };
   }
   function fieldHelp(key) {
@@ -2420,7 +2463,8 @@
     gate_vision_hourly_budget: "设 0：不限制视觉层次数，但每次看图仍计入总判定预算。",
     gate_total_timeout_seconds: "设 8 秒：文字、记忆和图片链路合计超过 8 秒就终止并静默。",
     fragment_wait_seconds: "设 0：关闭碎片合并，明确呼叫会立即继续处理，可能抢在用户补充问题前回复。",
-    fragment_max_wait_seconds: "设 0：不限制总等待时长，续发可以无限延长整批，回复更容易在发送前过期；建议与回复机会有效期一起核对。",
+    fragment_max_messages: "设 10：第 10 条到达立即封批处理；设太小会切碎长连发，设太大可能等更久。",
+    fragment_pre_gate_enabled: "开启：普通消息先判定再等待，明显不该接的话不占碎片批次；关闭则先等再判。",
     fragment_wait_private: "关闭：群聊仍等待碎片，私聊消息则不经过这段合并等待。",
     proactive_cooldown_seconds: "设 0：取消主动回复冷却，多人连续发言时机器人可能更频繁参与。",
     proactive_group_judge: "选「所有可回复的群」：白名单里的群也会逐条判定，成本最高；只想回 @ 或省判定费，就选「关闭」。",
@@ -4418,6 +4462,139 @@
     }
   });
 
+  // 首次启用的轻量引导：只在后端 onboarding.pending 时自动出现。
+  // 关闭不写状态，只有保存成功才由后端标记完成。
+  const ONBOARDING_STEPS = [
+    {
+      title: "这个插件做什么",
+      lead: "LivingHello 先判断一条消息现在该不该接，再交给 AstrBot 的主模型写回复。",
+      points: [
+        ["不用改宿主", "装上就能用，设置都在本页；也可以和 LivingEmotion 等插件联用。"],
+        ["硬闸门把关", "判定不适合参与的消息直接静默，不浪费主模型调用。"],
+      ],
+    },
+    {
+      title: "关键设置在哪",
+      lead: "常用设置都在这个页面，第一次可以先保持默认，之后再慢慢调。",
+      points: [
+        ["判定设置", "选判定用的小模型、参与阈值和上下文条数。"],
+        ["回复与私聊", "管群/私聊名单、回复方式、节奏和撤回保护。"],
+        ["原生配置", "选主模型、固定人格和分段回复。"],
+      ],
+    },
+    {
+      title: "填写管理员告警 QQ",
+      lead: "模型故障、内容校验失败等告警会私聊到管理员 QQ。不填就收不到告警，只能自己看日志。",
+      adminAlert: true,
+      points: [
+        ["为什么重要", "主模型调不通或内容校验系统异常时，公开层不会发固定句，只会私聊管理员。"],
+        ["可以跳过", "不填也能继续保存和完成引导；只是出问题时没人收到私聊提醒。"],
+      ],
+    },
+    {
+      title: "保存一次就不再提示",
+      lead: "改完点右上角「保存参数」或底部「保存更新」。保存成功后，这层引导会标记为已完成。",
+      points: [
+        ["只点关闭不算完成", "还没有保存过配置时，下次打开插件页仍会看到这个引导。"],
+        ["想再看怎么办", "点页面顶部的「快速开始」，可以随时查看完整上手说明。"],
+      ],
+    },
+  ];
+  let onboardingStep = 0;
+  let onboardingShown = false;
+
+  function adminAlertConfigured() {
+    const draft = state?.draft || {};
+    const config = state?.data?.config || {};
+    const value = Object.hasOwn(draft, "outage_notify_admin_qq")
+      ? draft.outage_notify_admin_qq : config.outage_notify_admin_qq;
+    return Array.isArray(value) ? value.filter(Boolean).length > 0 : !!value;
+  }
+
+  function jumpToAdminAlertField() {
+    toggleDialog("onboardingModal", false);
+    selectPage("reply");
+    switchSub("outage");
+    requestAnimationFrame(() => {
+      const input = el("field-outage_notify_admin_qq");
+      if (!input) return;
+      const row = input.closest(".row") || input;
+      const inset = el("replySubTabs").offsetHeight + 16;
+      window.scrollTo({
+        top: window.scrollY + row.getBoundingClientRect().top - inset,
+        behavior: "instant",
+      });
+      input.focus({ preventScroll: true });
+      input.classList.add("field-highlight");
+      window.setTimeout(() => input.classList.remove("field-highlight"), 2600);
+    });
+  }
+
+  function renderOnboarding() {
+    const step = ONBOARDING_STEPS[onboardingStep];
+    el("onboardingCount").textContent = (onboardingStep + 1) + " / " + ONBOARDING_STEPS.length;
+    el("onboardingStepTitle").textContent = step.title;
+    el("onboardingLead").textContent = step.lead;
+    const pointsHost = el("onboardingPoints");
+    pointsHost.replaceChildren(...step.points.map(([label, text]) => {
+      const item = document.createElement("li");
+      const name = document.createElement("b");
+      name.textContent = label + "：";
+      item.append(name, document.createTextNode(text));
+      return item;
+    }));
+    if (step.adminAlert && !adminAlertConfigured()) {
+      const warning = document.createElement("li");
+      warning.className = "onboarding-warning";
+      const text = document.createElement("span");
+      const strong = document.createElement("strong");
+      strong.textContent = "强烈建议现在填写：";
+      text.append(strong, document.createTextNode(
+        "不填管理员 QQ，模型故障和内容校验失败时你收不到私聊告警，只能自己看日志。"));
+      const jump = document.createElement("button");
+      jump.type = "button";
+      jump.className = "btn primary";
+      jump.textContent = "去填写";
+      jump.addEventListener("click", jumpToAdminAlertField);
+      warning.append(text, jump);
+      pointsHost.append(warning);
+    }
+    el("onboardingRail").replaceChildren(...ONBOARDING_STEPS.map((_, index) => {
+      const dot = document.createElement("span");
+      dot.className = "intro-dot" + (index === onboardingStep ? " on" : index < onboardingStep ? " done" : "");
+      return dot;
+    }));
+    el("onboardingPrev").disabled = onboardingStep === 0;
+    el("onboardingNext").textContent = onboardingStep === ONBOARDING_STEPS.length - 1 ? "知道了" : "下一步";
+    el("onboardingBody").scrollTop = 0;
+  }
+
+  function showOnboarding() {
+    if (onboardingShown) return;
+    onboardingShown = true;
+    onboardingStep = 0;
+    renderOnboarding();
+    toggleDialog("onboardingModal", true);
+  }
+
+  el("onboardingClose").addEventListener("click", () => toggleDialog("onboardingModal", false));
+  el("onboardingPrev").addEventListener("click", () => {
+    if (onboardingStep > 0) {
+      onboardingStep -= 1;
+      renderOnboarding();
+      el("onboardingStepTitle").focus({ preventScroll: true });
+    }
+  });
+  el("onboardingNext").addEventListener("click", () => {
+    if (onboardingStep < ONBOARDING_STEPS.length - 1) {
+      onboardingStep += 1;
+      renderOnboarding();
+      el("onboardingStepTitle").focus({ preventScroll: true });
+    } else {
+      toggleDialog("onboardingModal", false);
+    }
+  });
+
   const SUB_PANELS = ["reply", "coupling", "native", "mention", "understanding", "policy", "outage", "prompts"];
   function switchSub(name) {
     if (!SUB_PANELS.includes(name)) name = "reply";
@@ -4500,6 +4677,7 @@
     renderDistribution();
     renderDecisions();
     if (state.q.trim() || state.category) searchDecisions();
+    if (data.onboarding?.pending) showOnboarding();
   }
 
   function applySavedConfig(data, payload, snapshot) {
@@ -4697,6 +4875,7 @@
     if (errors.length) el("saveBarText").textContent = "仍有改动未保存 · " + errors.join(" · ");
     // 先显示确认结果；读取失败只显示在各自区域，不改变保存结果。
     if (saved.length) {
+      if (state.data?.onboarding) state.data.onboarding = { pending: false, status: "completed" };
       void load(false);
       void loadFlow();
     }
@@ -4860,6 +5039,7 @@
       return;
     }
     if (ev.key !== "Escape") return;
+    if (el("onboardingModal").classList.contains("show")) toggleDialog("onboardingModal", false);
     if (el("introModal").classList.contains("show")) toggleDialog("introModal", false);
     if (el("rawModal").classList.contains("show")) closeRawModal();
     if (el("helpModal").classList.contains("show")) closeHelp();

@@ -282,7 +282,12 @@ class Understanding:
                                     "image_policy_changed", "image_superseded",
                                     "image_download_unavailable"}:
                     report_model_fault(self.plugin, "understand_image", state,
-                                       self._fault_detail(exc, "", "vision"), event)
+                                       event=event,
+                                       provider_id=self._provider_identity(
+                                           provider, "", kwargs.get("model", ""))[0],
+                                       model=self._provider_identity(
+                                           provider, "", kwargs.get("model", ""))[1],
+                                       layer="vision", error=exc)
             finally:
                 if start not in notes:
                     notes[start] = f"[{label}未完成读取，勿猜测内容]"
@@ -620,6 +625,28 @@ class Understanding:
                        IndexError, KeyError)
 
     @staticmethod
+    def _provider_identity(provider, selected="", model=""):
+        """返回 provider_id 与真实模型名；取不到时留空，供告警展示。"""
+        provider_id = ""
+        meta = getattr(provider, "meta", None)
+        if callable(meta):
+            try:
+                provider_id = str(getattr(meta(), "id", "") or "")
+            except Exception:
+                provider_id = ""
+        if not provider_id and selected:
+            provider_id = str(selected).split("::", 1)[0]
+        real_model = str(model or "")
+        if not real_model:
+            try:
+                real_model = str(provider.get_model() or "")
+            except Exception:
+                real_model = ""
+        if selected and "::" in str(selected):
+            real_model = str(selected).split("::", 1)[1] or real_model
+        return provider_id, real_model
+
+    @staticmethod
     def _fault_detail(exc: BaseException, selected: str, role: str) -> str:
         """把异常翻译成能直接照做的原因，而不是只报类型名。"""
         reason = str(exc or "").strip()
@@ -713,6 +740,7 @@ class Understanding:
             if role == "video":
                 event.set_extra("_livinghello_vision_batch_calls",
                                 event.get_extra("_livinghello_vision_batch_calls", 0))
+            provider, kwargs, selected = None, {}, ""
             try:
                 if visual:
                     # 各自覆盖优先，留空跟随共用项；视频不能借用图片理解的覆盖值。
@@ -752,6 +780,13 @@ class Understanding:
                         observation.vision_summary = text[:12000]
                     observation.text += "\n[" + label + "] " + text[:12000]
                     observation.prompt += "\n[" + label + "] " + text[:12000]
+                    try:
+                        pid, pmodel = self._provider_identity(
+                            provider, selected, kwargs.get("model", ""))
+                        await self.plugin._reply_health().model_recovered(
+                            pid or "-", pmodel or "-", event)
+                    except Exception:
+                        pass
                 elif role == "vision" and not observation.vision_summary:
                     state = "uncollected"
                     observation.vision_unresolved = True
@@ -768,10 +803,13 @@ class Understanding:
                     state = "failed"
                 observation.errors.append(role + ":" + type(exc).__name__)
                 if role != "video":
+                    pid, pmodel = self._provider_identity(
+                        provider, selected, kwargs.get("model", ""))
                     report_model_fault(
                         self.plugin,
                         "understand_image" if role == "vision" else "understand_voice",
-                        state, self._fault_detail(exc, selected, role), event)
+                        state, event=event, provider_id=pid, model=pmodel,
+                        layer="vision", error=exc)
                 if visual:
                     observation.vision_unresolved = True
                 label = "视频理解" if role == "video" else "图片理解" if visual else "语音转写"

@@ -17,7 +17,7 @@ class Ticket:
 
 @dataclass(eq=False)
 class Batch:
-    key: tuple[str, str]
+    key: tuple
     deadline: float
     quiet_seconds: float
     clock: object = time.monotonic
@@ -28,14 +28,18 @@ class Batch:
     characters: int = 0
     blocked: bool = False
     finished: bool = False
-    # 批次总等待上限：started 是首条消息到达时刻，max_wait<=0 表示不限制。
     started: float = 0.0
     max_wait: float = 0.0
+    max_messages: int = 10
+    owner_sender: str = ""
+    owner_event: object | None = None
+    close_reason: str = ""
+    consumed: bool = False
 
 
 class FragmentWait:
     CAPACITY = 256
-    MAX_MESSAGES = 128
+    MAX_MESSAGES = 10
     MAX_CHARACTERS = 65536
     DEDUP_CAPACITY = 4096
     DEDUP_TTL = 120
@@ -48,13 +52,18 @@ class FragmentWait:
         self.closed = False
 
     def observe(self, event, key, snapshot, seconds, explicit=False, message_id="",
-                max_wait=0):
-        """同步登记到达时间，不能被撤回窗口、归档或模型耗时推迟。"""
+                max_wait=0, max_messages=None, owner_sender=""):
+        """同步登记到达时间，不能被撤回窗口、归档或模型耗时推迟。
+
+        ``max_wait`` 保留参数兼容，但不再作为批次总时长的硬上限：批次只由
+        ``fragment_wait_seconds`` 的静默期和 ``max_messages`` 条数封批。
+        """
         now = self.clock()
         ticket = Ticket(event, snapshot)
         if self.closed:
             ticket.reason = "fragment_closed"
             return ticket
+        limit = max(1, int(max_messages or self.MAX_MESSAGES))
         while self.seen and now - next(iter(self.seen.values())) >= self.DEDUP_TTL:
             self.seen.popitem(last=False)
         if message_id and message_id not in {"0", "None", "null"}:
@@ -74,21 +83,27 @@ class FragmentWait:
             if len(self.batches) >= self.CAPACITY:
                 ticket.reason = "fragment_capacity"
                 return ticket
-            batch = Batch(key, self._deadline(now, seconds, max_wait, now), seconds,
-                          clock=self.clock, started=now, max_wait=max_wait)
+            batch = Batch(key, self._deadline(now, seconds, 0, now), seconds,
+                          clock=self.clock, started=now, max_wait=0,
+                          max_messages=limit, owner_sender=str(owner_sender or ""),
+                          owner_event=event)
             self.batches[key] = batch
         ticket.batch = batch
         batch.latest = ticket
-        batch.deadline = self._deadline(now, seconds, batch.max_wait, batch.started)
+        batch.deadline = self._deadline(now, seconds, 0, batch.started)
         batch.explicit = batch.explicit or explicit
         batch.characters += len(snapshot.get("text", ""))
-        if (len(batch.items) >= self.MAX_MESSAGES
-                or batch.characters > self.MAX_CHARACTERS):
-            # 不截掉半句话后作判断；本批静默，归档仍保留全部原文。
-            batch.blocked = True
-            batch.items.clear()
         if not batch.blocked:
             batch.items.append(ticket)
+        if batch.characters > self.MAX_CHARACTERS:
+            # 不静默丢整批：按已收到的内容封批，让 gate/回复决定怎么处理。
+            batch.finished = True
+            batch.close_reason = "max_characters"
+            self._remove(batch)
+        elif len(batch.items) >= batch.max_messages:
+            batch.finished = True
+            batch.close_reason = "max_messages"
+            self._remove(batch)
         batch.changed.set()
         return ticket
 
@@ -104,13 +119,20 @@ class FragmentWait:
             while True:
                 if self.closed:
                     raise asyncio.CancelledError
-                if batch.blocked or batch.finished:
+                if batch.blocked:
                     return None
                 if batch.latest is not ticket:
                     return None
+                if batch.finished:
+                    if batch.consumed:
+                        return None
+                    batch.consumed = True
+                    return tuple(batch.items)
                 remaining = batch.deadline - self.clock()
                 if remaining <= 0:
                     batch.finished = True
+                    batch.consumed = True
+                    batch.close_reason = batch.close_reason or "quiet_timeout"
                     self._remove(batch)
                     return tuple(batch.items)
                 batch.changed.clear()
@@ -133,11 +155,12 @@ class FragmentWait:
 
     @staticmethod
     def _deadline(now, seconds, max_wait, started):
-        """续发只重置安静期；总上限从该批第一条消息起算，0 表示不限制。"""
-        quiet = now + seconds
-        if max_wait <= 0:
-            return quiet
-        return min(quiet, started + max_wait)
+        """续发只重置安静期；不再使用独立批次总时长上限。
+
+        批次最长时长由“每条重置 ``seconds`` × 最多 ``max_messages`` 条”
+        自然约束；``max_wait`` 仅保留签名兼容。
+        """
+        return now + seconds
 
     async def close(self):
         self.closed = True

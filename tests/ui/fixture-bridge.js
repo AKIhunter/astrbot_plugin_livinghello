@@ -4,6 +4,7 @@
   const query = new URLSearchParams(location.search);
   const calls = [];
   let modelCalls = 0;
+  let onboardingPending = query.get("onboarding") === "pending";
   let outageState = query.get("outage") || "healthy";
   const connected = {
     livingemotion: query.get("coupling") === "connected",
@@ -68,8 +69,15 @@
     gate_vision_hourly_budget: 20,
     gate_total_timeout_seconds: 18,
     fragment_wait_seconds: 3,
-    fragment_max_wait_seconds: 10,
+    fragment_max_messages: 10,
+    fragment_pre_gate_enabled: true,
+    fragment_max_wait_seconds: 0,
     fragment_wait_private: false,
+    apply_to_private: true,
+    single_char_name_mode: "boundary",
+    register_bot_names_in_wake_prefix: false,
+    content_validation_alert_enabled: true,
+    content_validation_alert_interval_minutes: 10,
     proactive_cooldown_seconds: 8,
     duplicate_window_seconds: 60,
     gate_reply_max_age_seconds: 30,
@@ -97,8 +105,11 @@
     empty_mention_mode: "fixed",
     empty_mention_reply: "在呢，继续说。",
     empty_mention_persona_prompt: "",
-    apply_to_private: false,
+    apply_to_private: true,
   };
+  if (query.get("admin")) {
+    config.outage_notify_admin_qq = query.get("admin").split(",").filter(Boolean);
+  }
 
   const structuredDecision = {
     ts: 1793949000,
@@ -237,6 +248,7 @@
   function stateData() {
     return {
       version: "fixture-task9",
+      onboarding: { pending: onboardingPending, status: onboardingPending ? "pending" : "completed" },
       mode: config.gate_mode || "enforce",
       config,
       function_coupling: { integrations: Object.fromEntries(
@@ -391,6 +403,7 @@
       if (path === "console/native-profile") return ok({ saved: true, config_id: "default" });
       if (path === "console/config") {
         Object.assign(config, payload);
+        onboardingPending = false;
         // 模拟真实后端_coerce的QQ列表规范化；前端list输入按字符串提交。
         if (Object.hasOwn(payload, "outage_notify_admin_qq")) {
           const raw = payload.outage_notify_admin_qq;

@@ -12,11 +12,12 @@ except ImportError:
 
 
 class ImageRequestError(NativeReplyError):
-    def __init__(self, status, kind, *, code="", error_type=""):
+    def __init__(self, status, kind, *, code="", error_type="", failure_class=""):
         super().__init__(f"生图接口HTTP {status}", status)
         self.kind = kind
         self.code = code
         self.error_type = error_type
+        self.failure_class = failure_class or kind
 
 
 def _error_identifier(value):
@@ -33,21 +34,37 @@ def payload_failure(status, payload):
     error = error if isinstance(error, dict) else {}
     code = _error_identifier(error.get("code"))
     error_type = _error_identifier(error.get("type"))
-    if code.lower() == "content_policy_violation" or status == 451:
-        # 451 = 部分上游（如 gpt-image-2.6-flare）用「Unavailable For Legal Reasons」
-        # 表达内容审核拒绝；与 content_policy_violation 同类，走等义词改词重试。
+    lowered = code.lower()
+    if status == 451 or lowered in {"content_safety", "content_filter"}:
+        # 451/内容安全是明确的策略拒绝。不能靠自动改写绕过审核，
+        # 交给更高层走“调整画面还是算了”的终态，不再同句重试。
         kind = "content_rejected"
-    elif status == 429 or code.lower() in {"rate_limit_exceeded", "rate_limited", "too_many_requests"}:
+        failure_class = "policy_rejected"
+    elif lowered == "content_policy_violation":
+        # 402/400 的 content_policy_violation 仍按原有可改词重试处理；
+        # 只有 451 或明确 content_safety 才升级为不可自动改写的策略拒绝。
+        kind = "content_rejected"
+        failure_class = "content_rejected"
+    elif status == 429 or lowered in {"rate_limit_exceeded", "rate_limited", "too_many_requests"}:
         kind = "rate_limited"
-    elif (400 <= status < 500 or code.lower() in {
+        failure_class = "rate_limited"
+    elif status >= 500:
+        # 5xx 可能已执行，仍按 result_unknown 处理；但分类上属于可重试的
+        # 上游瞬时故障，供 LE 在确认未发送时退避重试。
+        kind = "result_unknown"
+        failure_class = "provider_transient"
+    elif (400 <= status < 500 or lowered in {
             "invalid_api_key", "authentication_error", "permission_denied", "model_not_found",
             "invalid_request_error", "invalid_parameter", "unsupported_model",
     } or error_type.lower() in {"invalid_request_error", "authentication_error", "permission_error"}):
         kind = "provider_error"
+        failure_class = "provider_error"
     else:
         # 未知上游错误仍可能已执行，不能凭 HTTP 200/5xx 自动重新收费。
         kind = "result_unknown"
-    return ImageRequestError(status, kind, code=code, error_type=error_type)
+        failure_class = "result_unknown"
+    return ImageRequestError(status, kind, code=code, error_type=error_type,
+                             failure_class=failure_class)
 
 
 def http_failure(status, detail):
@@ -78,3 +95,22 @@ def describe_failure(exc, *, requested):
     if isinstance(exc, asyncio.TimeoutError) and requested:
         kind = "result_unknown"
     return kind, REASONS[kind]
+
+
+def failure_class_of(exc, kind, *, requested):
+    """稳定失败分类；不把上游正文或地址带出去。"""
+    explicit = str(getattr(exc, "failure_class", "") or "")
+    if explicit:
+        return explicit
+    if isinstance(exc, asyncio.TimeoutError):
+        return "provider_transient" if requested else "provider_error"
+    return {
+        "content_rejected": "content_rejected",
+        "rate_limited": "rate_limited",
+        "provider_error": "provider_error",
+        "result_unknown": "result_unknown",
+        "delivery_unknown": "delivery_unknown",
+        "quota_exhausted": "quota_exhausted",
+        "prompt_too_long": "prompt_too_long",
+        "prompt_adjustment_required": "prompt_adjustment_required",
+    }.get(kind, "result_unknown" if requested else "provider_error")

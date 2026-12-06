@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager, closing
+from datetime import datetime
 import json
 import math
 import re
@@ -15,12 +16,26 @@ from astrbot.api.event import MessageChain
 from astrbot.api.message_components import At, Plain, Reply
 
 try:
+    from ..event_compat import is_cron_event as _is_cron_event
     from ..integrations.guard_tool_result import failed as tool_result_failed
 except ImportError:  # 兼容独立离线入口
+    from event_compat import is_cron_event as _is_cron_event
     from integrations.guard_tool_result import failed as tool_result_failed
 
 KEY = "_livinghello_reply_health"
 WINDOW = 600
+# 同一会话 + 同一上游的连续失败在 120 秒内只算一个 incident；
+# incident 本身 600 秒内最多提醒一次，避免同一故障刷屏。
+INCIDENT_WINDOW = 120.0
+INCIDENT_THROTTLE = 600.0
+LAYER_BY_KEY = {
+    "classifier": "classifier",
+    "vision": "vision",
+    "understand_image": "vision",
+    "understand_voice": "vision",
+    "main_model": "main_model",
+    "main_fallback": "main_fallback",
+}
 # 可单独勾选通知的模型；tts 由宿主执行，只能间接感知，默认不提醒。
 MODEL_WATCH = {
     "classifier": "判断模型",
@@ -240,6 +255,94 @@ def safe_excerpt(value, limit=160):
     return re.sub(r"\s+", " ", text).strip()[:limit]
 
 
+def session_label(event):
+    """告警会话标识：群聊只取群号，私聊只取对方 QQ；缺失时返回 -。"""
+    if event is None:
+        return "-"
+    def read(name):
+        getter = getattr(event, name, None)
+        if not callable(getter):
+            return ""
+        try:
+            return str(getter() or "").strip()
+        except Exception:
+            return ""
+    group = read("get_group_id")
+    if group:
+        return "群 " + safe_excerpt(group, 32)
+    sender = read("get_sender_id")
+    if sender:
+        return "私聊 " + safe_excerpt(sender, 32)
+    return "-"
+
+
+def session_key(event):
+    """告警聚合键：同一会话内的同一上游才合并，不跨群/私聊。"""
+    if event is None:
+        return "-"
+    def read(name):
+        getter = getattr(event, name, None)
+        if not callable(getter):
+            return ""
+        try:
+            return str(getter() or "").strip()
+        except Exception:
+            return ""
+    group = read("get_group_id")
+    if group:
+        return "group:" + group
+    sender = read("get_sender_id")
+    if sender:
+        return "private:" + sender
+    return str(getattr(event, "unified_msg_origin", "") or "") or "-"
+
+
+def normalize_identity(provider_id="", model=""):
+    """统一告警身份：实际 provider + 实际模型。
+
+    路由会把 ``provider::model`` 或 ``router:upstream_N::model`` 编进字段，
+    这里只拆一次，输出 ``multi_api_router:upstream_1 | grok-4.7`` 这种口径。
+    """
+    pid = str(provider_id or "").strip()
+    mdl = str(model or "").strip()
+    if "::" in mdl:
+        left, right = mdl.split("::", 1)
+        if left.strip():
+            pid = left.strip()
+        if right.strip():
+            mdl = right.strip()
+    if "::" in pid:
+        left, right = pid.split("::", 1)
+        pid = left.strip()
+        if not mdl and right.strip():
+            mdl = right.strip()
+    return pid or "-", mdl or "-"
+
+
+def router_identity(plugin, provider_id, model):
+    """路由父 provider + 唯一同名模型时，补成实际上游 provider。"""
+    pid, mdl = normalize_identity(provider_id, model)
+    if not pid or not mdl or pid == "-":
+        return pid, mdl
+    try:
+        try:
+            from ..integrations.guard_router_connections import router_connections
+        except ImportError:
+            from integrations.guard_router_connections import router_connections
+        connections = router_connections(getattr(plugin, "context", None))
+    except Exception:
+        return pid, mdl
+    if not isinstance(connections, dict) or not connections:
+        return pid, mdl
+    if pid in connections:
+        return pid, mdl
+    matches = [key for key, row in connections.items()
+               if isinstance(row, dict) and str(row.get("model") or "") == mdl]
+    if len(matches) == 1:
+        return matches[0], mdl
+    return pid, mdl
+
+
 def error_category(value):
     """兼容旧调用：只返回类别；处置统一由 classify() 给出。"""
     return classify(value)[0]
@@ -273,11 +376,8 @@ def substantive(chain):
 
 
 def is_cron_event(event):
-    """宿主 CronMessageEvent 的平台名固定为 cron；只据此识别主动任务。"""
-    try:
-        return str(event.get_platform_name() or "") == "cron"
-    except Exception:
-        return False
+    """4.29 平台名 cron；4.30 认 AgentWakeupEvent(source=cron)，也认已补的 extra。"""
+    return _is_cron_event(event)
 
 
 def tool_result_text(tool_result):
@@ -319,6 +419,8 @@ class ReminderStore:
             with db:
                 db.execute("CREATE TABLE IF NOT EXISTS health (id INTEGER PRIMARY KEY, payload TEXT)")
                 db.execute("CREATE TABLE IF NOT EXISTS reminder (id INTEGER PRIMARY KEY, claimed REAL)")
+                db.execute("CREATE TABLE IF NOT EXISTS reminder_kinds "
+                           "(kind TEXT PRIMARY KEY, claimed REAL)")
                 yield db
 
     def read(self):
@@ -358,15 +460,60 @@ class ReminderStore:
             self.health = "unavailable"
             return False
 
+    def claim_kind(self, now, window, kind="outage"):
+        """按告警类型分键节流；outage 沿用旧单行，保持兼容。"""
+        kind = str(kind or "outage")
+        if kind == "outage":
+            return self.claim(now, window)
+        if not math.isfinite(now):
+            return False
+        try:
+            with self._db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute("SELECT claimed FROM reminder_kinds WHERE kind=?",
+                                 (kind,)).fetchone()
+                if row and now - row[0] < window:
+                    return False
+                db.execute("INSERT OR REPLACE INTO reminder_kinds VALUES (?,?)",
+                           (kind, now))
+            self.health = "ready"
+            return True
+        except (OSError, sqlite3.Error):
+            self.health = "unavailable"
+            return False
 
-def report_model_fault(plugin, key, category, detail="", event=None):
+    def reset_prefix(self, prefix):
+        """模型恢复后清掉该模型的全部错误类别节流记录。"""
+        prefix = str(prefix or "")
+        if not prefix:
+            return False
+        try:
+            with self._db() as db:
+                db.execute("DELETE FROM reminder_kinds WHERE substr(kind,1,?)=?",
+                           (len(prefix), prefix))
+            self.health = "ready"
+            return True
+        except (OSError, sqlite3.Error):
+            self.health = "unavailable"
+            return False
+
+
+def report_model_fault(plugin, key, category, detail="", event=None, *,
+                       provider_id="", model="", error=None,
+                       error_type="", error_code="", error_message="",
+                       layer="", stage=""):
     """后台触发一次模型级提醒；未启用或未配置监测时静默跳过。"""
     factory = getattr(plugin, "_reply_health", None)
     if not callable(factory):
         return
+    if error is not None and not (error_type and error_message):
+        error_type, error_code, error_message = model_error_fields(error, category)
     try:
         task = asyncio.ensure_future(factory().model_fault(
-            key, category, detail=detail, event=event))
+            key, category, detail=detail, event=event,
+            provider_id=provider_id, model=model,
+            error_type=error_type, error_code=error_code,
+            error_message=error_message, layer=layer or stage))
     except Exception:
         return
     bucket = getattr(plugin, "_model_fault_tasks", None)
@@ -380,6 +527,22 @@ def report_model_fault(plugin, key, category, detail="", event=None):
     task.add_done_callback(bucket.discard)
 
 
+def model_error_fields(value, category=""):
+    """提取异常类型/错误码/错误消息；消息交给 safe_excerpt 统一脱敏。"""
+    if isinstance(value, BaseException):
+        error_type = type(value).__name__
+        code = (getattr(value, "status_code", None)
+                or getattr(value, "status", None)
+                or getattr(value, "code", None) or "")
+        message = str(value)
+    else:
+        error_type = type(value).__name__ if value is not None else (category or "ModelError")
+        code = ""
+        message = str(value or "")
+    return (safe_excerpt(error_type, 60), safe_excerpt(str(code), 40),
+            safe_excerpt(message, 200))
+
+
 class ReplyHealth:
     MAX_ACTIVE = 256
 
@@ -388,6 +551,7 @@ class ReplyHealth:
         self.store = ReminderStore(getattr(plugin, "data_dir", None))
         self.summary, self.claimed_at = self.store.read()
         self.active, self.tasks = {}, set()
+        self.incidents = {}
         self.closed = False
         self.notification = "not_attempted"
         self.state_lock = asyncio.Lock()
@@ -486,13 +650,22 @@ class ReplyHealth:
         # 类型/宿主except已证明Agent失败；初始化异常可能早于on_agent_begin。
         row["expected"] = True
         # 不把宿主异常原文转发给任何聊天；类别足够定位，原文留在宿主日志。
-        row["fault"] = ("main_model", error_category(
-            native_exception if native_exception is not None else text))
+        category = error_category(
+            native_exception if native_exception is not None else text)
+        row["fault"] = ("main_model", category)
+        error_type, error_code, error_message = model_error_fields(
+            native_exception if native_exception is not None else text, category)
+        if native_exception is None:
+            error_type = "NativeError"
+        row["fault_error_type"] = error_type
+        row["fault_error_code"] = error_code
+        row["fault_error_message"] = error_message
         row["failed"] = True
         if hasattr(message, "chain"):
             message.chain = []
         if hasattr(message, "async_stream"):
             message.async_stream = None
+        await self.model_fault("main_model", category, event=event)
         await self.finish(event, pipeline_error=True)
         return True
 
@@ -562,8 +735,16 @@ class ReplyHealth:
             return
         if getattr(response, "role", "") == "err":
             row["model_done"] = False
-            row["fault"] = ("main_model", error_category(
-                getattr(response, "completion_text", "")))
+            text = getattr(response, "completion_text", "")
+            category = error_category(text)
+            row["fault"] = ("main_model", category)
+            error_type, error_code, error_message = model_error_fields(text, category)
+            row["fault_error_type"] = error_type
+            row["fault_error_code"] = error_code
+            row["fault_error_message"] = error_message
+            report_model_fault(self.plugin, "main_model", category, event=event,
+                               error_type=error_type, error_code=error_code,
+                               error_message=error_message, layer="main_model")
             return
         # 正文为空（含只回 reasoning 被裁空）属于模型层空响应，
         # 不能留到投递层被误报成 final_message_missing。
@@ -576,6 +757,13 @@ class ReplyHealth:
             if empty:
                 row["model_done"] = False
                 row["fault"] = ("main_model", "empty_response")
+                row["fault_error_type"] = "EmptyResponse"
+                row["fault_error_code"] = ""
+                row["fault_error_message"] = "model returned empty completion_text"
+                report_model_fault(
+                    self.plugin, "main_model", "empty_response", event=event,
+                    error_type="EmptyResponse", error_message="model returned empty response",
+                    layer="main_model")
                 return
         row["model_done"] = True
 
@@ -714,7 +902,9 @@ class ReplyHealth:
             trace.finish(event, "incomplete" if timed_out else "failed", category)
         await self.failure(layer, category, event=event)
 
-    async def failure(self, layer, category, *, event=None, platform_id="", at=None):
+    async def failure(self, layer, category, *, event=None, platform_id="", at=None,
+                      provider_id="", model="", error_type="",
+                      error_code="", error_message=""):
         if self.closed:
             return 0
         now = self.clock() if at is None else float(at)
@@ -740,13 +930,20 @@ class ReplyHealth:
             await self.storage_call(self.store.save, dict(self.summary))
         watched = {"classifier": "classifier", "main_model": "main_model",
                    "preparation": "vision"}.get(layer)
-        if watched and not self.watch_model(watched):
-            return 0
+        if watched:
+            return await self.model_fault(
+                watched, category, event=event, platform_id=platform_id, at=now,
+                provider_id=provider_id, model=model, layer=layer,
+                error_type=error_type, error_code=error_code,
+                error_message=error_message)
         return await self.notify(event=event, platform_id=platform_id, at=now)
 
-    def window_seconds(self):
+    def window_seconds(self, kind="outage"):
         """两次提醒的最小间隔，按分钟配置，钳在 1 分钟到 24 小时。"""
-        raw = self.plugin.config.get("outage_notify_interval_minutes", 10)
+        key = ("content_validation_alert_interval_minutes"
+               if str(kind or "outage") != "outage"
+               else "outage_notify_interval_minutes")
+        raw = self.plugin.config.get(key, 10)
         try:
             minutes = float(raw)
         except (TypeError, ValueError):
@@ -761,27 +958,127 @@ class ReplyHealth:
         default = False if key == "tts" else True
         return self.plugin.config.get("outage_watch_" + key, default) is True
 
-    async def model_fault(self, key, category, *, detail="", event=None, platform_id=""):
-        """单个模型调用失败时提醒管理员；与全局提醒共用同一去抖额度。"""
-        if not self.watch_model(key):
+    def _incident(self, key, now, session, provider_id, model, session_id=""):
+        incident = self.incidents.get(key)
+        if (not isinstance(incident, dict)
+                or now - float(incident.get("last_seen", 0) or 0) > INCIDENT_WINDOW):
+            incident = {
+                "id": uuid.uuid4().hex[:12],
+                "session": session,
+                "session_key": session_id,
+                "provider_id": provider_id,
+                "model": model,
+                "started_at": now,
+                "last_seen": now,
+                "count": 0,
+                "request_ids": [],
+                "layers": {},
+                "categories": {},
+            }
+            self.incidents[key] = incident
+        return incident
+
+    async def model_fault(self, key, category, *, detail="", event=None,
+                          platform_id="", provider_id="", model="",
+                          error_type="", error_code="", error_message="",
+                          request_id="", at=None, layer="", stage=""):
+        """模型调用失败即私聊管理员；同一会话+上游 120 秒聚合一个 incident。"""
+        # main_fallback 没有独立开关，沿用主对话模型的提醒开关。
+        if not self.watch_model("main_model" if key == "main_fallback" else key):
             return 0
-        label = MODEL_WATCH.get(key, key)
-        if str(category) == "bug":
-            # 代码缺陷：换一套说法，别再让人去翻 provider 配置。
-            message = (f"【LivingHello】{label}这轮没走完，原因是插件内部错误。"
-                       "模型和网络都没问题，不需要改配置。")
-        else:
-            clean_category = str(category) if str(category) in CATEGORIES else error_category(category)
-            message = (f"【LivingHello】{label}调用失败："
-                       f"{ERROR_LABELS.get(clean_category, clean_category)}。"
-                       "刚才那一轮没能正常完成，麻烦看一下 provider 配置。")
-        # 异常原文可能包含凭据，不向聊天转发。
-        return await self.notify(event=event, platform_id=platform_id, message=message)
+        row = event.get_extra(KEY) if event is not None else None
+        row = row if isinstance(row, dict) else {}
+        provider_id, model = normalize_identity(
+            provider_id or row.get("provider_id") or "",
+            model or row.get("model") or "")
+        provider_id, model = router_identity(self.plugin, provider_id, model)
+        provider_id, model = provider_id[:120], model[:160]
+        layer = str(layer or stage or LAYER_BY_KEY.get(key, key) or "pipeline")[:40]
+        # 对外的失败层统一成 main_model / classifier / vision / main_fallback。
+        layer = {"text": "classifier", "preparation": "vision"}.get(layer, layer)
+        error_type = safe_excerpt(
+            error_type or row.get("fault_error_type") or category or "", 60)
+        error_code = safe_excerpt(
+            error_code or row.get("fault_error_code") or "", 40)
+        error_message = safe_excerpt(
+            error_message or row.get("fault_error_message") or detail or "", 200)
+        request_id = str(request_id or (event.get_extra("_livinghello_request_id")
+                                         if event is not None else "") or "")[:64]
+        clean_category = (str(category) if str(category) in CATEGORIES
+                          else error_category(category or error_message or error_type))
+        now = self.clock() if at is None else float(at)
+        sess_key = session_key(event)
+        session = session_label(event)
+        # 断线续报没有事件：归到该上游最近的 incident 会话，避免另开限频 key。
+        if event is None:
+            latest = max((item for item in self.incidents.values()
+                          if isinstance(item, dict) and item.get("provider_id") == provider_id),
+                         key=lambda item: float(item.get("last_seen", 0) or 0),
+                         default=None)
+            if latest:
+                sess_key = str(latest.get("session_key") or sess_key)
+                session = str(latest.get("session") or session)
+        incident_key = "%s|%s" % (provider_id, sess_key)
+        incident = self._incident(
+            incident_key, now, session, provider_id, model, session_id=sess_key)
+        incident["last_seen"] = now
+        incident["model"] = model
+        incident["count"] = int(incident.get("count", 0)) + 1
+        if request_id and request_id not in incident["request_ids"]:
+            incident["request_ids"] = (list(incident["request_ids"]) + [request_id])[-20:]
+        incident["layers"][layer] = int(incident["layers"].get(layer, 0)) + 1
+        incident["categories"][clean_category] = int(
+            incident["categories"].get(clean_category, 0)) + 1
+        error_line = error_type or clean_category
+        if error_code:
+            error_line += " / " + error_code
+        if error_message:
+            error_line += " / " + error_message
+        requests = ", ".join(incident["request_ids"]) or "-"
+        layers = ", ".join("%s=%d" % item for item in incident["layers"].items())
+        lines = [
+            "【LivingHello】模型调用失败",
+            "时间：" + datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "模型：" + "%s|%s" % (provider_id, model),
+            "层级：" + layer,
+            "会话：" + session,
+            "错误：" + error_line,
+            "请求：" + requests,
+            "incident：" + incident["id"],
+        ]
+        if incident["count"] > 1:
+            lines.append("汇聚：120秒内 %d 次；层级 %s" % (incident["count"], layers))
+        # 同一 session + 上游 + 600 秒只提醒一次；120 秒内的后续失败只累加。
+        claim_key = "incident|%s|%s" % (provider_id, sess_key)
+        return await self.notify(
+            event=event, platform_id=platform_id, at=now, message="\n".join(lines),
+            claim_key=claim_key, window_seconds=INCIDENT_THROTTLE, include_context=False)
+
+    async def model_recovered(self, provider_id="", model="", event=None):
+        """一次成功调用后清除同一模型的全部错误类别/incident 节流。"""
+        row = event.get_extra(KEY) if event is not None else None
+        row = row if isinstance(row, dict) else {}
+        provider_id, model = normalize_identity(
+            provider_id or row.get("provider_id") or "",
+            model or row.get("model") or "")
+        provider_id, model = router_identity(self.plugin, provider_id, model)
+        provider_id, model = provider_id[:120] or "-", model[:160] or "-"
+        identity = "%s|%s" % (provider_id, model)
+        session = session_key(event)
+        self.incidents.pop("%s|%s" % (provider_id, session), None)
+        await self.storage_call(
+            self.store.reset_prefix, "modelfault|%s|" % identity)
+        return await self.storage_call(
+            self.store.reset_prefix, "incident|%s|" % provider_id)
 
     async def notify(self, *, event=None, platform_id="", at=None, message=None,
-                     fallback=False):
-        # 主回复兜底开关独立于文字判定断线恢复，仍共用持久限频与QQ私聊边界。
-        enabled = self.enabled or (fallback and self.plugin.config.get(
+                     fallback=False, force=False, kind="outage",
+                     claim_key=None, window_seconds=None, include_context=True):
+        # 主回复兜底/内容校验告警可独立触发，但仍共用管理员、平台与持久限频。
+        if kind == "content_validation" and not self.plugin.config.get(
+                "content_validation_alert_enabled", True):
+            return 0
+        enabled = force or self.enabled or (fallback and self.plugin.config.get(
             "reply_fallback_enabled", False) is True)
         if self.closed or not enabled:
             return 0
@@ -798,24 +1095,28 @@ class ReplyHealth:
         # 只在 QQ/OneBot 平台构造原生 QQ @，不把 QQ 号映射为其他平台用户。
         if event is not None:
             try:
-                kind = str(event.get_platform_name() or "").lower()
+                platform_name = str(event.get_platform_name() or "").lower()
             except Exception:
-                kind = platform_id.lower()
-            if not any(word in kind for word in ("aiocqhttp", "onebot", "qq", "napcat")):
+                platform_name = platform_id.lower()
+            if not any(word in platform_name for word in ("aiocqhttp", "onebot", "qq", "napcat")):
                 self.notification = "unsupported_platform"
                 return 0
         elif not any(word in platform_id.lower() for word in ("onebot", "qq", "napcat", "aiocqhttp")):
             self.notification = "unsupported_platform"
             return 0
         now = self.clock() if at is None else float(at)
-        if not await self.storage_call(self.store.claim, now, self.window_seconds()):
+        claim = claim_key or kind
+        window = (self.window_seconds(kind) if window_seconds is None
+                  else max(1.0, float(window_seconds)))
+        if not await self.storage_call(
+                self.store.claim_kind, now, window, claim):
             self.notification = "throttled" if self.store.health == "ready" else "storage_unavailable"
             return 0
         self.claimed_at = now
         category = str(self.summary.get("category", "model_reply_missing"))
         text = message or ("【LivingHello 回复异常】\n原因：" +
                            ERROR_LABELS.get(category, category))
-        if event is not None:
+        if event is not None and include_context:
             group = str(event.get_group_id() or "")
             text += "\n来源：" + ("群 " + safe_excerpt(group, 32) if group else "私聊")
             rid = str(event.get_extra("_livinghello_request_id") or "")

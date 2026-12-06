@@ -114,7 +114,8 @@ class ContextScopeFixture(unittest.IsolatedAsyncioTestCase):
         req = await self.run_hook(guard, event)
         self.assertFalse(event.stopped)
         self.assertEqual(len(provider.payloads), 1)
-        gate_rows = provider.payloads[0]["recent_messages_old_to_new"]
+        # 发送视图会省略空数组，0 条历史时键不存在。
+        gate_rows = provider.payloads[0].get("recent_messages_old_to_new", [])
         rows, current = self.reply_rows(req)
         self.assertEqual((len(gate_rows), len(rows)), (gate_count, reply_count))
         self.assertNotIn("CURRENT_UNIQUE", str(gate_rows) + str(rows))
@@ -151,19 +152,16 @@ class ContextCountScopeTests(ContextScopeFixture):
         self.assertEqual(req.extra_user_content_parts, [])
         self.assertEqual(guard.engine.snapshot()["gen_skipped"], 1)
 
-    async def test_private_with_gate_enabled_uses_its_own_history(self):
+    async def test_private_direct_pass_bypasses_participation_history(self):
         guard = self.make_guard(apply_to_private=True, participation_context_messages=12)
         event = QQEvent(group="")
         self.seed(guard, event)
         self.add_row(guard, QQEvent(group="777"), 990, "OTHER_CONVERSATION")
-        req = await self.run_hook(guard, event)
-        payload = guard.context.provider.payloads[0]
-        rows, current = self.reply_rows(req)
+        await self.run_hook(guard, event)
         self.assertFalse(event.stopped)
-        self.assertEqual(payload["scene"], "私聊")
-        self.assertEqual((len(payload["recent_messages_old_to_new"]), len(rows)), (8, 12))
-        self.assertNotIn("OTHER_CONVERSATION", str(payload) + str(rows))
-        self.assertIn("QQ私聊", "\n".join(part.text for part in req.extra_user_content_parts))
+        self.assertTrue(event.get_extra("_livinghello_bypass_reply"))
+        # 私聊接管后不跑参与闸门，不再消费参与判定上下文。
+        self.assertEqual(guard.context.provider.payloads, [])
 
     async def test_default_private_keeps_native_path(self):
         guard = self.make_guard(participation_context_messages=12)
@@ -284,7 +282,8 @@ class ContextCountScopeTests(ContextScopeFixture):
                 guard.recent_messages.clear()
                 self.seed(guard, event)
                 req = await self.run_hook(guard, event)
-                self.assertEqual((len(guard.context.provider.payloads[-1]["recent_messages_old_to_new"]),
+                self.assertEqual((len(guard.context.provider.payloads[-1].get(
+                                      "recent_messages_old_to_new", [])),
                                   len(self.reply_rows(req)[0])), expected)
 
     async def test_invalid_or_failed_save_keeps_both_previous_values(self):

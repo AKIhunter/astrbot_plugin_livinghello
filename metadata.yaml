@@ -6,7 +6,7 @@ desc: >-
   支持碎片合并、回复兜底与可视化追踪，兼顾聊天自然度、调用成本和故障排查。
 author: AKIhunter
 repo: https://github.com/AKIhunter/astrbot_plugin_livinghello
-version: 2.11.19
+version: 2.11.26
 astrbot_version: ">=4.29.1"
 # 核心消息链路支持；平台专属功能与验证范围见 README「支持平台」。
 support_platforms:
@@ -21,6 +21,7 @@ tags:
   - WebUI
 views:
   - name: guard
+    title: LivingHello
     description: 运行概览、判定设置、回复与私聊、流程与试跑
 help: >-
   功能：1. 参与适合度判定与硬闸门 2. 碎片消息合并与批次总等待上限

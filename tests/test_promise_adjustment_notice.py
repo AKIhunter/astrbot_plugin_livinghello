@@ -31,7 +31,9 @@ class AdjustmentNoticeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hook.await_count, 1)
         # 交接成功：LH 不再发固定句或口语化失败消息。
         event.send.assert_not_awaited()
-        self.assertTrue(seen["notified"])
+        self.assertFalse(seen["notified"])
+        self.assertEqual(seen["handoff_version"], 2)
+        self.assertEqual(event.extra["_livinghello_image_failure"]["handoff_state"], "accepted")
         self.assertFalse(event.extra["_livinghello_image_failure"]["adjustment_asked"])
         self.assertEqual(seen["prompt_retry_count"], 5)
         self.assertEqual(self.service._request.await_count, 6)
@@ -97,15 +99,16 @@ class AdjustmentNoticeTests(unittest.IsolatedAsyncioTestCase):
             handoff.assert_awaited_once()
             event.send.assert_awaited_once()
 
-    async def test_failed_delivery_plan_cannot_claim_asked(self):
+    async def test_failed_delivery_plan_still_attempts_failure_notice(self):
         event = fixtures.Event()
         event.set_extra("_livinghello_delivery_plan", {"failed": True})
         job = dict(prompt="窗边的猫", use_reference=False)
         data = self.service._image_failure(event, job, "content_rejected")
         with patch("images.guard_image_settings.image_followup", AsyncMock()) as handoff:
             await self.service._notify_image_failure(event, job, data)
-        self.assertFalse(data["notified"])
-        handoff.assert_not_awaited()
+        # 主文字投递失败时，仍补发独立失败说明，避免用户完全不知道图没出来。
+        self.assertTrue(data["notified"])
+        handoff.assert_awaited()
 
     async def test_photo_and_drawing_notices_use_neutral_result_wording(self):
         for prompt in ("拍一张自拍", "拍一张照片", "画一张猫"):

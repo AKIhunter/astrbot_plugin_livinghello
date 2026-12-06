@@ -40,7 +40,8 @@ class Provider:
 
 class MultimodalTest(unittest.TestCase):
     def run_case(self, text=None, vision=None, main=None, images=None, memory=None,
-                 dry_run=False, current="看看这张图", has_images=None, **config):
+                 dry_run=False, current="看看这张图", has_images=None,
+                 decide_kwargs=None, **config):
         text = text or Provider(NEED_IMAGE, model="Qwen/Qwen3-8B")
         vision = vision or Provider(output())
         main = main or Provider(output(), model="gemini-2.5-flash")
@@ -68,6 +69,7 @@ class MultimodalTest(unittest.TestCase):
             resolve_vision_provider=resolve_vision, resolve_main_provider=resolve_main,
             resolve_images=resolve_images, resolve_memory=memory, dry_run=dry_run,
             message_meta={"has_images": bool(images) if has_images is None else has_images},
+            **(decide_kwargs or {}),
         ))
         return engine, d, text, vision, main
 
@@ -166,6 +168,61 @@ class MultimodalTest(unittest.TestCase):
         _, d, _, _, _ = self.run_case(vision=Provider(asyncio.TimeoutError()))
         self.assertEqual(d.stage, "main_fallback")
         self.assertEqual(d.attempts[1]["status"], "timeout")
+
+    def test_pre_gate_vision_timeout_fails_open_without_main_fallback(self):
+        _, d, _, vision, main = self.run_case(
+            vision=Provider(asyncio.TimeoutError()),
+            decide_kwargs={"fail_open_on_vision_timeout": True})
+        self.assertEqual((d.stage, d.action, d.reason),
+                         ("vision", "reply", "vision_timeout_fail_open"))
+        self.assertEqual([a["status"] for a in d.attempts], ["ok", "timeout"])
+        self.assertEqual(len(vision.requests), 1)
+        self.assertEqual(len(main.requests), 0)
+
+    def test_pre_gate_vision_empty_response_fails_open_without_main_fallback(self):
+        _, d, _, vision, main = self.run_case(
+            vision=Provider(""),
+            decide_kwargs={"fail_open_on_vision_timeout": True})
+        self.assertEqual((d.stage, d.action, d.reason),
+                         ("vision", "reply", "vision_timeout_fail_open"))
+        self.assertEqual(d.attempts[1]["status"], "empty_response")
+        self.assertEqual(len(main.requests), 0)
+
+    def test_pre_gate_total_budget_caps_text_and_vision(self):
+        elapsed = wait_limit = 0
+
+        async def wait_for(awaitable, timeout):
+            nonlocal wait_limit
+            wait_limit = timeout
+            return await awaitable
+
+        class SlowProvider(Provider):
+            def __init__(self, seconds, response, *, model="qwen3-vl-plus"):
+                super().__init__(response, model=model)
+                self.seconds = seconds
+
+            async def text_chat(self, **kwargs):
+                nonlocal elapsed
+                elapsed += min(self.seconds, wait_limit)
+                if self.seconds > wait_limit:
+                    raise asyncio.TimeoutError
+                return await super().text_chat(**kwargs)
+
+        with patch("gate.guard_engine.time", SimpleNamespace(monotonic=lambda: elapsed)), \
+                patch("gate.guard_engine.asyncio.wait_for", new=wait_for):
+            _, d, *_ = self.run_case(
+                text=SlowProvider(3, NEED_IMAGE, model="Qwen/Qwen3-8B"),
+                vision=SlowProvider(30, output()),
+                main=SlowProvider(12, output(), model="gemini-2.5-flash"),
+                classifier_timeout_seconds=60, vision_timeout_seconds=60,
+                gate_main_fallback_timeout_seconds=12,
+                decide_kwargs={"total_timeout": 18,
+                               "fail_open_on_vision_timeout": True},
+            )
+        self.assertEqual(elapsed, 18)
+        self.assertEqual((d.stage, d.action, d.reason),
+                         ("vision", "reply", "vision_timeout_fail_open"))
+        self.assertEqual(len(d.attempts), 2)
 
     def test_invalid_vision_format_falls_back(self):
         _, d, _, _, _ = self.run_case(vision=Provider("90"))

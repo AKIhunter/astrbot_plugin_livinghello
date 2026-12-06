@@ -37,6 +37,7 @@ try:
     from ..integrations.guard_native_settings import NativeSettings
     from ..images.guard_image_settings import ImageSettings
     from .guard_flow import build_flow
+    from .guard_onboarding import complete as complete_onboarding, snapshot as onboarding_snapshot
     from ..integrations.guard_coupling import snapshot as coupling_snapshot, SPECS as COUPLING_SPECS
     from ..gate.guard_classifier_outage import (
         COOLDOWN_SECONDS,
@@ -59,6 +60,7 @@ except ImportError:
     from integrations.guard_native_settings import NativeSettings
     from images.guard_image_settings import ImageSettings
     from console.guard_flow import build_flow
+    from console.guard_onboarding import complete as complete_onboarding, snapshot as onboarding_snapshot
     from integrations.guard_coupling import snapshot as coupling_snapshot, SPECS as COUPLING_SPECS
     from gate.guard_classifier_outage import (
         COOLDOWN_SECONDS,
@@ -81,6 +83,7 @@ NUMERIC_FIELDS: dict[str, tuple[str, float, float]] = {
     "gate_image_cache_ttl_seconds": ("int", 0, 1800),
     "gate_main_fallback_timeout_seconds": ("float", 1, 60),
     "gate_total_timeout_seconds": ("float", 1, 60),
+    "pre_gate_total_timeout_seconds": ("float", 15, 20),
     # 判定上游轮转与分级冷却（前缀派生管不到，需显式登记）。
     "gate_upstream_try_timeout_seconds": ("float", 0.5, 60),
     "classifier_short_cooldown_seconds": ("int", 30, 1800),
@@ -100,6 +103,7 @@ NUMERIC_FIELDS: dict[str, tuple[str, float, float]] = {
     "gate_memory_timeout_seconds": ("float", 0.2, 60),
     "participation_context_messages": ("int", 2, 30),
     "fragment_wait_seconds": ("float", 0, 5.0),
+    "fragment_max_messages": ("int", 1, 50),
     "fragment_max_wait_seconds": ("float", 0, 30.0),
     "proactive_cooldown_seconds": ("float", 0, 60.0),
     "duplicate_window_seconds": ("int", 0, 3600),
@@ -108,7 +112,8 @@ NUMERIC_FIELDS: dict[str, tuple[str, float, float]] = {
 }
 BOOL_FIELDS = {
     "apply_to_private", "gate_main_fallback_enabled",
-    "fragment_wait_private", "reply_quote_enabled", "reply_mention_enabled",
+    "fragment_wait_private", "fragment_pre_gate_enabled",
+    "reply_quote_enabled", "reply_mention_enabled",
     "classifier_outage_recovery_enabled",
     # 功能耦合：与 LivingEmotion 爬楼配合的总开关。
     "integrate_livingemotion_catchup",
@@ -127,6 +132,7 @@ STRING_FIELDS = {
     "proactive_group_judge",
     "classifier_provider_id",
     "vision_shared_provider_id",
+    "reasoning_retry_fallback_provider_id",
     "empty_mention_mode",
     "empty_mention_reply",
     "empty_mention_persona_prompt",
@@ -160,6 +166,7 @@ POLICY_FIELDS = {
     "vision_shared_provider_id",
     "gate_main_fallback_enabled", "gate_main_fallback_timeout_seconds",
     "vision_timeout_seconds", "gate_image_cache_ttl_seconds",
+    "pre_gate_total_timeout_seconds",
     "gate_context_messages", "gate_context_max_age_seconds",
     "gate_memory_timeout_seconds", "participation_context_messages",
 }
@@ -883,6 +890,16 @@ def _invalidate_state() -> None:
     # 参数/统计写入只清状态；模型目录由本地连接修订和TTL独立失效。
 
 
+def _complete_onboarding(plugin: Any, source: str) -> None:
+    """控制台任意保存入口成功后，把首次启用引导标记为完成。"""
+    try:
+        complete_onboarding(plugin, source)
+        _invalidate_state()
+    except Exception as exc:
+        # 引导状态不能反过来影响配置保存。
+        logger.warning(f"[LivingHello] 新手引导状态写入失败: {exc!r}")
+
+
 # 一次性性能自检：改完缓存后先量出冷/热耗时，避免只凭感觉判断。
 # 跑完即结束，不常驻；确认效果后把 PERF_SELFTEST_ONCE 改成 False 即可。
 PERF_SELFTEST_ONCE = False
@@ -958,7 +975,7 @@ async def _state(plugin: Any) -> dict[str, Any]:
     mark("最近判定")
 
     data = {
-        "version": "2.11.19",
+        "version": "2.11.26",
         "mode": engine.mode(),
         "modeLabels": MODE_LABELS,
         "config": config,
@@ -984,6 +1001,8 @@ async def _state(plugin: Any) -> dict[str, Any]:
         "message_policy": {**plugin.get_message_policy_snapshot(),
                            "companion": plugin.message_policy_companion()},
         "prompt_injection": prompt_injection,
+        # 只影响插件页是否自动弹首次启用引导；老用户会在加载时直接记为完成。
+        "onboarding": onboarding_snapshot(plugin),
     }
     mark("其余状态")
 
@@ -1254,6 +1273,9 @@ async def handle_config(plugin: Any):
         # 落盘后再按运行时夹取后的值做联动提醒，避免与配置层口径不一致。
         warning = _fragment_age_warning(plugin)
 
+    # 配置已经成功落盘就算完成引导，后续运行态同步失败也不回退这个状态。
+    _complete_onboarding(plugin, "config_saved")
+
     if "classifier_outage_recovery_enabled" in updates:
         try:
             outage.sync_enabled()
@@ -1386,6 +1408,8 @@ async def handle_native_profile(plugin):
 
 async def handle_save_native_profile(plugin):
     try:
+        # 这个入口在页面打开时会被自动调用记录当前配置，不算用户保存配置，
+        # 不能据此完成首次启用引导。
         return _response(await _native_settings(plugin).select_profile(await request.json(default={})))
     except NativeReplyError as exc:
         return _failure(str(exc), exc.status)
@@ -1393,8 +1417,10 @@ async def handle_save_native_profile(plugin):
 
 async def handle_save_native_settings(plugin):
     try:
-        return _response(await _native_settings(plugin).save(
-            request, await request.json(default={}), await _providers(plugin)))
+        saved = await _native_settings(plugin).save(
+            request, await request.json(default={}), await _providers(plugin))
+        _complete_onboarding(plugin, "native_settings_saved")
+        return _response(saved)
     except NativeReplyError as exc:
         return _failure(str(exc), exc.status)
 
@@ -1405,7 +1431,9 @@ async def handle_image_settings(plugin):
 
 async def handle_save_image_settings(plugin):
     try:
-        return _response(await _image_settings(plugin).save(await request.json(default={})))
+        saved = await _image_settings(plugin).save(await request.json(default={}))
+        _complete_onboarding(plugin, "image_settings_saved")
+        return _response(saved)
     except NativeReplyError as exc:
         return _failure(str(exc), exc.status)
 
@@ -1439,7 +1467,9 @@ async def handle_native_segments(plugin):
 
 async def handle_save_native_segments(plugin):
     try:
-        return _response(await _native(plugin).save(request, await request.json(default={})))
+        saved = await _native(plugin).save(request, await request.json(default={}))
+        _complete_onboarding(plugin, "native_segments_saved")
+        return _response(saved)
     except NativeReplyError as exc:
         return _failure(str(exc), exc.status)
 

@@ -1,10 +1,11 @@
 """异常结果留痕、私聊通知与宿主直发错误的有界验证，无真实模型/消息。"""
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
 from astrbot.api.message_components import At, Plain
-from gate.guard_engine import DecisionLog
+from gate.guard_engine import Decision, DecisionLog
 from reply.guard_reply_health import KEY, error_category, safe_excerpt
 from test_reply_delivery import Chain
 import test_reply_health
@@ -51,7 +52,7 @@ class ErrorReportingTests(test_reply_health.ReplyHealthTests):
 
     async def test_group_notification_plain_private_has_source_and_safe_excerpt(self):
         self.event.message_str = "请看截图 token=very-private sk-test-secret /Users/example/key.pem"
-        await self.health.failure("main_model", "quota_exhausted", event=self.event)
+        await self.health.failure("delivery", "send_unknown", event=self.event)
         route, chain = self.sent[0]
         self.assertEqual(route, "qq-bot:FriendMessage:9001")
         self.assertTrue(all(isinstance(item, Plain) for item in chain.chain))
@@ -117,7 +118,25 @@ class ErrorReportingTests(test_reply_health.ReplyHealthTests):
         await self.health.failure("main_model", "quota_exhausted", event=self.event)
         row = self.guard.engine.log.recent()[0]
         self.assertEqual(row["reply_error"]["model"], "main-fixture")
-        self.assertIn("本轮起始模型：main-fixture", self.sent[0][1].chain[0].text)
+        self.assertIn("模型：fixture/main-model|main-fixture", self.sent[0][1].chain[0].text)
+
+    async def test_classifier_failure_sends_session_alert(self):
+        self.event.set_extra("_livinghello_request_id", "req-gate")
+        decision = Decision(
+            threshold=65, action="silence", reason="timeout", source="error",
+            stage="text", failure_category="timeout", model="gate-model",
+            attempts=[{"stage": "text", "model": "gate-model",
+                       "error_type": "TimeoutError"}])
+        await self.guard._handle_classifier_failure(self.event, decision, "enforce")
+        await asyncio.wait(
+            list(getattr(self.guard, "_model_fault_tasks", ())), timeout=2)
+        text = self.sent[0][1].chain[0].text
+        self.assertIn("【LivingHello】模型调用失败", text)
+        self.assertIn("gate-model", text)
+        self.assertIn("会话：群 1001", text)
+        self.assertIn("TimeoutError", text)
+        self.assertIn("请求：req-gate", text)
+        self.assertNotIn("消息摘录", text)
 
     async def test_cron_tool_failure_detail_is_recorded(self):
         self.guard.engine.log = DecisionLog(self.guard.data_dir / "decisions.jsonl")
