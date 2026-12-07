@@ -131,9 +131,10 @@ class ErrorReportingTests(test_reply_health.ReplyHealthTests):
         await asyncio.wait(
             list(getattr(self.guard, "_model_fault_tasks", ())), timeout=2)
         text = self.sent[0][1].chain[0].text
-        self.assertIn("【LivingHello】模型调用失败", text)
+        self.assertIn("【LivingHello】闸门异常", text)
         self.assertIn("gate-model", text)
         self.assertIn("会话：群 1001", text)
+        self.assertIn("发送者：123", text)
         self.assertIn("TimeoutError", text)
         self.assertIn("请求：req-gate", text)
         self.assertNotIn("消息摘录", text)
