@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.30.2-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.26-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.27-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,6 +129,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.27** 闸门异常改为 fail-closed：不启动主模型、用户侧不回复、管理员告警；闸门放行后必须可见回复；静默消息仍进入会话上下文。黑白灰名单总开关覆盖群和 QQ 号，关闭后群聊与私聊都按普通消息处理；用户侧不再暴露主动判定三种模式。详见[更新日志](CHANGELOG.md)。
 
 **2.11.26** 生图失败新增显式 v2 交接：451/`content_safety` 归为 `policy_rejected`，不再做 5 次同句重试；取消/重载先持久化 pending，启动时重试交接。详见[更新日志](CHANGELOG.md)。
 
