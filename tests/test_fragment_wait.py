@@ -3,8 +3,9 @@ import asyncio
 import json
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from astrbot.api.message_components import At, Image, Plain, Reply
 from input.guard_fragments import FragmentWait
@@ -81,33 +82,32 @@ class QueueTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.queue.wait(c))
         self.assertFalse(self.queue.batches)
 
-    async def test_total_cap_stops_extension_when_user_keeps_talking(self):
+    async def test_total_cap_is_ignored_when_user_keeps_talking(self):
         a = self.observe("a", max_wait=5)
         self.assertEqual(a.batch.deadline, 3)
         self.clock.now = 2
         b = self.observe("b", max_wait=5)
-        # 静默期本应到 5，但总上限从首条起算也是 5，两者取小。
         self.assertEqual(b.batch.deadline, 5)
         self.clock.now = 4
         c = self.observe("c", max_wait=5)
-        self.assertEqual(c.batch.deadline, 5)
+        # 废弃总上限：续发继续重置静默期。
+        self.assertEqual(c.batch.deadline, 7)
         self.assertIsNone(await self.queue.wait(a))
         self.assertIsNone(await self.queue.wait(b))
-        self.clock.now = 5
+        self.clock.now = 7
         self.assertEqual(await self.queue.wait(c), (a, b, c))
 
-    async def test_total_cap_shorter_than_quiet_window_ends_first(self):
+    async def test_total_cap_shorter_than_quiet_window_is_ignored(self):
         a = self.observe("a", max_wait=2)
-        self.assertEqual(a.batch.deadline, 2)
+        self.assertEqual(a.batch.deadline, 3)
         self.clock.now = 1
         b = self.observe("b", max_wait=2)
-        self.assertEqual(b.batch.deadline, 2)
-        self.clock.now = 2
+        self.assertEqual(b.batch.deadline, 4)
+        self.clock.now = 4
         self.assertEqual(await self.queue.wait(b), (a, b))
-        # 到点后再来消息属于下一批，总上限从新的首条重新起算。
         c = self.observe("c", max_wait=2)
         self.assertIsNot(b.batch, c.batch)
-        self.assertEqual(c.batch.deadline, 4)
+        self.assertEqual(c.batch.deadline, 7)
 
     async def test_zero_total_cap_keeps_extending(self):
         a = self.observe("a", max_wait=0)
@@ -191,23 +191,27 @@ class QueueTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.queue.seen)
         self.assertEqual(self.observe("b").reason, "fragment_closed")
 
-    async def test_overflow_fails_closed_then_recovers_after_quiet_period(self):
-        self.queue.MAX_MESSAGES = 2
-        self.observe("a")
-        self.observe("b")
+    async def test_overflow_closes_batch_without_dropping(self):
+        self.queue.MAX_MESSAGES = 3
+        a = self.observe("a")
+        b = self.observe("b")
         c = self.observe("c")
-        self.assertTrue(c.batch.blocked)
-        self.assertIsNone(await self.queue.wait(c))
+        self.assertTrue(c.batch.finished)
+        self.assertFalse(c.batch.blocked)
+        self.assertEqual(c.batch.close_reason, "max_messages")
+        self.assertEqual(await self.queue.wait(c), (a, b, c))
         self.clock.now = 3
         d = self.observe("d")
         self.clock.now = 6
         self.assertEqual(await self.queue.wait(d), (d,))
 
-    async def test_character_limit_does_not_judge_truncated_input(self):
+    async def test_character_limit_closes_without_truncating(self):
         self.queue.MAX_CHARACTERS = 2
         a = self.observe("a", text="完整问题不能被截断")
-        self.assertIsNone(await self.queue.wait(a))
-        self.assertFalse(a.batch.items)
+        self.assertTrue(a.batch.finished)
+        self.assertEqual(a.batch.close_reason, "max_characters")
+        self.assertEqual(await self.queue.wait(a), (a,))
+        self.assertEqual(a.batch.items[0], a)
 
     async def test_capacity_rejects_new_session_without_evicting_waiter(self):
         self.queue.CAPACITY = 1
@@ -256,6 +260,144 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         req = request()
         await self.guard.guard_llm_request(event, req)
         return req
+
+    async def test_pre_gate_silent_does_not_wait_or_create_batch(self):
+        provider = SequenceProvider(output("silent", 20, False, "others_talking"))
+        self.guard.context.provider = provider
+        self.guard.config.update(fragment_pre_gate_enabled=True, fragment_wait_seconds=3)
+        event = FragmentEvent("普通聊天")
+        await self.guard.observe_message_fragments(event)
+        self.assertIsNone(event.get_extra("_livinghello_fragment_ticket"))
+        self.assertEqual(event.get_extra("_livinghello_pre_gate"), "silence")
+        await self.guard.prepare_reply_delivery(event)
+        results = [item async for item in self.guard.coalesce_message_fragments(event)]
+        self.assertEqual(results, [])
+        self.assertTrue(event.stopped)
+        self.assertEqual(len(provider.prompts), 1)
+
+    async def test_pre_gate_reply_enters_wait_then_no_second_decision(self):
+        # 只给一次输出：若封批后再次 engine.decide，SequenceProvider 会耗尽并报错。
+        provider = SequenceProvider(output())
+        self.guard.context.provider = provider
+        self.guard.config.update(fragment_pre_gate_enabled=True, fragment_wait_seconds=3)
+        event = FragmentEvent("普通聊天")
+        await self.guard.observe_message_fragments(event)
+        ticket = event.get_extra("_livinghello_fragment_ticket")
+        self.assertIsNotNone(ticket)
+        await self.guard.prepare_reply_delivery(event)
+        await self.finish(event)
+        await self.judge(event)
+        self.assertFalse(event.stopped)
+        self.assertEqual(len(provider.prompts), 1)
+
+    async def test_pre_gate_uses_recent_context_and_memory(self):
+        provider = SequenceProvider(output())
+        self.guard.context.provider = provider
+        self.guard.config.update(fragment_pre_gate_enabled=True, fragment_wait_seconds=3)
+        old = FragmentEvent("上一句背景", sender="bob", mid="old")
+        self.guard._record_incoming(old, self.guard._group_key(old))
+        self.guard._recall_gate_memory = AsyncMock(return_value=["记忆里的关键事实"])
+        event = FragmentEvent("接着聊")
+        await self.guard.observe_message_fragments(event)
+        self.assertIsNotNone(event.get_extra("_livinghello_pre_gate_decision"))
+        self.assertIn("上一句背景", provider.prompts[0])
+        self.assertIn("记忆里的关键事实", provider.prompts[0])
+        cost = event.get_extra("_livinghello_pre_gate_cost")
+        self.assertGreaterEqual(cost["context_count"], 1)
+        self.assertGreaterEqual(cost["memory_lines"], 1)
+        self.assertGreater(cost["latency_ms"], -1)
+        self.assertGreater(cost["prompt_chars"], 0)
+        self.assertGreater(cost["estimated_tokens"], 0)
+        self.assertGreaterEqual(cost["model_calls"], 1)
+        self.assertIs(self.guard._recall_gate_memory.await_args.kwargs["include_emotion"],
+                      False)
+
+    async def test_pre_gate_memory_does_not_read_emotion_state(self):
+        event = FragmentEvent("普通聊天")
+        with patch("main.state_lines", AsyncMock(
+                side_effect=AssertionError("预 gate 不应读取 LE 情绪"))):
+            lines = await self.guard._recall_gate_memory(
+                event, None, include_emotion=False)
+        self.assertEqual(lines, [])
+
+    async def test_pre_gate_includes_image_summary(self):
+        provider = SequenceProvider(output())
+        self.guard.context.provider = provider
+        self.guard.config.update(fragment_pre_gate_enabled=True, fragment_wait_seconds=3)
+        image = Image.fromURL("https://example.invalid/gate.png")
+        event = FragmentEvent("看图", components=[Plain("看图"), image])
+        event.set_extra("_livinghello_understanding",
+                        SimpleNamespace(vision_summary="画面里是一只猫"))
+        await self.guard.observe_message_fragments(event)
+        self.assertIsNotNone(event.get_extra("_livinghello_pre_gate_decision"))
+        self.assertIn("画面里是一只猫", provider.prompts[0])
+        self.assertGreaterEqual(event.get_extra("_livinghello_pre_gate_cost")["image_count"], 0)
+
+    async def test_fragments_share_one_pre_gate_decision(self):
+        provider = SequenceProvider(output())
+        self.guard.context.provider = provider
+        self.guard.config.update(fragment_pre_gate_enabled=True, fragment_wait_seconds=3)
+        first = FragmentEvent("第一段")
+        second = FragmentEvent("第二段", mid="2")
+        await self.guard.observe_message_fragments(first)
+        await self.guard.observe_message_fragments(second)
+        await self.guard.prepare_reply_delivery(second)
+        await self.finish(second)
+        await self.judge(second)
+        self.assertFalse(second.stopped)
+        # 首条预 gate 一次；续发不再调用，封批后也不再调用。
+        self.assertEqual(len(provider.prompts), 1)
+        self.assertIsNotNone(second.get_extra("_livinghello_pre_gate_decision"))
+
+    async def test_fragment_gate_prompt_uses_short_lines_and_keeps_save_view(self):
+        provider = SequenceProvider(output())
+        self.guard.context.provider = provider
+        self.guard.config.update(fragment_wait_seconds=3)
+        events = [FragmentEvent("第一段", mid="1"),
+                  FragmentEvent("第二段", mid="2"),
+                  FragmentEvent("第三段", mid="3")]
+        for event in events:
+            await self.guard.observe_message_fragments(event)
+        last = events[-1]
+        await self.guard.prepare_reply_delivery(last)
+        ticket = last.get_extra("_livinghello_fragment_ticket")
+        self.clock.now = ticket.batch.deadline
+        # 普通批封批会产出宿主请求；这里只要它把碎片挂到事件上。
+        [item async for item in self.guard.coalesce_message_fragments(last)]
+        await self.guard.guard_llm_request(last, request())
+        self.assertEqual(len(provider.prompts), 1)
+        data = json.loads(provider.prompts[0].splitlines()[1])
+        current = data["current_message"]
+        self.assertEqual(current["text"], "第一段\n第二段\n第三段")
+        lines = current["fragment_messages"]
+        self.assertEqual(len(lines), 3)
+        for line, text in zip(lines, ("第一段", "第二段", "第三段")):
+            self.assertTrue(line.startswith("["))
+            self.assertNotIn(text, line)
+        for key in ("platform", "message_policy_revision", "explicit_call",
+                    "recent_images_available", "session_id", "session_type",
+                    "group_id", "private_qq", "bot_id"):
+            self.assertNotIn(key, current)
+        save = self.guard.engine.log.ring[-1]["chat_data"]
+        self.assertIn("platform", save["current_message"])
+        self.assertIn("session_id", save["current_message"])
+        self.assertEqual(save["current_message"]["fragment_messages"][0]["text"],
+                         "第一段")
+        self.assertIn("platform",
+                      save["current_message"]["fragment_messages"][0])
+
+    async def test_pre_gate_reply_is_not_redecided_after_fragments(self):
+        provider = SequenceProvider(output())
+        self.guard.context.provider = provider
+        self.guard.config.update(fragment_pre_gate_enabled=True, fragment_wait_seconds=3)
+        event = FragmentEvent("普通聊天")
+        await self.guard.observe_message_fragments(event)
+        self.assertIsNotNone(event.get_extra("_livinghello_fragment_ticket"))
+        await self.guard.prepare_reply_delivery(event)
+        await self.finish(event)
+        await self.judge(event)
+        self.assertFalse(event.stopped)
+        self.assertEqual(len(provider.prompts), 1)
 
     async def test_empty_at_then_question_merges_into_one_direct_reply(self):
         a = await self.incoming(FragmentEvent("", components=[At(qq="bot")]))
@@ -315,14 +457,14 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(both.stopped)
         self.assertEqual(self.provider.prompts, [])
 
-    async def test_plain_at_text_still_uses_participation_model(self):
+    async def test_plain_text_containing_name_is_explicit(self):
         self.guard.context.provider = SequenceProvider(output("silent", 20, False, "others_talking"))
         event = await self.incoming(FragmentEvent("@助手 现在回我"))
         await self.finish(event)
         await self.judge(event)
-        self.assertTrue(event.stopped)
-        self.assertEqual(event.extra["_livinghello_decision"]["reason"], "others_talking")
-        self.assertEqual(len(self.guard.context.provider.prompts), 1)
+        self.assertFalse(event.stopped)
+        self.assertEqual(len(self.guard.context.provider.prompts), 0)
+        self.assertTrue(event.get_extra("_livinghello_bypass_reply"))
 
     async def test_native_at_keeps_active_proactive_request_and_duplicate_protection(self):
         self.guard.last_proactive_reply["1001"] = time.monotonic()
@@ -496,7 +638,7 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("我想问", req.extra_user_content_parts[0].text)
         self.assertEqual(self.provider.prompts, [])
 
-    async def test_group_batch_honors_total_cap(self):
+    async def test_group_batch_has_no_independent_total_cap(self):
         self.guard.config["fragment_max_wait_seconds"] = 5
         a = await self.incoming(FragmentEvent("我想问"))
         first_deadline = a.extra["_livinghello_fragment_ticket"].batch.deadline
@@ -504,10 +646,10 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         second_deadline = b.extra["_livinghello_fragment_ticket"].batch.deadline
         c = await self.incoming(FragmentEvent("还有", mid="3"), 4)
         third_deadline = c.extra["_livinghello_fragment_ticket"].batch.deadline
-        # 同一批次对象会随续发更新 deadline，因此逐个当场取值。
+        # 续发只重置静默期；fragment_max_wait_seconds 已废弃，不再截断总时长。
         self.assertEqual(first_deadline, 3)
         self.assertEqual(second_deadline, 5)
-        self.assertEqual(third_deadline, 5)
+        self.assertEqual(third_deadline, 7)
         await self.finish(a)
         await self.finish(b)
         await self.finish(c)
@@ -540,14 +682,17 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         await self.finish(event)
         await self.judge(event)
         self.assertFalse(event.stopped)
-        self.assertEqual(len(self.provider.prompts), 1)
+        # 私聊接管后不跑参与闸门，直接放行给主模型。
+        self.assertEqual(len(self.provider.prompts), 0)
+        self.assertTrue(event.get_extra("_livinghello_bypass_reply"))
 
     async def test_private_default_does_not_wait_even_when_filter_is_on(self):
         self.guard.config["apply_to_private"] = True
         event = await self.incoming(FragmentEvent(group=""))
         self.assertIsNone(event.get_extra("_livinghello_fragment_ticket"))
         await self.judge(event)
-        self.assertEqual(len(self.provider.prompts), 1)
+        self.assertEqual(len(self.provider.prompts), 0)
+        self.assertTrue(event.get_extra("_livinghello_bypass_reply"))
 
     async def test_private_wait_is_independent_from_shadow_participation(self):
         self.guard.config.update(gate_mode="shadow", fragment_wait_private=True)
@@ -702,7 +847,7 @@ class SettingsTest(unittest.TestCase):
     def test_total_cap_default_range_and_engine_clamp(self):
         schema = _load_schema_subset()
         field = schema["fragment_max_wait_seconds"]
-        self.assertEqual(field["default"], 10)
+        self.assertEqual(field["default"], 0)
         self.assertEqual(field["slider"]["min"], 0)
         self.assertEqual(field["slider"]["max"], 30)
         self.assertIn("fragment_max_wait_seconds", EDITABLE)
@@ -710,7 +855,17 @@ class SettingsTest(unittest.TestCase):
         for value in (31, -1, float("nan")):
             with self.assertRaises(ValueError):
                 _coerce("fragment_max_wait_seconds", value)
-        # 运行时与调试入口统一走 engine 夹取：超上限取30，负数取0。
-        self.assertEqual(plugin(gate_config()).engine.fragment_max_wait(), 10)
+        self.assertEqual(schema["fragment_max_messages"]["default"], 10)
+        # 运行时与调试入口统一走 engine 夹取；默认已废弃为 0。
+        self.assertEqual(plugin(gate_config()).engine.fragment_max_wait(), 0)
         self.assertEqual(plugin(gate_config(fragment_max_wait_seconds=99)).engine.fragment_max_wait(), 30)
         self.assertEqual(plugin(gate_config(fragment_max_wait_seconds=-3)).engine.fragment_max_wait(), 0)
+
+    def test_old_total_cap_help_is_removed_from_ui_and_docs(self):
+        root = Path(__file__).resolve().parents[1]
+        page = (root / "pages/guard/index.html").read_text(encoding="utf-8")
+        docs = (root / "docs/configuration.md").read_text(encoding="utf-8")
+        for text in (page, docs):
+            self.assertNotIn("fragment_max_wait_seconds", text)
+            self.assertNotIn("批次总等待上限", text)
+            self.assertIn("fragment_max_messages", text)

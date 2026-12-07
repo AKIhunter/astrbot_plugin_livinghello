@@ -281,7 +281,7 @@
     "description": "回复断线监测与恢复",
     "type": "bool",
     "default": false,
-    "hint": "监测文字判定、主模型、最终发送和流程结束。最终回复未确认发出时仅@管理员；全局10分钟最多提醒一次，重载不重置。文字判定故障仍按10分钟冷却补读。"
+    "hint": "监测文字判定、主模型、最终发送和流程结束。最终回复未确认发出时仅@管理员；模型失败按「模型+错误类别」各自10分钟限频，重载不重置。文字判定故障仍按10分钟冷却补读。"
   },
   "outage_notify_admin_qq": {
     "description": "断线提醒管理员 QQ",
@@ -312,6 +312,12 @@
     "type": "int",
     "default": 120,
     "hint": "范围10-300秒。补答会重放原请求上下文，超时视为补答失败，不阻断原响应流程。"
+  },
+  "reasoning_retry_fallback_provider_id": {
+    "description": "补答失败后的后备模型",
+    "type": "string",
+    "default": "",
+    "hint": "留空时读取 AstrBot 原生「回退模型」列表（agent.config.model.fallback_provider_ids），按顺序再补一次；只读配置，不修改宿主模型设置。"
   },
   "vision_shared_provider_id": {
     "description": "视觉模型",
@@ -363,6 +369,17 @@
       "step": 0.1
     },
     "hint": "范围1–60秒，包含文字、看图、兜底、记忆检索及模型解析。各阶段共用这段时间；慢模型需要多等时，请同时调高本项。碎片等待和最终回复生成另受回复机会有效期约束。"
+  },
+  "pre_gate_total_timeout_seconds": {
+    "description": "普通消息预 gate 总预算（秒）",
+    "type": "float",
+    "default": 18,
+    "slider": {
+      "min": 15,
+      "max": 20,
+      "step": 0.5
+    },
+    "hint": "范围15–20秒，只约束普通群聊进入碎片等待前的预 gate。视觉超时会立即放行给主模型，不再追加主模型兜底；最终 gate 仍用上面的整条判定时限。"
   },
   "gate_vision_hourly_budget": {
     "description": "每群每小时视觉和主模型判定上限",
@@ -459,7 +476,23 @@
       "助手",
       "bot"
     ],
-    "hint": "群消息以其中任一称呼开头时，视为明确叫机器人。"
+    "hint": "群聊正文任意位置包含任一称呼即视为明确叫机器人；多字全文包含，单字默认要求前后独立成词。私聊不做称呼判断。"
+  },
+  "single_char_name_mode": {
+    "description": "单字称呼匹配方式",
+    "type": "string",
+    "default": "boundary",
+    "options": [
+      "boundary",
+      "contains"
+    ],
+    "hint": "boundary=单字别名前后必须是开头/结尾、空白、标点或符号，避免“龙珠/恐龙/一条龙”误触发；contains=单字也全文包含。多字别名始终全文包含。"
+  },
+  "register_bot_names_in_wake_prefix": {
+    "description": "把机器人称呼注册为宿主唤醒前缀（兼容旧行为）",
+    "type": "bool",
+    "default": false,
+    "hint": "默认关闭：LH 用原始正文自行匹配，不再把称呼写入宿主全局 wake_prefix。开启会恢复旧行为，但开头称呼会被宿主剥掉，且可能跨场景生效。"
   },
   "empty_mention_mode": {
     "description": "仅 @机器人时的回复方式",
@@ -484,10 +517,10 @@
     "hint": "仅在回复方式为 persona 时生效。插件不固定人格 ID；AstrBot 会按当前会话选择的人格生成，因此不同会话可有不同回复方式。"
   },
   "apply_to_private": {
-    "description": "是否作用于私聊",
+    "description": "接管私聊",
     "type": "bool",
-    "default": false,
-    "hint": "开启后私聊也使用参与置信度阈值。关闭仅跳过私聊参与判断；碎片等待、表达与撤回保护由各自开关控制。"
+    "default": true,
+    "hint": "开启后 LH 接管私聊，但私聊不跑参与闸门、默认直接通过；称呼 explicit 只用于群聊。碎片等待、水位、表达与撤回保护由各自开关控制。关闭则 LH 不处理私聊。"
   },
   "participation_context_messages": {
     "description": "参与回复的上下文条数",
@@ -509,18 +542,35 @@
       "max": 5,
       "step": 0.1
     },
-    "hint": "群聊包含明确 @机器人、引用机器人、称呼唤醒。按完整会话和同一用户收集连续消息，每次续发重新计时，安静满此秒数后统一判断一次；其他用户不重置。整批总时长另受「碎片批次总等待上限」约束。0=关闭。"
+    "hint": "群聊包含明确 @机器人、引用机器人、称呼唤醒。普通群聊按完整会话收集连续消息，任何普通消息都会重置计时；明确呼叫按发送者单独成批。安静满此秒数后统一判断一次。批次只由静默期和「每批最多消息条数」封批，不再有独立总时长上限。0=关闭。"
+  },
+  "fragment_max_messages": {
+    "description": "每批最多合并消息条数",
+    "type": "int",
+    "default": 10,
+    "slider": {
+      "min": 1,
+      "max": 50,
+      "step": 1
+    },
+    "hint": "普通群聊整批共享，明确呼叫按发送者各自计数。达到条数立即封批并处理，不丢弃；配合静默等待，连续快发时理论上限约为等待秒数×条数。"
   },
   "fragment_max_wait_seconds": {
-    "description": "碎片批次总等待上限（秒）",
+    "description": "碎片批次总等待上限（已废弃）",
     "type": "float",
-    "default": 10,
+    "default": 0,
     "slider": {
       "min": 0,
       "max": 30,
       "step": 1
     },
-    "hint": "从这批碎片的第一条消息到达时刻开始算，最多等待此秒数；到点即使用户还在续发也会结束等待，用当前已合并内容进入判断。续发只重置上面的静默计时，不再延长总时长。0=不限制，默认10秒；范围0-30秒。"
+    "hint": "已废弃：批次不再使用独立总时长上限，只按静默等待和每批最多消息条数封批。此值保留用于兼容旧配置，设为 0 即可。"
+  },
+  "fragment_pre_gate_enabled": {
+    "description": "碎片等待前先跑预 gate",
+    "type": "bool",
+    "default": true,
+    "hint": "普通群消息先做一次轻量参与判定；未通过不进入 2 秒碎片等待，也不占批次。@/称呼 explicit 直接通过。判定模型自身故障时放行给封批后的最终 gate。"
   },
   "fragment_wait_private": {
     "description": "私聊也等待碎片消息",
@@ -607,13 +657,50 @@
     "type": "bool",
     "default": true,
     "description": "AI 生图模型出错时提醒管理员",
-    "hint": "接口异常或超时会提醒；当日额度用尽属于产品限制，不提醒。"
+    "hint": "接口异常、超时、上游5xx会提醒；内容审核拒绝、当日额度用尽、无错误证据的未知结果不提醒。"
   },
   "outage_notify_interval_minutes": {
     "type": "int",
     "default": 10,
     "description": "两次提醒的最小间隔（分钟）",
-    "hint": "范围1-1440分钟。间隔内多个模型先后出错只提醒一次，超过后再次出错才提醒。"
+    "hint": "范围1-1440分钟。模型失败告警固定按「模型+错误类别」各自10分钟限频，不读取此项；此项用于最终发送等非模型提醒。"
+  },
+  "content_validation_alert_enabled": {
+    "type": "bool",
+    "default": true,
+    "description": "内容校验失败时私聊管理员",
+    "hint": "引号/回执校验修复失败且模型彻底调不通时，公开层不发送；走私聊管理员告警。节流与断线告警分开计数。"
+  },
+  "content_validation_alert_interval_minutes": {
+    "type": "int",
+    "default": 10,
+    "description": "内容校验告警最小间隔（分钟）",
+    "hint": "范围1-1440分钟；与断线告警分开节流，避免互相挤占。"
+  },
+  "content_validation_mode": {
+    "type": "string",
+    "default": "log",
+    "options": ["off", "log", "enforce"],
+    "description": "内容校验模式",
+    "hint": "off=关闭；log=只记录不替换（测试默认）；enforce=启用回执校验并按下面配置修复。引号类只做 shadow 日志，不再拦截。"
+  },
+  "content_validation_repair_timeout_seconds": {
+    "type": "int",
+    "default": 30,
+    "description": "内容校验修复超时（秒）",
+    "hint": "范围1-120秒；只影响 repair/fallback 调用，不改变主模型超时。"
+  },
+  "content_validation_fallback_enabled": {
+    "type": "bool",
+    "default": false,
+    "description": "内容校验失败时生成 fallback",
+    "hint": "默认关闭：修复失败保留原回复；开启后才允许用 fallback 短句替换。"
+  },
+  "content_validation_trace_verbose": {
+    "type": "bool",
+    "default": true,
+    "description": "内容校验详细 trace",
+    "hint": "记录 violations、原输出 hash/脱敏摘要、repair/fallback 事件；不记录完整正文。"
   },
   "classifier_short_cooldown_seconds": {
     "type": "int",

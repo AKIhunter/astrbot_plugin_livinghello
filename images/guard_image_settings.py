@@ -31,7 +31,7 @@ try:
     from ..integrations.guard_livingemotion import image_permission, image_followup, image_prompt_retry_ready, image_result
     from ..integrations.guard_native_settings import persona_result, resolve_persona
     from .guard_image_contract import extract_character_card, is_character_image_request
-    from .guard_image_failure import describe_failure, http_failure, payload_failure, REASONS
+    from .guard_image_failure import describe_failure, failure_class_of, http_failure, payload_failure, REASONS
     from .guard_image_delivery import send_event_image
     from .guard_image_prompt import (MAX_PROMPT_CHARS, ImagePromptMapping, PromptReviewError,
                                      prompt_fingerprint, valid_image_parameters)
@@ -45,7 +45,7 @@ except ImportError:
     from integrations.guard_livingemotion import image_permission, image_followup, image_prompt_retry_ready, image_result
     from integrations.guard_native_settings import persona_result, resolve_persona
     from images.guard_image_contract import extract_character_card, is_character_image_request
-    from images.guard_image_failure import describe_failure, http_failure, payload_failure, REASONS
+    from images.guard_image_failure import describe_failure, failure_class_of, http_failure, payload_failure, REASONS
     from images.guard_image_delivery import send_event_image
     from images.guard_image_prompt import (MAX_PROMPT_CHARS, ImagePromptMapping, PromptReviewError,
                                           prompt_fingerprint, valid_image_parameters)
@@ -61,6 +61,27 @@ class ImageQuotaError(NativeReplyError):
     def __init__(self, kind):
         self.kind = kind
         super().__init__(REASONS[kind], 429)
+
+
+def model_fault_worth_alert(exc):
+    """只在能确认是模型调用失败时告警；预期内业务失败不重复打扰。"""
+    if isinstance(exc, (ImageQuotaError, PromptReviewError)):
+        return False
+    kind = str(getattr(exc, "kind", "") or "")
+    if kind == "content_rejected" and getattr(exc, "failure_class", "") == "policy_rejected":
+        return False
+    if kind == "content_rejected":
+        return False
+    if kind == "result_unknown":
+        # 无错误证据的未知结果可能已出图，按回执核对；带错误码/类型或上游 5xx
+        # 说明确实是调用失败，需要告警。
+        try:
+            status = int(getattr(exc, "status", 0) or 0)
+        except (TypeError, ValueError):
+            status = 0
+        return bool(getattr(exc, "code", None)
+                    or getattr(exc, "error_type", None) or status >= 500)
+    return True
 
 
 def image_unavailable_instruction(reason):
@@ -79,6 +100,11 @@ def image_unavailable_instruction(reason):
 # 同一张已生成的图最多投递两次；重试不重新请求上游，也不重复计额度。
 DELIVERY_ATTEMPTS = 2
 DELIVERY_RETRY_SECONDS = 1.0
+# v2 交接：失败先持久化 pending，再尝试交给 LE；取消/重载留给启动 reconciler。
+HANDOFF_VERSION = 2
+HANDOFF_MAX_ATTEMPTS = 3
+HANDOFF_RETRY_SECONDS = 60.0
+HANDOFF_CLOSE_TIMEOUT = 2.0
 # The AstrBot 4.29.1 QQ adapter allows 180 seconds for OneBot actions.
 # Leave a short margin for the host send hook before dropping a waiting image.
 TEXT_DELIVERY_TIMEOUT = 185.0
@@ -97,7 +123,8 @@ INTERRUPT_REASONS = {
 PROGRESS_KEYS = (
     "request_id", "promise_id", "source_message_id", "source_message",
     "upstream_requested", "generated", "path", "sending_started", "needs_notice",
-    "interrupted_reason",
+    "interrupted_reason", "session", "sender_id", "group_id", "livingemotion_context",
+    "stage", "last_progress_at",
 )
 REFERENCE_PREFLIGHT_TIMEOUT = 15.0
 # 同一任务内按原描述有限重试；本地额度不等同于上游HTTP计费。
@@ -179,6 +206,11 @@ class ImageSettings:
             return path.stat().st_mtime_ns
         except OSError:
             return None
+
+    def drain_requested(self):
+        """部署交接窗口：只停止接收新图，不影响已存在的回执/重试。"""
+        marker = self.directory / "image_handoff_drain.json" if self.directory else None
+        return bool(marker and marker.exists())
 
     def refresh(self):
         """磁盘配置被外部改过就重载一次；写坏了保留旧值，不打断在线生图。
@@ -487,6 +519,9 @@ class ImageSettings:
         self.attach_receipts(event, req)
         # 面板保存之外的外部改动（直接改 JSON）也要在下一轮生效。
         self.refresh()
+        if self.drain_requested():
+            emit(event, "image_tool_attachment", "skipped", reason="handoff_drain")
+            return
         if self._closed or self.error or not self.values["enabled"]:
             emit(event, "image_tool_attachment", "disabled", reason="image_unavailable")
             return
@@ -751,6 +786,9 @@ class ImageSettings:
             "request_id", "prompt", "revised", "use_reference", "promise_id", "kind",
             "reason", "adjustment_asked", "original_prompt", "attempted_prompt",
             "prompt_retry_count", "notice", "auto_prompt_retry", "deferred_promise_id",
+            "failure_class", "provider_status", "provider_code", "error_type",
+            "handoff_version", "handoff_state", "handoff_attempts", "handoff_next_at",
+            "handoff_promise_id", "handoff_error",
             *PROGRESS_KEYS) if k in data}
         progress = event.get_extra("_livinghello_image_progress") or {}
         if isinstance(progress, dict):
@@ -784,6 +822,52 @@ class ImageSettings:
             self.plugin.logger.warning("[LH-img] 交付事实未能保存 request=%s", str(rid)[:8])
         event.set_extra("_livinghello_image_result", payload)
         return payload["status"]
+
+    def update_receipt_handoff(self, rid, state, **fields):
+        """只更新回执中的交接字段，不改额度/发送终态。"""
+        if not rid:
+            return
+        payload_keys = {
+            "handoff_version", "handoff_state", "handoff_attempts", "handoff_next_at",
+            "handoff_promise_id", "handoff_error", "failure_class", "provider_status",
+            "provider_code", "error_type", "notified", "adjustment_asked",
+            "auto_prompt_retry", "prompt_retry_count", "session", "sender_id",
+            "group_id", "livingemotion_context", "stage", "last_progress_at",
+            "needs_notice", "interrupted_reason", "kind", "reason", "prompt",
+            "use_reference", "source_message_id", "source_message", "promise_id",
+            "upstream_requested", "generated", "path", "sending_started",
+        }
+        try:
+            with self._connect() as db:
+                row = db.execute("SELECT payload FROM image_receipts WHERE request_id=?",
+                                 (rid,)).fetchone()
+                if not row:
+                    return
+                payload = json.loads(row[0])
+                payload["handoff_state"] = state
+                payload["last_progress_at"] = time.time()
+                for key, value in fields.items():
+                    if key in payload_keys:
+                        payload[key] = value
+                db.execute("UPDATE image_receipts SET payload=?, updated=? WHERE request_id=?",
+                           (json.dumps(payload, ensure_ascii=False), time.time(), rid))
+        except (sqlite3.Error, OSError, ValueError):
+            self.plugin.logger.warning("[LH-img] 交接状态未能保存 request=%s", str(rid)[:8])
+
+    def pending_handoffs(self, limit=20):
+        """启动/定时 reconciliation：只取仍为 pending 的失败回执。"""
+        if not self.ledger:
+            return []
+        try:
+            with self._connect() as db:
+                rows = db.execute(
+                    "SELECT payload FROM image_receipts "
+                    "WHERE json_extract(payload,'$.handoff_state')='pending' "
+                    "AND updated>? ORDER BY updated ASC LIMIT ?",
+                    (time.time() - 7 * 86400, max(1, min(100, int(limit))))).fetchall()
+            return [json.loads(row[0]) for row in rows]
+        except (sqlite3.Error, OSError, ValueError):
+            return []
 
     def image_progress(self, event, **fields):
         """记录当前轮图片执行进度；只存在事件内，不随插件重载恢复。"""
@@ -862,6 +946,23 @@ class ImageSettings:
             "kind": ("delivery_unknown" if sending else
                      "result_unknown" if (upstream or generated) else "cancelled"),
             "reason": INTERRUPT_REASONS.get(reason, "执行中断，未确认结果"),
+            "failure_class": ("delivery_unknown" if sending else
+                              "result_unknown" if (upstream or generated) else "cancelled"),
+            "handoff_version": HANDOFF_VERSION,
+            "handoff_state": ("owned" if promise_id else
+                              "pending" if needs_notice else "silent"),
+            "handoff_attempts": 0,
+            "handoff_next_at": 0,
+            "handoff_promise_id": "",
+            "handoff_error": "",
+            "session": str(getattr(event, "unified_msg_origin", "") or ""),
+            "sender_id": str(getattr(event, "get_sender_id", lambda: "")() or ""),
+            "group_id": str(getattr(event, "get_group_id", lambda: "")() or ""),
+            "livingemotion_context": (
+                dict(event.get_extra("livingemotion:context"))
+                if isinstance(event.get_extra("livingemotion:context"), dict) else {}),
+            "stage": "interrupted",
+            "last_progress_at": time.time(),
         }
         if job.get("use_reference") is not None:
             data["use_reference"] = job["use_reference"]
@@ -1297,14 +1398,51 @@ class ImageSettings:
             return f"这会儿{feeling}。{reason}"
         return reason
 
-    def _image_failure(self, event, job, kind, request_id=None):
+    def _image_failure(self, event, job, kind, request_id=None, *,
+                       failure_class="", provider_status=0, provider_code="", error_type=""):
         source = str(event.message_obj.message_id)
         binding = event.get_extra("_livinghello_image_binding") or {}
+        try:
+            sender_id = str(event.get_sender_id() or "")
+        except Exception:
+            sender_id = ""
+        try:
+            group_id = str(event.get_group_id() or "")
+        except Exception:
+            group_id = ""
+        context = event.get_extra("livingemotion:context")
+        context = dict(context) if isinstance(context, dict) else {}
         failure = dict(
             kind=kind, reason=REASONS[kind], prompt=job["prompt"],
             use_reference=job["use_reference"], notified=False,
             request_id=request_id or binding.get("request_id") or hashlib.sha256(
-                (str(event.unified_msg_origin) + source + job["prompt"]).encode()).hexdigest())
+                (str(event.unified_msg_origin) + source + job["prompt"]).encode()).hexdigest(),
+            failure_class=failure_class or {
+                "content_rejected": "content_rejected",
+                "rate_limited": "rate_limited",
+                "provider_error": "provider_error",
+                "result_unknown": "result_unknown",
+                "delivery_unknown": "delivery_unknown",
+                "quota_exhausted": "quota_exhausted",
+                "prompt_too_long": "prompt_too_long",
+                "prompt_adjustment_required": "prompt_adjustment_required",
+            }.get(kind, "result_unknown"),
+            provider_status=int(provider_status or 0),
+            provider_code=str(provider_code or "")[:80],
+            error_type=str(error_type or "")[:80],
+            handoff_version=HANDOFF_VERSION,
+            handoff_state="pending",
+            handoff_attempts=0,
+            handoff_next_at=0,
+            handoff_promise_id="",
+            handoff_error="",
+            session=str(getattr(event, "unified_msg_origin", "") or ""),
+            sender_id=sender_id,
+            group_id=group_id,
+            livingemotion_context=context,
+            stage="failure",
+            last_progress_at=time.time(),
+        )
         if binding.get("promise_id"):
             failure["promise_id"] = binding["promise_id"]
         guard = event.get_extra("_livinghello_prompt_guard") or {}
@@ -1318,45 +1456,59 @@ class ImageSettings:
 
     async def _notify_image_failure(self, event, job, failure):
         """交接优先：LE 接管后 LH 静默；只有无 LE 或交接失败才由 LH 说明。"""
+        try:
+            if not self.plugin._event_policy(event).get("reply_allowed", True):
+                return
+        except Exception:
+            pass
         plan = event.get_extra("_livinghello_delivery_plan") or {}
-        if (self.blocked(event) or plan.get("failed")
+        if (self.blocked(event)
                 or event.get_extra("_livinghello_failure_notice_attempted")):
             return
         event.set_extra("_livinghello_failure_notice_attempted", True)
         failure["prompt_retry_count"] = int(
             event.get_extra("_livinghello_prompt_retry_count")
             or failure.get("prompt_retry_count") or 0)
+        failure.setdefault("handoff_version", HANDOFF_VERSION)
+        failure.setdefault("handoff_state", "pending")
         if failure.get("promise_id"):
             # 原承诺已由 LE 持有，LH 不再另建待办，也不发说明。
             await self.finish_image(event, failure, "unknown" if failure["kind"] in {
                 "result_unknown", "delivery_unknown"} else "failed")
             return
-        # 旧版 LE 交接契约仍以 notified=True 作为“可交接”前置标记。
-        # 这里先置位只是为了通过契约，并未向用户发送任何消息；
-        # 交接成功后由 LE 负责说明，LH 保持静默。
-        failure["notified"] = True
+        # 先持久化 pending，再调用 LE；即使 handoff 超时，启动后仍可重试。
+        self.update_receipt_handoff(
+            failure["request_id"], "pending", **failure)
         receipt = await image_followup(self.context, event, getattr(self.plugin, "config", None))
         job["followup"] = receipt
         if isinstance(receipt, dict) and receipt.get("status") in {"accepted", "duplicate"}:
             failure["adjustment_asked"] = False
+            failure["notified"] = False
+            failure["handoff_state"] = "accepted"
+            failure["handoff_promise_id"] = str(receipt.get("promise_id") or "")
+            self.update_receipt_handoff(
+                failure["request_id"], "accepted", **failure)
             emit(event, "image_followup", "success",
                  reason=str(receipt.get("task_status") or "handoff_accepted"))
             return
-        # 无 LE、交接被拒或回执不可用：撤回交接标记，由 LH 走本地说明。
-        failure["notified"] = False
+        # 无 LE、交接被拒或回执不可用：LH 本地说明。
         handoff_reason = (str(receipt.get("task_status") or "")
                           if isinstance(receipt, dict) else "")
+        failure["handoff_state"] = "failed"
+        failure["handoff_error"] = handoff_reason or "handoff_unavailable"
         emit(event, "image_followup", "unavailable",
-             reason=handoff_reason or "handoff_unavailable")
+             reason=failure["handoff_error"])
         from astrbot.api.message_components import Plain
         reason = failure["reason"]
         policy = self.prompt_policy()
         retry = (policy.get("enabled") and policy.get("retry_limit", 0) > 0
                  and failure["kind"] in {"content_rejected", "prompt_too_long"}
+                 and failure.get("failure_class") != "policy_rejected"
                  and not failure["use_reference"]
                  and await image_prompt_retry_ready(
                      self.context, event, getattr(self.plugin, "config", None)))
         if self.blocked(event):
+            self.update_receipt_handoff(failure["request_id"], "failed", **failure)
             return
         # 只有明确需要内容调整且不能自动重试时才询问；未知结果不承诺重拍。
         asked = failure["kind"] in {
@@ -1369,16 +1521,161 @@ class ImageSettings:
         try:
             sent = await event.send(event.chain_result([Plain(self._apology(job, reason))]))
         except asyncio.CancelledError:
+            self.update_receipt_handoff(failure["request_id"], "failed", **failure)
             raise
         except Exception as exc:
             self.plugin.logger.warning("[LH-img] 失败说明未确认发送 type=%s", type(exc).__name__)
+            self.update_receipt_handoff(failure["request_id"], "failed", **failure)
             return
         plan = event.get_extra("_livinghello_delivery_plan") or {}
-        if sent is False or plan.get("failed") or self.blocked(event):
+        # 文字主回复失败时也要尝试补一条独立失败说明；不再因 plan.failed 静默跳过。
+        if sent is False or self.blocked(event):
+            self.update_receipt_handoff(failure["request_id"], "failed", **failure)
             return
         failure["notified"] = True
         failure["adjustment_asked"] = asked
         failure["auto_prompt_retry"] = bool(retry)
+        self.update_receipt_handoff(failure["request_id"], "failed", **failure)
+
+    async def _handoff_interrupted(self, event, job, *, reason="task_cancelled",
+                                   during_send=False):
+        """取消/重载的 v2 交接：已持久化 pending，尽力交给 LE。"""
+        if reason in SILENT_CANCEL_REASONS:
+            return
+        if event.get_extra("_livinghello_handoff_attempted"):
+            return
+        if (event.get_extra("livingemotion:promise_id")
+                or event.get_extra("_livinghello_requested_promise")):
+            return
+        event.set_extra("_livinghello_handoff_attempted", True)
+        failure = event.get_extra("_livinghello_image_failure")
+        if not isinstance(failure, dict):
+            failure = self._image_failure(
+                event, job, "delivery_unknown" if during_send else "result_unknown")
+        failure.update(handoff_version=HANDOFF_VERSION, handoff_state="pending",
+                       notified=False, interrupted_reason=reason)
+        event.set_extra("_livinghello_image_failure", failure)
+        if not isinstance(failure.get("livingemotion_context"), dict) \
+                or not failure["livingemotion_context"]:
+            # 独立模式没有 LE 会话范围：保持原有静默，不依赖 LE。
+            failure["handoff_state"] = "disabled"
+            self.update_receipt_handoff(
+                failure["request_id"], "disabled", **failure)
+            return
+        self.update_receipt_handoff(
+            failure["request_id"], "pending", **failure)
+        receipt = None
+        try:
+            receipt = await asyncio.wait_for(
+                asyncio.shield(image_followup(
+                    self.context, event, getattr(self.plugin, "config", None))),
+                HANDOFF_CLOSE_TIMEOUT)
+        except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            receipt = None
+        if isinstance(receipt, dict) and receipt.get("status") in {"accepted", "duplicate"}:
+            failure.update(handoff_state="accepted",
+                           handoff_promise_id=str(receipt.get("promise_id") or ""),
+                           handoff_error="")
+            self.update_receipt_handoff(
+                failure["request_id"], "accepted", **failure)
+            emit(event, "image_followup", "success",
+                 reason=str(receipt.get("task_status") or "handoff_accepted"))
+        else:
+            failure["handoff_state"] = "pending"
+            failure["handoff_error"] = "handoff_pending"
+            self.update_receipt_handoff(
+                failure["request_id"], "pending", **failure)
+            emit(event, "image_followup", "unavailable", reason="handoff_pending")
+
+    async def reconcile_handoffs(self, limit=20):
+        """启动/定时扫描 pending 交接；成功则 LH 静默，失败留给下次。"""
+        for failure in self.pending_handoffs(limit=limit):
+            if not isinstance(failure, dict) or not failure.get("request_id"):
+                continue
+            if failure.get("handoff_attempts", 0) >= HANDOFF_MAX_ATTEMPTS:
+                # 有 LE 上下文却始终交不出去：补一条本地说明；独立模式保持原静默。
+                if failure.get("needs_notice") and failure.get("livingemotion_context"):
+                    event = self._handoff_event(failure)
+                    if event is not None:
+                        try:
+                            from astrbot.api.message_components import Plain
+                            reason = str(failure.get("reason") or "执行中断，未确认结果")
+                            sent = await event.send(event.chain_result([Plain(
+                                self._apology(failure, reason))]))
+                            failure["notified"] = sent is not False
+                        except Exception:
+                            failure["notified"] = False
+                failure["handoff_state"] = "failed"
+                self.update_receipt_handoff(
+                    failure["request_id"], "failed", **failure)
+                continue
+            event = self._handoff_event(failure)
+            if event is None:
+                self.update_receipt_handoff(
+                    failure["request_id"], "pending",
+                    handoff_attempts=int(failure.get("handoff_attempts") or 0) + 1,
+                    handoff_next_at=time.time() + HANDOFF_RETRY_SECONDS)
+                continue
+            event.set_extra("_livinghello_image_failure", failure)
+            event.set_extra("_livinghello_handoff_attempted", True)
+            try:
+                receipt = await image_followup(
+                    self.context, event, getattr(self.plugin, "config", None))
+            except Exception:
+                receipt = None
+            if isinstance(receipt, dict) and receipt.get("status") in {"accepted", "duplicate"}:
+                failure.update(handoff_state="accepted",
+                               handoff_promise_id=str(receipt.get("promise_id") or ""),
+                               handoff_error="")
+                self.update_receipt_handoff(
+                    failure["request_id"], "accepted", **failure)
+                emit(event, "image_followup", "success",
+                     reason=str(receipt.get("task_status") or "handoff_accepted"))
+                continue
+            attempts = int(failure.get("handoff_attempts") or 0) + 1
+            failure.update(handoff_attempts=attempts,
+                           handoff_next_at=time.time() + HANDOFF_RETRY_SECONDS,
+                           handoff_error="handoff_pending")
+            self.update_receipt_handoff(
+                failure["request_id"], "pending", **failure)
+            emit(event, "image_followup", "unavailable", reason="handoff_pending")
+
+    def _handoff_event(self, failure):
+        """从回执重建可交给 LE 的事件；失败返回 None，留给下次。"""
+        route = str(failure.get("session") or "")
+        source_id = str(failure.get("source_message_id") or "")
+        sender_id = str(failure.get("sender_id") or "")
+        group_id = str(failure.get("group_id") or "")
+        scope = failure.get("livingemotion_context")
+        if not route or not source_id or not sender_id or not isinstance(scope, dict):
+            return None
+        try:
+            from astrbot.core.platform.message_session import MessageSession
+            from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
+            session = MessageSession.from_str(route)
+            lookup = getattr(self.context, "get_platform_inst", None)
+            platform = lookup(session.platform_id) if callable(lookup) else None
+            if platform is not None:
+                meta = platform.meta()
+            else:
+                from astrbot.core.platform.platform_metadata import PlatformMetadata
+                meta = PlatformMetadata(name=session.platform_id, description="LivingHello",
+                                        id=session.platform_id)
+            event = AgentWakeupEvent(
+                context=self.context, session=session, platform_meta=meta,
+                prompt=str(failure.get("source_message") or failure.get("prompt") or ""),
+                source="plugin", source_id="astrbot_plugin_LivingHello", role="member")
+            event.message_obj.message_id = source_id
+            event.message_obj.sender.user_id = sender_id
+            if group_id:
+                try:
+                    event.message_obj.group_id = group_id
+                except Exception:
+                    pass
+            event.set_extra("livingemotion:context", dict(scope))
+            return event
+        except Exception:
+            return None
 
     async def _run_image_job(self, event, job, *, text_delivery=None):
         pending = None
@@ -1406,6 +1703,7 @@ class ImageSettings:
             if blocked:
                 job["status"] = "cancelled"
                 self.record_interrupted(event, job, reason=block_reason)
+                await self._handoff_interrupted(event, job, reason=block_reason)
                 self.plugin.logger.warning(
                     "[LH-img] 后台结果未投递：status=cancelled resp=%r", str(response)[:80])
                 return
@@ -1435,10 +1733,9 @@ class ImageSettings:
         except asyncio.CancelledError:
             if job["status"] == "running":
                 job["status"] = "cancelled"
-            self.record_interrupted(
-                event, job,
-                reason="send_interrupted" if sending else "task_cancelled",
-                during_send=sending)
+            reason = "send_interrupted" if sending else "task_cancelled"
+            self.record_interrupted(event, job, reason=reason, during_send=sending)
+            await self._handoff_interrupted(event, job, reason=reason, during_send=sending)
             raise
         except Exception as exc:
             job["status"] = "unknown"
@@ -1505,6 +1802,7 @@ class ImageSettings:
                 "promise_id": event.get_extra("_livinghello_requested_promise")})
         token = IMAGE_EVENT.set(event)
         terminal_status, terminal_reason = "failed", "preflight_failed"
+        connection = None
         try:
             job = (event.get_extra("_livinghello_image_job") or {}) if _execute else {}
             if (job.get("prompt") != prompt.strip() or job.get("use_reference") is not use_reference
@@ -1572,6 +1870,13 @@ class ImageSettings:
             image, revised = await self._request_with_retry(
                 values, connection, prompt.strip(), reference)
             self.image_progress(event, generated=True, path=str(image))
+            try:
+                await self.plugin._reply_health().model_recovered(
+                    values.get("provider_id") or "-",
+                    (connection[2] if connection else values.get("model")) or "-",
+                    event)
+            except Exception:
+                pass
             self.observe_prompt(event, request_id, "success")
             if self.blocked(event) or not self.values["enabled"]:
                 self.record_interrupted(event, {
@@ -1635,11 +1940,14 @@ class ImageSettings:
             emit(event, "image_error", terminal_status, reason=terminal_reason, error_type=type(exc).__name__)
             # 目标导向（2026-11-22）：content_rejected 是内容审核的预期内业务失败，
             # 借口文案已发用户、改词循环自动接管——不打扰管理员，避免与借口双发。
-            business_expected = (getattr(exc, "kind", "") in {"content_rejected", "result_unknown"}
-                                 or isinstance(exc, ImageQuotaError))
-            if not business_expected and not isinstance(exc, PromptReviewError):
-                report_model_fault(self.plugin, "image_gen", terminal_status,
-                                   str(exc)[:80], event)
+            # 2026-12-05：带错误码/类型或上游 5xx 的 result_unknown 属于真实模型失败，
+            # 仍需四项告警；无错误证据的未知结果继续按回执核对。
+            if model_fault_worth_alert(exc):
+                report_model_fault(
+                    self.plugin, "image_gen", terminal_status, event=event,
+                    provider_id=str(values.get("provider_id") or ""),
+                    model=str((connection[2] if connection else values.get("model")) or ""),
+                    error=exc)
             if service:
                 row = service.rows.get(event.get_extra("_livinghello_request_id"), {})
                 if row.get("features", {}).get("image_api", {}).get("status") == "running":
@@ -1653,8 +1961,14 @@ class ImageSettings:
             if isinstance(exc, PromptReviewError):
                 event.set_extra("_livinghello_prompt_guard", {"notice": exc.notice})
                 emit(event, "prompt_guard", "review", before=len(prompt.strip()), reason=kind)
-            failure = self._image_failure(event, dict(prompt=prompt.strip(), use_reference=use_reference),
-                                          kind, request_id)
+            failure = self._image_failure(
+                event, dict(prompt=prompt.strip(), use_reference=use_reference),
+                kind, request_id,
+                failure_class=getattr(exc, "failure_class", "") or failure_class_of(
+                    exc, kind, requested=bool(request_id)),
+                provider_status=getattr(exc, "status", 0) or 0,
+                provider_code=getattr(exc, "code", "") or "",
+                error_type=getattr(exc, "error_type", "") or "")
             failure.update(exception_type=type(exc).__name__, reason_code=terminal_reason,
                            requested=bool(request_id))
             await self.finish_image(event, failure, "unknown" if kind in {
@@ -1839,6 +2153,15 @@ class ImageSettings:
                 if (event and event.get_extra("_livinghello_promise_image_owned")
                         and reason in {"content_rejected", "rate_limited"}):
                     # LH may prepare a new candidate; LE schedules an explicit rate limit.
+                    raise
+                if (getattr(exc, "failure_class", "") == "policy_rejected"
+                        or (getattr(exc, "status", 0) == 451
+                            and reason == "content_rejected")):
+                    # 451/内容安全是策略拒绝；同句重试和自动改写都可能变成
+                    # 绕过审核。直接交给 LE 的“调整画面还是算了”终态。
+                    if event:
+                        event.set_extra("_livinghello_prompt_retry_count", content_retried)
+                        event.set_extra("_livinghello_image_local_retries", content_retried)
                     raise
                 if reason == "content_rejected":
                     if content_retried < content_limit and attempt < total_attempts:
@@ -2146,6 +2469,11 @@ class ImageSettings:
                 except Exception as exc:
                     self.plugin.logger.warning(
                         "[LH-img] 重载回执未能保存 type=%s", type(exc).__name__)
+                try:
+                    await self._handoff_interrupted(event, job, reason="plugin_reload")
+                except Exception as exc:
+                    self.plugin.logger.warning(
+                        "[LH-img] 重载交接未能完成 type=%s", type(exc).__name__)
         tasks = [t for t in self._tasks if t is not current and not t.done()]
         for task in tasks:
             task.cancel()

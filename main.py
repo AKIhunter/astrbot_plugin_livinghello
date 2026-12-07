@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import html
 import importlib
 import inspect
@@ -21,9 +22,9 @@ from astrbot.core.agent.message import TextPart
 from astrbot.core.platform.message_type import MessageType
 
 if __package__:
-    from .event_compat import set_extra as set_compat_extra
+    from .event_compat import ensure_cron_marker, set_extra as set_compat_extra
 else:
-    from event_compat import set_extra as set_compat_extra
+    from event_compat import ensure_cron_marker, set_extra as set_compat_extra
 
 if __package__:  # 作为插件包加载时走相对导入
     from .gate.guard_message_policy import MessagePolicy, event_source, HISTORY_CONTRACT
@@ -31,9 +32,24 @@ if __package__:  # 作为插件包加载时走相对导入
     from .images.guard_image_cache import ImageObservationCache
     from .images.guard_media import image_target
     from .reply.guard_reply_delivery import OWNER_KEY, ReplyDelivery
-    from .reply.guard_reply_health import ReplyHealth, safe_excerpt, tool_result_delivered
+    from .reply.guard_reply_health import ReplyHealth, safe_excerpt, tool_result_delivered, report_model_fault
     from .reply.guard_reply_fallback import ReplyFallback, find_current_runner
     from .reply.guard_reply_merge import remove_tool_step_texts
+    from .reply.guard_turn_state import TurnRecord
+    from .reply.guard_content_validation import (
+        classify_tool as validation_tool_category,
+        fallback_prompt as validation_fallback_prompt,
+        repair_prompt as validation_repair_prompt,
+        shadow_quote_violations,
+        validate as validate_content,
+        validate_for_mode as validate_content_mode,
+    )
+    from .reply.guard_receipt_context import render_receipt_context
+    from .reply.guard_structured_reply import (
+        allowed_ids_from_event, extract_reply_text, parse_structured_reply,
+        parse_structured_reply_lenient, render_structured_reply,
+        structured_retry_prompt,
+    )
     from .reply.guard_turn_output import IMAGE_INTENT, LOCAL_REPLY, TurnOutput, reply_body
     from .input.guard_history_view import HistoryView
     from .reply.guard_reasoning_retry import ReasoningRetry
@@ -71,9 +87,24 @@ else:  # 单文件调试兜底
     from images.guard_image_cache import ImageObservationCache
     from images.guard_media import image_target
     from reply.guard_reply_delivery import OWNER_KEY, ReplyDelivery
-    from reply.guard_reply_health import ReplyHealth, safe_excerpt, tool_result_delivered
+    from reply.guard_reply_health import ReplyHealth, safe_excerpt, tool_result_delivered, report_model_fault
     from reply.guard_reply_fallback import ReplyFallback, find_current_runner
     from reply.guard_reply_merge import remove_tool_step_texts
+    from reply.guard_turn_state import TurnRecord
+    from reply.guard_content_validation import (
+        classify_tool as validation_tool_category,
+        fallback_prompt as validation_fallback_prompt,
+        repair_prompt as validation_repair_prompt,
+        shadow_quote_violations,
+        validate as validate_content,
+        validate_for_mode as validate_content_mode,
+    )
+    from reply.guard_receipt_context import render_receipt_context
+    from reply.guard_structured_reply import (
+        allowed_ids_from_event, extract_reply_text, parse_structured_reply,
+        parse_structured_reply_lenient, render_structured_reply,
+        structured_retry_prompt,
+    )
     from reply.guard_turn_output import IMAGE_INTENT, LOCAL_REPLY, TurnOutput, reply_body
     from input.guard_history_view import HistoryView
     from reply.guard_reasoning_retry import ReasoningRetry
@@ -174,8 +205,11 @@ class Main(Star):
         self.last_bot_line: dict[str, str] = {}
         self.last_bot_line_at: dict[str, float] = {}
         self.context_revision: dict[str, int] = defaultdict(int)
-        # 水位轮次：按会话记录仍在生成/待发送的事件，供新消息顶替旧回复。
-        self.active_reply_turns: dict[str, dict] = {}
+        # 水位轮次：按 (scene, owner_sender) 记录仍在生成/待发送的回复。
+        self.active_reply_turns: dict[tuple[str, str], TurnRecord] = {}
+        self._turn_lock = asyncio.Lock()
+        # scene 级串行发送：同一会话的多个回复按进入顺序发送，不交错。
+        self._scene_send_locks: dict[str, asyncio.Lock] = {}
         self._livinghello_detached_enabled = True
         self.recent_images = defaultdict(lambda: deque(maxlen=30))
         self.image_cache = ImageObservationCache()
@@ -350,19 +384,18 @@ class Main(Star):
         self_id = str(getattr(event, "get_self_id", lambda: "")())
         if source["sender_id"] == self_id:
             return False
-        targets = self._mention_targets(event)
-        explicit = self_id in targets or (not targets and self._starts_with_bot_name(event.message_str or ""))
-        if explicit:
+        if self._is_explicit_call(event):
             return True
         ticket = event.get_extra("_livinghello_fragment_ticket")
         finished = getattr(ticket, "batch", None)
+        explicit_key = (source["session_id"], "explicit", source["sender_id"])
         if (finished and finished.explicit and finished.finished and not finished.blocked
                 and finished.latest is ticket and event.get_extra("_livinghello_fragments")
-                and finished.key == (source["session_id"], source["sender_id"])):
+                and finished.key == explicit_key):
             return True
         # 只继承仍在安静期、未取消的同一用户批次，不信任历史中的@或宿主wake标记。
         queue = getattr(self, "fragment_wait", None)
-        batch = queue.batches.get((source["session_id"], source["sender_id"])) if queue else None
+        batch = queue.batches.get(explicit_key) if queue else None
         return bool(batch and batch.explicit and not batch.blocked and not batch.finished
                     and batch.deadline > queue.clock()
                     and not any(self._delivery().recalled(item.event) for item in batch.items))
@@ -482,6 +515,13 @@ class Main(Star):
         set_compat_extra(event, "_livinghello_delivery_blocked", reason)
         event.stop_event()
 
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=maxsize + 50)
+    async def mark_cron_wakeup(self, event: AstrMessageEvent):
+        """4.30 cron 唤醒在普通消息处理前补齐 cron_job，4.29 原样保留。"""
+        if self._is_onebot_poke(event):
+            return
+        ensure_cron_marker(event)
+
     @filter.event_message_type(filter.EventMessageType.ALL, priority=maxsize + 40)
     async def check_incoming_message_policy(self, event: AstrMessageEvent):
         if self._is_onebot_poke(event):
@@ -585,7 +625,7 @@ class Main(Star):
             "delivery_contract": "livinghello.deferred-image-delivery.v1",
             "promise_contract": PROMISE_IMAGE_CONTRACT,
             "available": bool(
-                not service._closed and not service.error
+                not service._closed and not service.error and not service.drain_requested()
                 and service.values["enabled"] and service.values["daily_limit"] > 0),
         }
 
@@ -1430,8 +1470,8 @@ class Main(Star):
                 event.message_str = placeholder
                 self.logger.info("[LivingHello] 纯附件消息补占位：%s", placeholder)
         touch(event, "input_parse")
-        # 先登记本轮起点，再解析图片：首条是图片时也要能被后续新消息顶替。
-        self._note_reply_turn(event)
+        # 新消息只检查同一 owner 的旧轮次；普通批/其他用户消息不在这里登记。
+        self._on_new_message(event)
         if (takeover(self.config) and not ReplyDelivery.raw(event).get("post_type") == "notice"
                 and not self._delivery().recalled(event)):
             if (event.get_message_type() == MessageType.GROUP_MESSAGE
@@ -1465,7 +1505,6 @@ class Main(Star):
         self._reply_health().watch(event)
         touch(event, "contracts")
         # 主模型只回思考时，用同一份请求补答；这里只暂存，不修改请求。
-        event.set_extra("_livinghello_provider_request", req)
         self._delivery()
         image_service = self._image_generation()
         await image_service.prepare_receipt_context(event)
@@ -1614,8 +1653,19 @@ class Main(Star):
                 safe_excerpt(target, 80), delivered, spent * 1000,
                 safe_excerpt(result_text, 120))
         # MCP 1.x/2.x失败标记只用于受控结果类别，不保存参数、正文或模型思考。
-        service.end(event, span, "uncollected" if tool_result is None else
-                    "failed" if tool_result_failed(tool_result) else "success",
+        result_status = ("uncollected" if tool_result is None else
+                         "failed" if tool_result_failed(tool_result) else "success")
+        receipts = event.get_extra("_livinghello_tool_receipts")
+        if not isinstance(receipts, list):
+            receipts = []
+            event.set_extra("_livinghello_tool_receipts", receipts)
+        receipts.append({
+            "tool": tool_name,
+            "category": validation_tool_category(tool_name),
+            "status": "success" if result_status == "success" else "failed",
+            "at": time.monotonic(),
+        })
+        service.end(event, span, result_status,
                     reason="tool_result_missing" if tool_result is None else
                     "tool_result_error" if tool_result_failed(tool_result) else "")
         if span is None:
@@ -1669,6 +1719,12 @@ class Main(Star):
             pass
         touch(event, "main_model")
         event.set_extra("_livinghello_model_span", service.start(event, "main_model"))
+        # 水位起点：开始注入/调用主模型，而不是消息到达时间。
+        turn = getattr(self, "active_reply_turns", {}).get(self._turn_key(event))
+        if turn is not None and turn.event is event:
+            turn.mark_injected(time.monotonic())
+            turn.runner = find_current_runner(run_context)
+            turn.task = asyncio.current_task()
         # 注意：不在这里武装垫场句。此刻还没判定「要不要回、有没有被闸门拦」，
         # 早起算会导致不需要回复的场景也发一句，正是群里刷屏的来源。
         # 真正的武装点在「判定放行、开始生成」之后（见 _arm_early_ack 的调用处）。
@@ -1676,6 +1732,10 @@ class Main(Star):
     @filter.on_agent_done()
     async def trace_agent_done(self, event, run_context, response):
         if self._is_onebot_poke(event):
+            return
+        # 4.30.2 的子代理复用主事件派发 on_agent_done，但 is_subagent=True。
+        # 子代理结束不是主轮结束：不能收尾 cron health、释放主轮发送锁或改写主轮状态。
+        if getattr(getattr(run_context, "context", None), "is_subagent", False):
             return
         # 工具调用旁的正文只是模型草稿；只取最近一条 user 之后的本轮消息，发送前统一移除。
         tool_texts = []
@@ -1712,6 +1772,9 @@ class Main(Star):
         # 只回思考不回正文时先补一次，再按补答后的响应判定送达。
         await self._reasoning_retry().recover(event, run_context, response)
         self._reply_health().model_done(event, response)
+        health_row = event.get_extra("_livinghello_reply_health") or {}
+        if health_row.get("model_done") and not health_row.get("fault"):
+            await self._reply_health().model_recovered(event=event)
         touch(event, "agent_done")
         service.end(event, event.get_extra("_livinghello_model_span"),
                     "success" if response is not None else "uncollected",
@@ -1726,8 +1789,7 @@ class Main(Star):
         row = service.rows.get(service.identity(event)["request_id"], {})
         health_row = event.get_extra("_livinghello_reply_health") or {}
         if health_row.get("cron"):
-            # cron 主动任务没有 pipeline 最终投递：Agent结束即收尾，
-            # 有工具发送记完成，没有则立即记最终消息缺失，不占用 900 秒 watchdog。
+            # 子代理已在入口排除，这里只可能是 cron 主代理最终结束。
             self._reply_health().spawn(self._reply_health().finish_cron(event))
         elif event.get_extra("_livinghello_delivery_blocked"):
             service.finish(event, "cancelled", str(event.get_extra("_livinghello_delivery_blocked")))
@@ -1740,6 +1802,7 @@ class Main(Star):
                 emit(event, "tools", "skipped", calls=0, reason="agent_finished_without_tools")
             else:
                 emit(event, "tools", "uncollected", reason="tool_listener_unverified")
+        self._release_scene_send_lock(event)
 
     def _early_ack_seconds(self) -> float:
         """主模型超过多久还没出结果就先垫一句；0 表示关闭。"""
@@ -1936,11 +1999,16 @@ class Main(Star):
         if not seconds or not sender or not scope or str(sender) == str(event.get_self_id()):
             return
         targets = self._mention_targets(event)
-        explicit = str(event.get_self_id()) in targets or bool(
-            getattr(event, "is_at_or_wake_command", False)
-        ) or (not targets and self._starts_with_bot_name(event.message_str or ""))
-        if self._policy().active:
-            explicit = self._policy_explicit(event)
+        # 明确呼叫：@ 机器人，或群聊原始正文命中称呼。私聊不做称呼 explicit。
+        explicit = self._is_explicit_call(event)
+        queue = self._fragment_queue()
+        explicit_key = (scope, "explicit", str(sender))
+        active_explicit = queue.batches.get(explicit_key)
+        if (not explicit and active_explicit is not None
+                and not active_explicit.finished and not active_explicit.blocked
+                and active_explicit.deadline > queue.clock()):
+            # 同一发送者 @/称呼后的补图/续发仍属于同一 explicit 批。
+            explicit = True
         snapshot = {
             **self._message_meta(event),
             "text": self._text_or_face(event),
@@ -1953,9 +2021,19 @@ class Main(Star):
         for image in snapshot["images"]:
             if image["source"] == "current":
                 image["message_id"] = mid
+        # 普通群聊先过预 gate；未通过不建批、不等待。显式呼叫直接通过。
+        if not explicit and not await self._pre_gate_allow(event, snapshot, scope):
+            return
+        # 普通群聊按 scene 共享一批（A/B/C 普通消息都并入并重置）；
+        # 明确呼叫按 (scene, sender) 独立成批。
+        fragment_key = ((scope, "explicit", str(sender)) if explicit
+                        else (scope, "ordinary"))
+        max_messages = (self.engine.fragment_max_messages()
+                        if getattr(self, "engine", None) is not None else 10)
         ticket = self._fragment_queue().observe(
-            event, (scope, str(sender)), snapshot, seconds, explicit, mid,
-            max_wait=self._fragment_max_wait())
+            event, fragment_key, snapshot, seconds, explicit, mid,
+            max_wait=0, max_messages=max_messages,
+            owner_sender=str(sender) if explicit else "")
         event.set_extra("_livinghello_fragment_ticket", ticket)
         emit(event, "fragments", "running")
         if ticket.batch is not None and event.get_message_type() == MessageType.GROUP_MESSAGE:
@@ -1966,7 +2044,136 @@ class Main(Star):
             event.is_wake = True
             event.is_at_or_wake_command = True
 
-    @filter.event_message_type(filter.EventMessageType.ALL, priority=maxsize - 110)
+    # 内部辅助方法，由 _register_fragments 直接传入 snapshot/scope 调用。
+    # 不能注册为 AstrBot 事件处理器：宿主只会传 event，会触发 missing arguments。
+    async def _pre_gate_allow(self, event: AstrMessageEvent, snapshot, scope: str) -> bool:
+        """普通消息进入 2 秒碎片等待前先跑一次轻量参与判定。
+
+        只对“新开普通批”的首条消息执行；同批后续碎片不再重复调用。
+        explicit/私聊/策略只读不经过这里。判定模型自身故障时放行给最终
+        gate 复核，避免预 gate 把一次网络抖动变成静默。
+        """
+        if self.config.get("fragment_pre_gate_enabled", True) is not True:
+            return True
+        if event.get_message_type() != MessageType.GROUP_MESSAGE:
+            return True
+        engine = getattr(self, "engine", None)
+        if engine is None:
+            return True
+        # 已有普通批：这是同批续发，不再重复预判。
+        if self._fragment_queue().batches.get((scope, "ordinary")) is not None:
+            return True
+        group_key = self._group_key(event)
+        try:
+            # 预 gate 与原 gate 使用同一套上下文组装：当前消息先归档，再取最近
+            # 同场景消息（排除当前）、引用元数据和图片观察；碎片尚未收齐，
+            # 所以只看到首条+历史+引用+图片，这是预期时机。
+            if event.get_extra("_livinghello_recorded_at") is None:
+                self._record_incoming(event, group_key)
+            recorded_at = event.get_extra("_livinghello_recorded_at")
+            context_lines = self._recent_context(
+                group_key, max_messages=self.engine.context_messages(),
+                exclude_timestamp=recorded_at,
+            )
+            send_context_lines = self._recent_context(
+                group_key, max_messages=self.engine.context_messages(),
+                exclude_timestamp=recorded_at, short=True,
+            )
+            image_snapshot = self._gate_images(event, group_key)
+            meta = self._message_meta(event)
+            meta["explicit_call"] = False
+            meta["has_images"] = any(
+                item.get("source") != "recent" for item in image_snapshot)
+            meta["recent_images_available"] = any(
+                item["source"] == "recent" for item in image_snapshot)
+            cache = self._image_observation_cache()
+            scope = str(event.unified_msg_origin or "")
+            namespace = self.engine.vision_label() + "|" + POLICY_VERSION
+            cached = cache.lookup(scope, namespace, image_snapshot,
+                                  self.engine.image_cache_ttl())
+            if not cached:
+                cached = self._understanding_image_summaries(event)
+            sources = [{
+                key: str(image.get(key, ""))[:100]
+                for key in ("source", "sender_id", "message_id", "age_seconds")
+            } for image in image_snapshot]
+
+            async def resolve_images():
+                return image_snapshot
+
+            # 硬闸门只判断“接不接话”，不接 LE 情绪；只按条件补记忆。
+            # 预 gate 没有宿主 ProviderRequest，所以显式关闭情绪采集。
+            memory_lines = await self._recall_gate_memory(
+                event, None, include_emotion=False)
+
+            async def resolve_memory():
+                return memory_lines
+
+            decision = await engine.decide(
+                group_key=group_key,
+                current_text=str((snapshot or {}).get("text") or ""),
+                context_lines=context_lines,
+                send_context_lines=send_context_lines,
+                bot_line=self._fresh_bot_line(group_key),
+                is_private=False,
+                resolve_provider=lambda: self._resolve_classifier_provider(event),
+                message_meta=meta,
+                # 这里只预加载记忆，不加载情绪；主模型回复时再注入情绪。
+                emotion_lines=memory_lines,
+                resolve_memory=resolve_memory,
+                resolve_vision_provider=self._resolve_vision_provider,
+                resolve_main_provider=lambda: self._resolve_main_vision_provider(event),
+                resolve_images=resolve_images,
+                cached_image_summaries=cached,
+                available_image_sources=sources,
+                record_result=False,
+                total_timeout=self.engine.pre_gate_total_timeout(),
+                fail_open_on_vision_timeout=True,
+            )
+            if decision.source == "model":
+                await self._reply_health().model_recovered(
+                    provider_id=str(self.engine.provider_id() or "-"),
+                    model=str(decision.model or self.engine.provider_label() or "-"),
+                    event=event)
+            elif decision.source == "error":
+                last = (decision.attempts or [{}])[-1]
+                report_model_fault(
+                    self, "classifier" if decision.stage == "text" else "vision",
+                    decision.failure_category or decision.reason or "model_error",
+                    event=event, provider_id=str(self.engine.provider_id() or ""),
+                    model=str(decision.model or last.get("model") or ""),
+                    layer=str(decision.stage or ""),
+                    error_type=str(last.get("error_type") or decision.reason
+                                   or decision.failure_category or ""),
+                    error_message=str(decision.failure_category or decision.reason or ""))
+        except Exception:
+            event.set_extra("_livinghello_pre_gate", "error")
+            return True
+        event.set_extra("_livinghello_pre_gate_decision", decision)
+        event.set_extra("_livinghello_pre_gate", decision.action)
+        # 记录预 gate 的上下文规模、模型调用次数与耗时，便于对比单次判定成本。
+        prompt_chars = len(getattr(decision, "context", "") or "")
+        cost = {
+            "latency_ms": int(getattr(decision, "latency_ms", 0) or 0),
+            "model_calls": int(getattr(decision, "model_calls", 0) or 0),
+            "prompt_chars": prompt_chars,
+            "estimated_tokens": (prompt_chars + 3) // 4,
+            "context_count": len(context_lines),
+            "memory_lines": len(getattr(decision, "memory_lines", ()) or ()),
+            "image_count": int(getattr(decision, "image_count", 0) or 0),
+            "image_cache_hits": int(getattr(decision, "image_cache_hits", 0) or 0),
+        }
+        event.set_extra("_livinghello_pre_gate_cost", cost)
+        emit(event, "pre_gate", "success" if decision.action == "reply" else "silent",
+             reason=decision.reason or "", **cost)
+        if decision.action == "reply":
+            return True
+        if decision.source == "error":
+            # 预 gate 故障不直接静默；沿用放行决策进入主模型，不再二次判定。
+            return True
+        event.set_extra("_livinghello_pre_gate_silent", decision.reason or "pre_gate_silent")
+        return False
+
     async def coalesce_message_fragments(self, event: AstrMessageEvent):
         """配套插件的原消息归档之后、作息/爬楼之前，认领本批唯一回复机会。"""
         if self._is_onebot_poke(event):
@@ -1974,6 +2181,12 @@ class Main(Star):
         touch(event, "fragments")
         ticket = event.get_extra("_livinghello_fragment_ticket")
         if event.get_extra("_livinghello_fragments") is not None:
+            return
+        pre_gate_silent = event.get_extra("_livinghello_pre_gate_silent")
+        if pre_gate_silent and ticket is None:
+            self._trace().finish(event, "silent", str(pre_gate_silent))
+            self._note_gate_skip(event, "pre_gate_silent")
+            event.stop_event()
             return
         if ticket is None:
             # 没有碎片批次（等待关闭/私聊/通知）时合并已天然完成。
@@ -1996,6 +2209,17 @@ class Main(Star):
         self._trace().merge(event, tuple(item.event for item in items))
         event.set_extra("_livinghello_fragments", [item.snapshot for item in items])
         event.set_extra("_livinghello_fragment_explicit", ticket.batch.explicit)
+        event.set_extra("_livinghello_fragment_owner_sender",
+                        ticket.batch.owner_sender or str(event.get_sender_id() or ""))
+        event.set_extra("_livinghello_fragment_owner_event", ticket.batch.owner_event or event)
+        # 预 gate 在首条消息上完成；封批后由最后一条触发继续，需要把唯一一次
+        # 参与决策传给当前事件，避免最终 gate 再次 engine.decide。
+        owner_event = ticket.batch.owner_event or items[0].event
+        pre_decision = owner_event.get_extra("_livinghello_pre_gate_decision")
+        if pre_decision is not None:
+            event.set_extra("_livinghello_pre_gate_decision", pre_decision)
+            event.set_extra("_livinghello_pre_gate",
+                            owner_event.get_extra("_livinghello_pre_gate") or "reply")
         if (event.get_message_type() == MessageType.GROUP_MESSAGE
                 and any(str(event.get_self_id()) in item.snapshot["mention_targets"] for item in items)
                 and not any(item.snapshot["concrete"] for item in items)
@@ -2309,6 +2533,15 @@ class Main(Star):
         self._normalize_gate_mode()
         self._normalize_typing_config()
         try:
+            from .console.guard_onboarding import resolve as resolve_onboarding
+        except ImportError:
+            from console.guard_onboarding import resolve as resolve_onboarding
+        try:
+            onboarding = resolve_onboarding(self)
+            self.logger.info(f"[LivingHello] 新手引导状态：{onboarding['status']}")
+        except Exception as exc:
+            self.logger.warning(f"[LivingHello] 新手引导状态判定失败: {exc!r}")
+        try:
             from .console.guard_webui import register_webui
 
             register_webui(self, self.context)
@@ -2335,25 +2568,16 @@ class Main(Star):
             else:
                 wake_prefixes = []
 
-            added: list[str] = []
+            variants: list[str] = []
             for name in self._bot_names():
-                # Put punctuation-aware variants before the bare name so
-                # "龙，出来" reaches the model as "出来", not "，出来".
-                for prefix in (
-                    f"{name}，",
-                    f"{name},",
-                    f"{name}：",
-                    f"{name}:",
-                    name,
-                ):
-                    if prefix not in wake_prefixes:
-                        wake_prefixes.append(prefix)
-                        added.append(prefix)
+                # 历史版本会把称呼及其标点变体写入宿主全局 wake_prefix；
+                # 新口径由 LH 自己匹配原始正文，不再依赖宿主剥前缀。
+                variants.extend((f"{name}，", f"{name},", f"{name}：", f"{name}:", name))
+            wake_prefixes = self._apply_wake_prefix_policy(
+                wake_prefixes, variants,
+                add=self.config.get("register_bot_names_in_wake_prefix", False) is True,
+            )
             global_config["wake_prefix"] = wake_prefixes
-            if added:
-                self.logger.info(
-                    f"[LivingHello] 已注册机器人称呼唤醒词：{', '.join(added)}"
-                )
         except Exception as exc:
             self.logger.warning(f"[LivingHello] 注册机器人称呼失败: {exc!r}")
         # A reloaded instance must not wait out the old timer again. Persisted
@@ -2361,6 +2585,13 @@ class Main(Star):
         self.request_classifier_outage_probe(
             immediate=True, reason="plugin_reload"
         )
+        try:
+            service = self._image_generation()
+            task = getattr(self, "_image_handoff_task", None)
+            if task is None or task.done():
+                self._image_handoff_task = asyncio.create_task(service.reconcile_handoffs())
+        except Exception as exc:
+            self.logger.warning(f"[LivingHello] 生图交接恢复启动失败: {exc!r}")
         if self.pending_classifier_recovery() is not None:
             await self.resume_classifier_recovery()
         self._schedule_classifier_recovery_retry()
@@ -2402,7 +2633,7 @@ class Main(Star):
             event.stop_event()
             return
 
-        if not targets and self._starts_with_bot_name(event.message_str):
+        if self._bot_name_matches(self._raw_plain_text(event)):
             event.is_wake = True
             event.is_at_or_wake_command = True
 
@@ -2451,6 +2682,7 @@ class Main(Star):
             event.set_extra("_livinghello_material_revision", policy["revision"])
         event.set_extra("_livinghello_policy_send_check", lambda: self._policy_send_reason(event))
         self._trace(event)
+        self._inject_receipt_context(event, req)
         # 闸门尚未放行时，正常静默不应被当成主模型失败。
         self._reply_health().watch(event)
         touch(event, "decision")
@@ -2476,6 +2708,11 @@ class Main(Star):
             self._note_emotion_block(event, emotion_block)
             event.stop_event()
             return
+        # 私聊接管：不跑参与闸门，默认直接通过；称呼 explicit 仅群聊。
+        if (event.get_message_type() == MessageType.FRIEND_MESSAGE
+                and self._applies_to_event(event)):
+            self._record_bypass(event, "private_direct")
+            return
         if policy["requires_explicit"]:
             self._record_bypass(event, "gray_explicit")
             return
@@ -2497,10 +2734,12 @@ class Main(Star):
         self_id = str(event.get_self_id())
         mentions_self = self_id in targets
         mentions_other = self._mentions_other_user(targets, self_id)
+        explicit = is_group and self._is_explicit_call(event)
 
         # Rules 1 and 2: only mentioning others is a hard stop; mentioning the
-        # bot and others together is allowed.
-        if mentions_other and not mentions_self:
+        # bot and others together is allowed. 正文命中称呼时，即使同时 @ 别人
+        # 也算明确呼叫（用户已确认“任意位置包含”口径）。
+        if mentions_other and not mentions_self and not explicit:
             if mode == "enforce":
                 self._trace().finish(event, "silent", "mentions_other")
                 self._note_gate_skip(event, "mentions_other")
@@ -2533,8 +2772,11 @@ class Main(Star):
         event.set_extra("_livinghello_observation_rules", observation_rules)
 
         # 原生@、称呼词和唤醒词都是明确呼叫；即使经过碎片合并，也不能再交给参与判定。
-        explicit = is_group and (mentions_self or event.is_at_or_wake_command)
         if explicit:
+            # LH 已停止把 bot_names 写入宿主全局 wake_prefix；命中称呼后自行补标记，
+            # 让后续主 Agent/其他插件看到本轮是明确呼叫。
+            event.is_wake = True
+            event.is_at_or_wake_command = True
             event.set_extra("_livinghello_fingerprint", fingerprint)
             if event.get_extra("_livinghello_fragments"):
                 # 只跳过参与判定；合并后的回复仍复核有效期和新消息撤销，不占主动槽。
@@ -2587,6 +2829,11 @@ class Main(Star):
             group_key, max_messages=self.engine.context_messages(),
             exclude_timestamp=event.get_extra("_livinghello_recorded_at"),
         )
+        send_context_lines = self._recent_context(
+            group_key, max_messages=self.engine.context_messages(),
+            exclude_timestamp=event.get_extra("_livinghello_recorded_at"),
+            short=True,
+        )
         # 两项条数独立取值；主模型也固定本轮快照，当前消息仍单列、不计入历史。
         reply_context_lines = self._recent_reply_context(
             group_key, max_messages=self.engine.reply_context_messages(),
@@ -2598,12 +2845,19 @@ class Main(Star):
         message_meta = self._message_meta(event)
         message_meta["explicit_call"] = explicit
         fragments = event.get_extra("_livinghello_fragments", [])
+        fragment_text = self._fragment_text(event)
+        send_fragment_lines = None
         if fragments:
             message_meta["fragment_messages"] = [
                 {key: value for key, value in row.items() if key != "images"}
                 for row in fragments
             ]
             message_meta["explicit_call"] = explicit
+            # 发送视图把连续消息压成短行；只对当前消息实际可见的正文去重，
+            # 当前消息超800字被截断时，未进入正文的部分仍保留，避免丢末尾内容。
+            send_fragment_lines = self._short_fragment_lines(
+                fragments, event.get_extra("_livinghello_fragment_sources", ()),
+                fragment_text[:800])
         # 只把「本轮消息 / 连续分片」的图算作当前带图。image_snapshot 里混着
         # 别人几十秒前发的旧图（source="recent"），用 bool() 会把“会话最近
         # 有图”误标成“当前消息带图”，让判定以为模型看到了像素。
@@ -2636,8 +2890,10 @@ class Main(Star):
             # 复用当前请求中经过会话/发送者校验的状态，首轮即可参考关系。
             emotion_lines = await state_lines(self.context, event, req, config=self.config)
             result = await self.engine.decide(
-                group_key=group_key, current_text=self._fragment_text(event),
-                context_lines=context_lines, bot_line=self._fresh_bot_line(group_key),
+                group_key=group_key, current_text=fragment_text,
+                context_lines=context_lines, send_context_lines=send_context_lines,
+                send_fragment_lines=send_fragment_lines,
+                bot_line=self._fresh_bot_line(group_key),
                 is_private=not is_group,
                 resolve_provider=lambda: self._resolve_classifier_provider(event),
                 message_meta=message_meta, emotion_lines=emotion_lines,
@@ -2647,6 +2903,11 @@ class Main(Star):
                 resolve_images=resolve_images, record_result=False,
                 cached_image_summaries=cached, available_image_sources=sources,
             )
+            if result.source == "model":
+                await self._reply_health().model_recovered(
+                    provider_id=str(self.engine.provider_id() or "-"),
+                    model=str(result.model or self.engine.provider_label() or "-"),
+                    event=event)
             result.timings.update(event.get_extra("_livinghello_memory_timings", {}) or {})
             result.timings.update(event.get_extra("_livinghello_input_timings", {}) or {})
             # 判定耗时属于「准备」，不计入回复有效期（否则看图+判定就把回复判过期）。
@@ -2673,20 +2934,34 @@ class Main(Star):
                             result.model, self.engine.image_cache_ttl())
             return result
 
-        if image_snapshot and scope and self.engine.image_cache_ttl():
-            try:
-                async with cache.session_lock(scope):
-                    decision = await judge()
-            except asyncio.TimeoutError:
-                # 不让并发等待超时转成额外视觉调用，下一条可复用已完成的观察。
-                decision = Decision(threshold=self.engine.threshold(), reason="image_cache_busy", source="rule")
+        pre_decision = event.get_extra("_livinghello_pre_gate_decision")
+        if pre_decision is not None:
+            # 参与闸门只判一次：预 gate 已决定“回不回”，封批后直接沿用。
+            # 预 gate 自身异常时按放行处理，不再调用 engine.decide 二次判定。
+            if getattr(pre_decision, "action", "") == "reply":
+                decision = pre_decision
+            else:
+                decision = Decision(
+                    threshold=self.engine.threshold(),
+                    action="reply",
+                    reason="pre_gate_error",
+                    source="rule",
+                )
         else:
-            decision = await judge()
-        outage_failure = await self._handle_classifier_failure(
-            event, decision, mode
-        )
-        if outage_failure is not None:
-            self._redact_classifier_failure_decision(decision)
+            if image_snapshot and scope and self.engine.image_cache_ttl():
+                try:
+                    async with cache.session_lock(scope):
+                        decision = await judge()
+                except asyncio.TimeoutError:
+                    # 不让并发等待超时转成额外视觉调用，下一条可复用已完成的观察。
+                    decision = Decision(threshold=self.engine.threshold(), reason="image_cache_busy", source="rule")
+            else:
+                decision = await judge()
+            outage_failure = await self._handle_classifier_failure(
+                event, decision, mode
+            )
+            if outage_failure is not None:
+                self._redact_classifier_failure_decision(decision)
         # 模型看到的是调用前的快照；调用期间新到的群消息使该结果过时。
         event.set_extra("_livinghello_judged_revision", revision)
         if decision.action == "reply" or mode == "shadow":
@@ -2724,6 +2999,8 @@ class Main(Star):
                 decision = replace(decision, action="silence", reason=stale_reason)
             elif decision.action == "reply" and self._context_advanced(event, group_key):
                 event.set_extra("_livinghello_context_advanced", True)
+        if decision.action == "reply":
+            self._register_turn(event)
         if mode == "shadow":
             decision.chat_data = dict(decision.chat_data or {})
             decision.chat_data["observation_mode"] = True
@@ -2969,15 +3246,44 @@ class Main(Star):
         decision: Decision,
         mode: str,
     ):
+        last = (decision.attempts or [{}])[-1]
+        provider_id = str(self.engine.provider_id() or "")
+        model_name = str(decision.model or last.get("model")
+                         or self.engine.provider_label() or "")
+        row = self._reply_health().watch(event)
+        if row:
+            row["provider_id"] = provider_id
+            row["model"] = model_name
+            row["provider_evidence"] = "classifier"
+        if decision.stage == "text":
+            self._classifier_fault_model = model_name
         if decision.source == "error" and decision.stage != "text":
-            row = self._reply_health().watch(event)
             if row:
                 row["fault"] = ("preparation", "preparation_failed")
+                row["fault_error_type"] = str(decision.failure_category or decision.reason or "model_error")
+                row["fault_error_message"] = str(decision.reason or decision.failure_category or "")
+            report_model_fault(
+                self, "vision", decision.failure_category or decision.reason or "model_error",
+                event=event, provider_id=provider_id, model=model_name,
+                layer=str(decision.stage or "vision"),
+                error_type=str(last.get("error_type") or decision.reason or decision.failure_category or ""),
+                error_message=str(decision.failure_category or decision.reason or ""))
         if decision.source != "error" or decision.stage != "text":
             return None
         failure = classify_classifier_failure(
             decision.reason, category=decision.failure_category
         )
+        category = (failure.category if failure is not None
+                    else decision.failure_category or decision.reason or "model_error")
+        if row:
+            row["fault"] = ("classifier", category)
+        report_model_fault(
+            self, "classifier", category,
+            event=event, provider_id=provider_id, model=model_name,
+            layer=str(decision.stage or "classifier"),
+            error_type=str(last.get("error_type") or decision.reason or decision.failure_category or ""),
+            error_message=str(decision.failure_category or decision.reason or ""))
+
         outage = self._outage()
         if failure is None or not outage.enabled:
             return None
@@ -3162,6 +3468,8 @@ class Main(Star):
         return await self._reply_health().failure(
             "classifier", self._outage().current_event.error_category,
             platform_id=platform_id, at=at,
+            provider_id=str(self.engine.provider_id() or ""),
+            model=str(getattr(self, "_classifier_fault_model", "") or ""),
         )
 
     async def notify_classifier_outage_continued(
@@ -3246,6 +3554,13 @@ class Main(Star):
             return
         touch(event, "response")
         emit(event, "response", "success" if response is not None else "uncollected")
+        text = str(getattr(response, "completion_text", "") or "").strip()
+        if (text and response is not None
+                and not getattr(response, "tools_call_name", None)
+                and not getattr(response, "tools_call_ids", None)):
+            turn = getattr(self, "active_reply_turns", {}).get(self._turn_key(event))
+            if turn is not None and turn.event is event:
+                turn.mark_output_ready(time.monotonic())
         # 中转偶尔把思考漏进正文；把上游自己声明的 reasoning 留一份，
         # 发送前用差分裁掉逐字重合的部分（不依赖任何标签）。
         try:
@@ -3385,9 +3700,11 @@ class Main(Star):
                              source="reasoning_diff", removed=_removed)
             except Exception as exc:
                 self.logger.warning("[LivingHello] reasoning 差分失败: %r", exc)
-            # 工具回合只剩一句短承接时不再按逗号切，避免口吃式多气泡。
-            self.segments.prepare(event, result, single_bubble=(
-                local is not None or bool(event.get_extra("_livinghello_tool_step_texts"))))
+            await self._apply_structured_reply(event, result)
+            if not await self._validate_before_send(event, result):
+                return
+            # 本地承接语由生图流程直接给出，仍按单气泡发送；工具回合按正文换行分段。
+            self.segments.prepare(event, result, single_bubble=local is not None)
             await self.expression.decorate(event, result)
             if local is not None:
                 local["rendered"] = reply_body(result.chain)
@@ -3443,11 +3760,18 @@ class Main(Star):
             return
         result = event.get_result()
         chain = getattr(result, "chain", None) or []
+        if chain and not await self._acquire_scene_send_lock(event):
+            return
         if not event.get_extra("_livinghello_send_patched", False):
             event.set_extra("_livinghello_sent_text", " ".join(
                 component.text for component in chain if isinstance(component, Plain)
             ))
             event.set_extra("_livinghello_sent_has_content", bool(chain))
+
+    @filter.after_message_sent(priority=99)
+    async def release_scene_send_lock(self, event: AstrMessageEvent):
+        """发送完成后释放 scene 锁；失败/异常也由 done 钩子兜底释放。"""
+        self._release_scene_send_lock(event)
 
     @filter.after_message_sent(priority=100)
     async def deliver_pending_image(self, event: AstrMessageEvent):
@@ -3637,6 +3961,7 @@ class Main(Star):
         if event.get_extra("_livinghello_bypass_recorded"):
             return
         event.set_extra("_livinghello_bypass_recorded", True)
+        self._register_turn(event)
         meta = self._message_meta(event)
         meta["explicit_call"] = reason in {"at_call", "wake", "gray_explicit"}
         meta["text"] = self._text_or_face(event).strip()[:800]
@@ -3737,18 +4062,63 @@ class Main(Star):
         return (message_type == MessageType.GROUP_MESSAGE and self._watermark_scope() == "all"
                 and not self._event_policy(event).get("requires_explicit", False))
 
+    @staticmethod
+    def _event_sender(event) -> str:
+        getter = getattr(event, "get_sender_id", None)
+        return str(getter() or "") if callable(getter) else ""
+
+    def _turn_owner_sender(self, event: AstrMessageEvent) -> str:
+        """普通批 owner 固定为首条；明确呼叫 owner 就是发送者。"""
+        return str(event.get_extra("_livinghello_fragment_owner_sender")
+                   or self._event_sender(event) or "")
+
+    def _turn_key(self, event: AstrMessageEvent) -> tuple[str, str]:
+        return self._group_key(event), self._turn_owner_sender(event)
+
+    async def _acquire_scene_send_lock(self, event: AstrMessageEvent) -> bool:
+        if event.get_extra("_livinghello_scene_send_lock") is not None:
+            return True
+        scene = self._group_key(event)
+        locks = getattr(self, "_scene_send_locks", None)
+        if locks is None:
+            locks = self._scene_send_locks = {}
+        lock = locks.get(scene)
+        if lock is None:
+            lock = locks[scene] = asyncio.Lock()
+        await lock.acquire()
+        event.set_extra("_livinghello_scene_send_lock", lock)
+        # 排队期间可能被撤回/水位取消；取消的 turn 不进入发送队列。
+        reason = (event.get_extra("_livinghello_delivery_blocked")
+                  or self._stale_reason(event, scene))
+        if reason:
+            self._release_scene_send_lock(event)
+            result = event.get_result()
+            if result is not None:
+                result.chain = []
+            self._record_delivery_block(event, str(reason))
+            event.stop_event()
+            return False
+        return True
+
+    def _release_scene_send_lock(self, event: AstrMessageEvent) -> None:
+        lock = event.get_extra("_livinghello_scene_send_lock")
+        if lock is None:
+            return
+        try:
+            if lock.locked():
+                lock.release()
+        except RuntimeError:
+            pass
+        event.set_extra("_livinghello_scene_send_lock", None)
+
     def _clear_reply_turn(self, event: AstrMessageEvent) -> None:
         job = event.get_extra("_livinghello_image_job")
         if job and job.get("status") in {"deciding", "prepared", "running"}:
             return  # 文字已发，后台图仍需接受后续消息顶替。
-        registries = (getattr(self, "active_reply_turns", {}),
-                      getattr(self, "active_group_call_turns", {}))
-        if not any(registries):
-            return
-        key = self._group_key(event)
-        for turns in registries:
-            row = turns.get(key)
-            if row is not None and row.get("event") is event:
+        turns = getattr(self, "active_reply_turns", {})
+        turn_id = event.get_extra("_livinghello_turn_id")
+        for key, turn in list(turns.items()):
+            if turn.event is event or (turn_id and turn.turn_id == turn_id):
                 turns.pop(key, None)
 
     def _prune_reply_turns(self, now: float) -> None:
@@ -3756,90 +4126,379 @@ class Main(Star):
         window = engine.private_watermark_window() if engine is not None else 15.0
         max_age = engine.reply_max_age() if engine is not None else 300.0
         limit = max(window, max_age, 60.0)
-        for turns in (getattr(self, "active_reply_turns", {}),
-                      getattr(self, "active_group_call_turns", {})):
-            for key, row in list(turns.items()):
-                received = float(row.get("received_at") or 0)
-                if now - received > limit:
-                    turns.pop(key, None)
+        for key, turn in list(getattr(self, "active_reply_turns", {}).items()):
+            if turn.state in {"sent", "cancelled", "expired", "blocked"}:
+                self.active_reply_turns.pop(key, None)
+            elif now - turn.created_at > limit:
+                self.active_reply_turns.pop(key, None)
 
-    def _note_reply_turn(self, event: AstrMessageEvent) -> None:
-        """登记本轮回复，并顶替同一会话窗口内尚未发送的旧回复。
+    def _cancel_turn(self, turn: TurnRecord, reason: str) -> None:
+        """取消一轮旧回复；已注入时请求停止，未注入时只阻止继续注入。"""
+        if turn.cancelled:
+            return
+        turn.mark_cancelled(reason)
+        old = turn.event
+        set_compat_extra(old, "_livinghello_superseded", True)
+        old.set_extra("_livinghello_superseded_at", time.monotonic())
+        if not old.get_extra("_livinghello_delivery_blocked"):
+            set_compat_extra(old, "_livinghello_delivery_blocked", reason)
+        coordinator = old.get_extra("_livinghello_reply_turns")
+        if coordinator is not None:
+            coordinator.cancel(old)
+        runner = turn.runner
+        if runner is not None and callable(getattr(runner, "request_stop", None)):
+            try:
+                runner.request_stop()
+            except Exception:
+                pass
+        task = turn.task
+        if task is not None and not task.done():
+            try:
+                task.cancel()
+            except Exception:
+                pass
+        emit(old, "watermark", "superseded", reason=reason,
+             age_ms=round((time.monotonic() - (turn.injected_at or turn.created_at)) * 1000, 1))
 
-        起点是消息到达时间 `_livinghello_received_at`，不是 lease、也不是主模型开始；
-        因此首条是图片、还卡在视觉理解前也能被后续新消息顶替。
-        先标记顶替并发停止信号，不等待旧任务；发送前仍复核归属。
-        """
+    def _maybe_supersede(self, old: TurnRecord, event: AstrMessageEvent, *, now: float) -> bool:
+        if old.event is event:
+            return False
+        if old.cancelled or old.state in {"sent", "output_ready"}:
+            return False
+        engine = getattr(self, "engine", None)
+        window = engine.private_watermark_window() if engine is not None else 15.0
+        if window <= 0:
+            return False
+        # 尚未注入：窗口内新消息直接阻止旧回复注入，省主模型 token。
+        if old.injected_at is None:
+            if now - old.created_at <= window:
+                self._cancel_turn(old, "superseded_by_new_message")
+                return True
+            return False
+        # 已注入：10 秒内且未输出才取消；已输出或超窗口则旧回复照发。
+        if not old.output_ready and now - old.injected_at <= window:
+            self._cancel_turn(old, "superseded_by_new_message")
+            return True
+        return False
+
+    def _on_new_message(self, event: AstrMessageEvent) -> None:
+        """新消息只检查同一 (scene, owner_sender) 的旧轮次。"""
         if not self._watermark_applies(event):
             return
         if ReplyDelivery.raw(event).get("post_type") == "notice":
             return
         if self._delivery().recalled(event):
             return
-        sender_id = str(event.get_sender_id() or "")
+        sender_id = self._event_sender(event)
         self_id = str(event.get_self_id() or "")
         if sender_id and self_id and sender_id == self_id:
             return
-        turns = getattr(self, "active_reply_turns", None)
-        if turns is None:
-            turns = {}
-            self.active_reply_turns = turns
-        key = self._group_key(event)
         now = float(event.get_extra("_livinghello_received_at") or time.monotonic())
         self._prune_reply_turns(now)
-        is_group = event.get_message_type() == MessageType.GROUP_MESSAGE
-        explicit = is_group and self._policy_explicit(event)
-        group_calls = getattr(self, "active_group_call_turns", None)
-        active_call = group_calls.get(key) if is_group and group_calls is not None else None
-        previous = turns.get(key)
-        pending = [previous] if previous is not None else []
-        if active_call is not None and active_call is not previous:
-            pending.append(active_call)
-        window = self.engine.private_watermark_window() if pending else 0
-        for row in pending:
-            old = row["event"]
-            # 普通群聊仍可顶替普通轮次；明确呼叫单独保留，等下一次明确呼叫才能顶替。
-            if old is event or (row is active_call and not explicit):
-                continue
-            age = max(0.0, now - float(row.get("received_at") or now))
-            # 0=关闭水位顶替；300 秒总有效期优先，超期旧回复本来就会被丢弃。
-            if window > 0 and age <= window and not old.get_extra("_livinghello_superseded"):
-                set_compat_extra(old, "_livinghello_superseded", True)
-                old.set_extra("_livinghello_superseded_at", now)
-                # 顶替主动取消，已有更具体的阻断原因就保留它。
-                if not old.get_extra("_livinghello_delivery_blocked"):
-                    set_compat_extra(old, "_livinghello_delivery_blocked",
-                                     "superseded_by_new_message")
-                coordinator = old.get_extra("_livinghello_reply_turns")
-                if coordinator is not None:
-                    coordinator.cancel(old)
-                emit(old, "watermark", "superseded", age_ms=round(age * 1000, 1))
-                self.logger.debug(
-                    "[LivingHello] 水位内新消息顶替旧回复: key=%s age=%.2fs window=%.1fs",
-                    key, age, window)
-        # 强引用事件本体：生成/视觉批次还在跑时，靠这条记录找到旧事件打标记。
-        turns[key] = {"event": event, "received_at": now}
-        if explicit:
-            if group_calls is None:
-                group_calls = self.active_group_call_turns = {}
-            group_calls[key] = turns[key]
-        if getattr(self, "_livinghello_detached_enabled", False):
-            # 没被顶替的旧轮继续排在本轮前面。
+        old = getattr(self, "active_reply_turns", {}).get(
+            (self._group_key(event), sender_id))
+        if old is not None:
+            self._maybe_supersede(old, event, now=now)
+
+    def _register_turn(self, event: AstrMessageEvent) -> TurnRecord | None:
+        """gate 放行后登记本轮；owner-only 水位只由同一 owner 的新消息取消。"""
+        if not self._watermark_applies(event):
+            return None
+        sender_id = self._event_sender(event)
+        self_id = str(event.get_self_id() or "")
+        if sender_id and self_id and sender_id == self_id:
+            return None
+        # 与 _on_new_message 一致：回放/延迟事件按到达时间判断水位，
+        # 不用当前墙钟，否则 created_at 与 now 会落在不同时间基准。
+        now = float(event.get_extra("_livinghello_received_at") or time.monotonic())
+        self._prune_reply_turns(now)
+        key = self._turn_key(event)
+        old = getattr(self, "active_reply_turns", {}).get(key)
+        if old is not None:
+            self._maybe_supersede(old, event, now=now)
+        kind = "explicit" if (
+            event.get_extra("_livinghello_fragment_explicit")
+            or self._is_explicit_call(event)) else "ordinary"
+        arrived = float(event.get_extra("_livinghello_received_at") or now)
+        turn = TurnRecord(
+            scene_key=key[0], owner_sender=key[1], event=event, kind=kind,
+            state="ready_inject", created_at=arrived,
+        )
+        self.active_reply_turns[key] = turn
+        event.set_extra("_livinghello_turn_id", turn.turn_id)
+        # 兼容旧 sender/取消协调器：新状态机仍可在发送前主动取消旧任务。
+        try:
+            from .reply.guard_reply_turns import ReplyTurns
+        except ImportError:
+            from reply.guard_reply_turns import ReplyTurns
+        coordinator = getattr(self, "_reply_turns", None)
+        if coordinator is None:
+            coordinator = self._reply_turns = ReplyTurns()
+        event.set_extra("_livinghello_reply_turns", coordinator)
+        return turn
+
+    # 旧测试/调用兼容：登记一轮。
+    def _note_reply_turn(self, event: AstrMessageEvent) -> None:
+        self._register_turn(event)
+
+    def _content_sources(self, event: AstrMessageEvent) -> list[str]:
+        texts = [self._raw_plain_text(event)]
+        for row in event.get_extra("_livinghello_fragments", ()) or ():
+            if isinstance(row, dict):
+                texts.append(str(row.get("text") or ""))
+        try:
+            for component in event.get_messages() or ():
+                if isinstance(component, Reply):
+                    texts.append(str(getattr(component, "message_str", "")
+                                     or getattr(component, "text", "") or ""))
+                    for item in getattr(component, "chain", None) or ():
+                        texts.append(str(getattr(item, "text", "") or ""))
+        except Exception:
+            pass
+        return [text for text in texts if str(text).strip()]
+
+    def _image_validation_status(self, event: AstrMessageEvent) -> str:
+        result = event.get_extra("_livinghello_image_result")
+        if isinstance(result, dict) and result.get("status"):
+            return str(result["status"])
+        if event.get_extra("_livinghello_pending_image"):
+            return "generated"
+        job = event.get_extra("_livinghello_image_job")
+        if isinstance(job, dict) and job.get("status"):
+            return str(job["status"])
+        failure = event.get_extra("_livinghello_image_failure")
+        if isinstance(failure, dict):
+            return "unknown" if failure.get("kind") in {
+                "result_unknown", "delivery_unknown"} else "failed"
+        return ""
+
+    @staticmethod
+    def _content_text(result) -> str:
+        return " ".join(
+            str(getattr(component, "text", "") or "")
+            for component in (getattr(result, "chain", None) or ())
+            if isinstance(component, Plain)
+        ).strip()
+
+    @staticmethod
+    def _validation_digest(text: str) -> str:
+        return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()
+
+    async def _validation_generate(self, event: AstrMessageEvent, prompt: str, *,
+                                   purpose: str = "repair",
+                                   timeout: float | None = None) -> str:
+        try:
+            timeout = float(timeout if timeout is not None else
+                            self.config.get("content_validation_repair_timeout_seconds", 30))
+        except (TypeError, ValueError):
+            timeout = 30.0
+        timeout = max(1.0, min(timeout, 120.0))
+        started = time.monotonic()
+        emit(event, "validation_" + purpose, "started", ms=0)
+        try:
+            provider = await self.context.get_using_provider_async(event.unified_msg_origin)
+            if provider is None or not callable(getattr(provider, "text_chat", None)):
+                emit(event, "validation_" + purpose, "unavailable")
+                return ""
+            response = await asyncio.wait_for(provider.text_chat(
+                prompt=prompt, system_prompt="", contexts=[], func_tool=None,
+                request_max_retries=0,
+            ), timeout)
+            text = str(getattr(response, "completion_text", "") or "").strip()
+            elapsed = round((time.monotonic() - started) * 1000, 2)
+            if not text:
+                emit(event, "validation_" + purpose, "empty", ms=elapsed)
+                return ""
+            if len(text) > 4000:
+                emit(event, "validation_" + purpose, "too_long", ms=elapsed)
+                return ""
+            emit(event, "validation_" + purpose, "completed", ms=elapsed,
+                 output_sha256=self._validation_digest(text),
+                 output_preview=safe_excerpt(text, 80))
+            return text
+        except asyncio.TimeoutError:
+            emit(event, "validation_" + purpose, "timeout",
+                 ms=round((time.monotonic() - started) * 1000, 2))
+            return ""
+        except Exception as exc:
+            emit(event, "validation_" + purpose, "error",
+                 ms=round((time.monotonic() - started) * 1000, 2),
+                 error_type=type(exc).__name__)
+            return ""
+
+    def _content_validation_alert(self, event: AstrMessageEvent, violations) -> None:
+        rid = str(event.get_extra("_livinghello_request_id") or "")
+        trace_id = ""
+        try:
+            trace_id = str(self._trace(event).identity(event).get("request_id") or "")
+        except Exception:
+            pass
+        message = ("【LivingHello 内容校验异常】\n"
+                   "阶段：FALLBACK_GENERATE\n"
+                   "原因：模型调用失败/超时/空响应/校验系统异常\n"
+                   f"违规：{', '.join(violations) or 'unknown'}\n"
+                   f"请求编号：{rid or 'unknown'}\n"
+                   f"trace：{trace_id or 'unknown'}\n"
+                   "公开层未发送；请检查 provider 或内容校验配置。")
+        try:
+            self._reply_health().notify(
+                force=True, kind="content_validation", message=message)
+        except Exception:
+            pass
+
+    async def _apply_structured_reply(self, event: AstrMessageEvent, result) -> None:
+        """模型只选对象；非法 ID 重试一次，仍失败退回纯文本，绝不渲染非法 ID。"""
+        text = self._content_text(result)
+        if not text:
+            return
+        reply_ids, mention_ids = allowed_ids_from_event(event)
+        private = event.get_message_type() == MessageType.FRIEND_MESSAGE
+        parsed, error = parse_structured_reply_lenient(
+            text, allowed_reply_ids=reply_ids, allowed_mention_ids=mention_ids,
+            private=private,
+        )
+        retry_count = 0
+        if error:
+            emit(event, "structured_reply", "invalid", reason=error, retry_count=0)
             try:
-                from .reply.guard_reply_turns import ReplyTurns
-            except ImportError:
-                from reply.guard_reply_turns import ReplyTurns
-            coordinator = getattr(self, "_reply_turns", None)
-            if coordinator is None:
-                coordinator = self._reply_turns = ReplyTurns()
-            event.set_extra("_livinghello_reply_turns", coordinator)
-            for row in pending:
-                old = row["event"]
-                if old is not event and not old.get_extra("_livinghello_superseded"):
-                    task = coordinator.tasks.get(id(old), (None, None))[1]
-                    if task is not None and not task.done():
-                        event.set_extra("_livinghello_reply_predecessor", task)
-                        break
+                timeout = float(self.config.get(
+                    "content_validation_repair_timeout_seconds", 30))
+            except (TypeError, ValueError):
+                timeout = 30.0
+            retry_text = await self._validation_generate(
+                event,
+                structured_retry_prompt(
+                    error, allowed_reply_ids=reply_ids,
+                    allowed_mention_ids=mention_ids, original_text=text,
+                    private=private,
+                ),
+                purpose="structured_retry", timeout=timeout,
+            )
+            retry_count = 1
+            if retry_text:
+                retried, retry_error = parse_structured_reply_lenient(
+                    retry_text, allowed_reply_ids=reply_ids,
+                    allowed_mention_ids=mention_ids, private=private,
+                )
+                parsed, error = retried, retry_error
+            if error:
+                fallback_text = (parsed.reply_text if parsed else "") or extract_reply_text(text)
+                result.chain = [Plain(fallback_text)] if fallback_text else [Plain(text)]
+                event.set_extra("_livinghello_structured_retry_count", retry_count)
+                event.set_extra("_livinghello_structured_invalid_reason", error)
+                event.set_extra("_livinghello_structured_final_mode", "plain")
+                emit(event, "structured_reply", "degraded_plain",
+                     reason=error, retry_count=retry_count, final_mode="plain")
+                return
+
+        if parsed and parsed.structured:
+            chain = render_structured_reply(parsed)
+            if chain:
+                result.chain = chain
+                event.set_extra("_livinghello_structured_retry_count", retry_count)
+                event.set_extra("_livinghello_structured_invalid_reason", "")
+                event.set_extra("_livinghello_structured_final_mode", "structured")
+                emit(event, "structured_reply", "success", count=len(chain),
+                     retry_count=retry_count, final_mode="structured")
+            return
+        if parsed and parsed.reply_text and text.startswith("{"):
+            # 重试返回普通文本，或原 JSON 已无非法 ID：只发 reply_text。
+            result.chain = [Plain(parsed.reply_text)]
+            event.set_extra("_livinghello_structured_retry_count", retry_count)
+            event.set_extra("_livinghello_structured_invalid_reason", "")
+            event.set_extra("_livinghello_structured_final_mode", "plain")
+            emit(event, "structured_reply", "plain", retry_count=retry_count,
+                 final_mode="plain")
+
+    async def _validate_before_send(self, event: AstrMessageEvent, result) -> bool:
+        if result is None or event.get_extra("_livinghello_content_validated"):
+            return True
+        text = self._content_text(result)
+        if not text:
+            return True
+        mode = str(self.config.get("content_validation_mode", "log") or "log").strip().lower()
+        if mode not in {"off", "log", "enforce"}:
+            mode = "log"
+        if mode == "off":
+            event.set_extra("_livinghello_content_validated", True)
+            emit(event, "content_validation", "off")
+            return True
+
+        sources = self._content_sources(event)
+        receipts = event.get_extra("_livinghello_tool_receipts") or []
+        image_status = self._image_validation_status(event)
+        digest = self._validation_digest(text)
+        preview = safe_excerpt(text, 80)
+        shadow = shadow_quote_violations(text, sources)
+        event.set_extra("_livinghello_shadow_quote_violations", shadow)
+        if shadow:
+            emit(event, "content_validation", "shadow_quote", violations=shadow,
+                 output_sha256=digest)
+        violations = validate_content_mode(text, sources, receipts, image_status, mode)
+        event.set_extra("_livinghello_content_violations", violations)
+        if not violations:
+            event.set_extra("_livinghello_content_validated", True)
+            return True
+        emit(event, "content_validation", "failed", violations=violations, mode=mode,
+             output_sha256=digest, output_preview=preview)
+        if mode == "log":
+            emit(event, "content_validation", "log_only", violations=violations,
+                 output_sha256=digest, output_preview=preview)
+            event.set_extra("_livinghello_content_repair", "log_only")
+            event.set_extra("_livinghello_content_validated", True)
+            return True
+
+        try:
+            timeout = float(self.config.get("content_validation_repair_timeout_seconds", 30))
+        except (TypeError, ValueError):
+            timeout = 30.0
+        repaired = await self._validation_generate(
+            event, validation_repair_prompt(text, violations, sources),
+            purpose="repair", timeout=timeout)
+        if repaired and not validate_content_mode(
+                repaired, sources, receipts, image_status, "enforce"):
+            result.chain = [Plain(repaired)]
+            event.set_extra("_livinghello_content_validated", True)
+            event.set_extra("_livinghello_content_repair", "repaired")
+            emit(event, "content_validation", "repaired", violations=violations,
+                 output_sha256=self._validation_digest(repaired))
+            return True
+        if not bool(self.config.get("content_validation_fallback_enabled", False)):
+            # 修复失败/超时不再丢原回复；保留原回复并记录。
+            event.set_extra("_livinghello_content_validated", True)
+            event.set_extra("_livinghello_content_repair", "kept_original")
+            emit(event, "content_validation", "repair_failed_keep_original",
+                 violations=violations, output_sha256=digest, output_preview=preview)
+            return True
+        fallback = await self._validation_generate(
+            event, validation_fallback_prompt(violations),
+            purpose="fallback", timeout=timeout)
+        if fallback and not validate_content_mode(
+                fallback, sources, receipts, image_status, "enforce"):
+            result.chain = [Plain(fallback)]
+            event.set_extra("_livinghello_content_validated", True)
+            event.set_extra("_livinghello_content_repair", "fallback_generated")
+            emit(event, "content_validation", "fallback_generated", violations=violations,
+                 output_sha256=self._validation_digest(fallback))
+            return True
+        # fallback 也失败：保留原回复，不整条丢弃。
+        event.set_extra("_livinghello_content_validated", True)
+        event.set_extra("_livinghello_content_repair", "kept_original")
+        emit(event, "content_validation", "fallback_failed_keep_original",
+             violations=violations, output_sha256=digest, output_preview=preview)
+        return True
+
+    def _inject_receipt_context(self, event: AstrMessageEvent, req: ProviderRequest) -> None:
+        """只注入当前轮最小回执；不写全量账本、schema、工具说明。"""
+        receipts = event.get_extra("_livinghello_tool_receipts") or []
+        line = render_receipt_context(receipts, max_items=3, max_summary=120)
+        if not line:
+            return
+        current = str(getattr(req, "system_prompt", "") or "")
+        if line in current:
+            return
+        req.system_prompt = (current + "\n\n" + line).strip() if current else line
+        emit(event, "receipt_context", "injected", receipt_count=min(3, len(receipts)))
 
     def _stale_reason(self, event: AstrMessageEvent, group_key: str) -> str:
         """只返回「必须拦下」的原因：消息已撤回、正文明显过期、或被新消息顶替。
@@ -4060,9 +4719,12 @@ class Main(Star):
             config=self.config,
         )
 
-    async def _recall_gate_memory(self, event: AstrMessageEvent, req=None) -> list[str]:
-        # 情绪只从 LivingEmotion 读取，禁用/不可用时不回退到配套插件。
-        emotion_lines = await state_lines(self.context, event, req, config=self.config)
+    async def _recall_gate_memory(self, event: AstrMessageEvent, req=None, *,
+                                  include_emotion: bool = True) -> list[str]:
+        # 情绪只从 LivingEmotion 读取；预 gate 明确不需要情绪，传
+        # include_emotion=False，避免把 LE 状态接进“接不接话”的硬判定。
+        emotion_lines = (await state_lines(self.context, event, req, config=self.config)
+                         if include_emotion else [])
         if not coupling_enabled(self.context, self.config, "livingmemory"):
             return emotion_lines
         metadata = self.context.get_registered_star("astrbot_plugin_livingmemory")
@@ -4173,9 +4835,69 @@ class Main(Star):
                 lines.append(content[:400])
         return emotion_lines + lines[:3]
 
+    @staticmethod
+    def _raw_plain_text(event) -> str:
+        """取宿主剥离 wake_prefix 前的原始文本；没有 Plain 时退回 message_str。"""
+        try:
+            getter = getattr(event, "get_messages", None)
+            messages = getter() if callable(getter) else ()
+            parts = [str(getattr(c, "text", "") or "")
+                     for c in (messages or ())
+                     if isinstance(c, Plain)]
+            text = "".join(parts)
+            if text:
+                return text
+        except Exception:
+            pass
+        return str(getattr(event, "message_str", "") or "")
+
+    def _bot_name_matches(self, text: str) -> bool:
+        """群聊称呼匹配：多字全文包含；单字要求前后独立成词。"""
+        value = str(text or "")
+        if not value:
+            return False
+        single_mode = str(self.config.get(
+            "single_char_name_mode", "boundary") or "boundary").lower()
+        for name in self._bot_names():
+            if len(name) > 1:
+                if name in value:
+                    return True
+                continue
+            if single_mode != "boundary" and name in value:
+                return True
+            # 单字别名：前后不能紧挨汉字、字母或数字；首尾/空白/标点/符号均可。
+            cls = r"0-9A-Za-z\u4e00-\u9fff\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A"
+            if re.search(rf"(?<![{cls}]){re.escape(name)}(?![{cls}])", value):
+                return True
+        return False
+
+    def _is_explicit_call(self, event) -> bool:
+        """@Bot 或群聊原始正文命中称呼；私聊不做称呼 explicit。"""
+        if event.get_message_type() == MessageType.FRIEND_MESSAGE:
+            return False
+        get_id = getattr(event, "get_self_id", None)
+        self_id = str(get_id() or "") if callable(get_id) else ""
+        targets = self._mention_targets(event) if callable(
+            getattr(event, "get_messages", None)) else set()
+        texts = [self._raw_plain_text(event)]
+        for row in event.get_extra("_livinghello_fragments", ()) or ():
+            if isinstance(row, dict):
+                targets.update(row.get("mention_targets") or ())
+                texts.append(str(row.get("text") or ""))
+        if self_id and self_id in targets:
+            return True
+        if self._bot_name_matches("\n".join(texts)):
+            return True
+        # 首组件 At 别人且没有 At 自己时，不信任宿主 wake 标记（可能是旧状态）。
+        has_other = any(target not in {self_id, "all"} for target in targets)
+        if has_other:
+            return False
+        # 宿主已配置的唤醒词/称呼（wake_prefix）也属于明确呼叫；要求确有正文。
+        return bool(getattr(event, "is_at_or_wake_command", False)
+                    and "\n".join(texts).strip())
+
     def _starts_with_bot_name(self, text: str) -> bool:
-        normalized = text.lstrip()
-        return any(normalized.startswith(name) for name in self._bot_names())
+        return self._bot_name_matches(text)
 
     def _bot_names(self) -> list[str]:
         names = self.config.get("bot_names", ["助手", "bot"])
@@ -4188,6 +4910,69 @@ class Main(Star):
             for name in names
             if isinstance(name, str) and str(name).strip()
         ]
+
+    def _wake_prefix_record_path(self):
+        data_dir = getattr(self, "data_dir", None)
+        return Path(data_dir) / "lh_wake_prefixes.json" if data_dir else None
+
+    def _load_lh_wake_prefixes(self) -> set[str]:
+        path = self._wake_prefix_record_path()
+        if path is None or not path.exists():
+            return set()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            values = data.get("added", []) if isinstance(data, dict) else []
+            return {str(value) for value in values if str(value).strip()}
+        except (OSError, ValueError, TypeError):
+            return set()
+
+    def _save_lh_wake_prefixes(self, values: set[str]) -> None:
+        path = self._wake_prefix_record_path()
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(
+                {"added": sorted(values)}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8")
+        except OSError:
+            pass
+
+    def _apply_wake_prefix_policy(self, prefixes, variants, *, add: bool):
+        """只增删 LH 自己记录过的前缀；首次迁移只清理完整的 5 变体簇。"""
+        values = [str(item) for item in (prefixes or ()) if str(item)]
+        recorded = self._load_lh_wake_prefixes()
+        if add:
+            added = []
+            for prefix in variants:
+                if prefix not in values:
+                    values.append(prefix)
+                    added.append(prefix)
+            recorded.update(added or variants)
+            self._save_lh_wake_prefixes(recorded)
+            if added:
+                self.logger.info(
+                    f"[LivingHello] 已注册机器人称呼唤醒词：{', '.join(added)}")
+            return values
+
+        candidates = set(recorded)
+        if not candidates and variants and all(item in values for item in variants):
+            # 旧版本没有持久记录：只有完整变量簇才视为 LH 写入，避免误删用户
+            # 单独添加的同名前缀。
+            candidates = set(variants)
+        removed = []
+        for prefix in list(candidates):
+            if prefix in values:
+                values.remove(prefix)
+                removed.append(prefix)
+        recorded.difference_update(removed)
+        self._save_lh_wake_prefixes(recorded)
+        if removed:
+            self.logger.info(
+                "[LivingHello] 已停止把机器人称呼写入宿主 wake_prefix，清理 LH 旧别名：%s",
+                ", ".join(removed),
+            )
+        return values
 
     def _empty_mention_mode(self) -> str:
         mode = str(self.config.get("empty_mention_mode", "fixed") or "fixed")
@@ -4420,8 +5205,92 @@ class Main(Star):
                 keep[key] = value[:200] if isinstance(value, str) else value
         return json.dumps(keep, ensure_ascii=False) if keep else (raw or "")
 
+    @staticmethod
+    def _escape_angle(text: str) -> str:
+        return str(text or "").replace("<", "\\u003c").replace(">", "\\u003e")
+
+    @classmethod
+    def _short_history_line(cls, raw: str, age: int) -> str:
+        """发送视图短行：不嵌套 JSON，正文仍用 JSON 字符串防伪。"""
+        try:
+            meta = json.loads(raw)
+        except (ValueError, TypeError):
+            return ""
+        if not isinstance(meta, dict):
+            return ""
+        name = cls._escape_angle(str(meta.get("sender_name") or "未知")[:50])
+        sender_id = cls._escape_angle(str(meta.get("sender_id") or ""))
+        text = str(meta.get("text") or "")[:200]
+        body = json.dumps(cls._escape_angle(text), ensure_ascii=False)
+        line = f"[{max(0, int(age))}秒前] {name}({sender_id}): {body}"
+        extras = []
+        replies = meta.get("reply_to") or []
+        if replies and isinstance(replies[0], dict):
+            quote = str(replies[0].get("text") or "")[:120]
+            if quote:
+                extras.append("引用: " + json.dumps(
+                    cls._escape_angle(quote), ensure_ascii=False))
+        mentions = [str(item) for item in (meta.get("mention_targets") or []) if str(item)]
+        if mentions:
+            extras.append("@" + ",".join(mentions[:5]))
+        media = [str(item) for item in (meta.get("unread_media") or []) if str(item)]
+        if media:
+            extras.append("未解析媒体:" + ",".join(media[:5]))
+        return line + (" " + " ".join(extras) if extras else "")
+
+    @classmethod
+    def _short_fragment_line(cls, row: dict, age: int, merged_text: str = "") -> str:
+        """连续消息发送视图：正文已并入当前消息时只留引用/媒体状态。"""
+        name = cls._escape_angle(str(row.get("sender_name") or "未知")[:50])
+        sender_id = cls._escape_angle(str(row.get("sender_id") or ""))
+        text = str(row.get("text") or "")
+        # 只有完整出现在当前消息可见正文里的片段才省掉正文；被截断的保留全文。
+        body = "" if text and text in (merged_text or "") else json.dumps(
+            cls._escape_angle(text), ensure_ascii=False)
+        line = f"[{max(0, int(age))}s] {name}({sender_id}):"
+        if body:
+            line += " " + body
+        extras = []
+        replies = row.get("reply_to") or []
+        if replies and isinstance(replies[0], dict):
+            quote = str(replies[0].get("text") or "")[:120]
+            if quote:
+                extras.append("引用: " + json.dumps(
+                    cls._escape_angle(quote), ensure_ascii=False))
+        mentions = [str(item) for item in (row.get("mention_targets") or []) if str(item)]
+        if mentions:
+            extras.append("@" + ",".join(mentions[:5]))
+        media = [str(item) for item in (row.get("unread_media") or []) if str(item)]
+        if media:
+            extras.append("未解析媒体:" + ",".join(media[:5]))
+        return line + (" " + " ".join(extras) if extras else "")
+
+    @classmethod
+    def _short_fragment_lines(cls, rows, sources=(), merged_text=""):
+        """按每条来源的真实到达时间生成短行；缺来源时退回快照年龄。"""
+        lines = []
+        now = time.monotonic()
+        sources = tuple(sources or ())
+        for index, row in enumerate(rows or ()):
+            source = sources[index] if index < len(sources) else None
+            stamp = None
+            getter = getattr(source, "get_extra", None)
+            if callable(getter):
+                stamp = getter("_livinghello_recorded_at")
+                if stamp is None:
+                    stamp = getter("_livinghello_received_at")
+            if isinstance(stamp, (int, float)):
+                age = max(0, int(now - stamp))
+            else:
+                try:
+                    age = int(float(row.get("age_seconds") or 0))
+                except (TypeError, ValueError):
+                    age = 0
+            lines.append(cls._short_fragment_line(row, age, merged_text))
+        return lines
+
     def _context_rows(self, group_key, max_messages, exclude_timestamp=None,
-                      *, for_reply=False, exclude_timestamps=()):
+                      *, for_reply=False, short=False, exclude_timestamps=()):
         if max_messages <= 0:
             return []
         rows = list(self.recent_messages.get(group_key, ()))
@@ -4442,11 +5311,14 @@ class Main(Star):
                     continue
                 if not self._policy_source_readable({**meta, "session_kind": meta.get("session_type", "")}):
                     continue
-            # 先精简再转义：整条 JSON 进流水会把预算吃光，后面几条全被挤掉。
-            view = history_row(raw) if for_reply else " ".join(self._compact_row(raw).split())
-            line = f"[{max(0, int(now - stamp))}秒前] " + html.escape(
-                view, quote=not for_reply
-            )[:600]
+            if short:
+                line = self._short_history_line(raw, int(now - stamp))[:600]
+            else:
+                # 保存视图保持原契约：先精简再转义。
+                view = history_row(raw) if for_reply else " ".join(self._compact_row(raw).split())
+                line = f"[{max(0, int(now - stamp))}秒前] " + html.escape(
+                    view, quote=not for_reply
+                )[:600]
             if not line:
                 continue
             if len(line) > budget:
@@ -4459,9 +5331,11 @@ class Main(Star):
         return newest_first
 
     def _recent_context(self, group_key: str, max_messages: int,
-                        exclude_timestamp: float | None = None) -> list[str]:
-        """Return bounded, escaped chat lines so transcript text cannot alter the gate."""
-        return [line for _, line in self._context_rows(group_key, max_messages, exclude_timestamp)]
+                        exclude_timestamp: float | None = None,
+                        *, short: bool = False) -> list[str]:
+        """保存视图用短行关闭；发送视图传 short=True。"""
+        return [line for _, line in self._context_rows(
+            group_key, max_messages, exclude_timestamp, short=short)]
 
     def _recent_reply_context(self, group_key, max_messages, exclude_timestamp=None,
                               fragment_sources=()):

@@ -50,7 +50,9 @@ META_KEYS = {"reason", "model", "calls", "ms", "span_id", "tool", "count", "befo
              # 仅投递失败时写入脱敏后的工具错误原文，用于定位宿主拒绝原因。
              "detail",
              "parse_reason", "parse_format", "format_retry",
-             "min_length", "normalized_length", "input_length", "has_images"}
+             "min_length", "normalized_length", "input_length", "has_images",
+             "violations", "output_sha256", "output_preview", "mode",
+             "receipt_count", "shadow_count", "retry_count", "final_mode"}
 
 
 def emit(event, feature, status, **metadata):
@@ -209,7 +211,7 @@ class RequestTrace:
                 # 名称不是认证地址；不存储异常原文。
                 if "://" not in value:
                     clean[key] = value[:160]
-            elif key == "types" and isinstance(value, list):
+            elif key in {"types", "violations"} and isinstance(value, list):
                 clean[key] = [str(v)[:40] for v in value[:20]]
         return clean
 

@@ -112,7 +112,8 @@ class RelationshipInputTests(unittest.IsolatedAsyncioTestCase):
         self.guard.config["coupling_livingemotion_enabled"] = False
         event, req, _, _ = self.request()
         await self.guard.guard_llm_request(event, req)
-        self.assertEqual(self.provider.calls[0]["scoped_memory"], [])
+        # 发送视图会省略空数组，未注入状态时该键不存在。
+        self.assertEqual(self.provider.calls[0].get("scoped_memory", []), [])
 
     async def test_vision_and_main_fallback_preserve_current_state(self):
         _, _, block, state = self.request()
@@ -150,4 +151,5 @@ class RelationshipInputTests(unittest.IsolatedAsyncioTestCase):
                 event, req, _, _ = self.request()
                 event.extra["livingemotion:context"][key] = "another"
                 await self.guard.guard_llm_request(event, req)
-                self.assertEqual(self.provider.calls[-1]["scoped_memory"], [])
+                self.assertEqual(
+                    self.provider.calls[-1].get("scoped_memory", []), [])

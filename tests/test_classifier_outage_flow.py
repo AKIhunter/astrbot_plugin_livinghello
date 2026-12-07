@@ -761,7 +761,8 @@ class ClassifierRecoveryCallbackTests(unittest.IsolatedAsyncioTestCase):
             session.retry_not_before, now[0] + COOLDOWN_SECONDS
         )
         self.assertEqual(attempts, 1)
-        self.assertEqual(guard.context.sent, [])
+        alert_count = len(guard.context.sent)
+        self.assertEqual(alert_count, 1)
         self.assertFalse(await guard.resume_classifier_recovery())
         now[0] += COOLDOWN_SECONDS - 1
         self.assertFalse(await guard.resume_classifier_recovery())
@@ -772,7 +773,7 @@ class ClassifierRecoveryCallbackTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(attempts, 2)
         self.assertEqual(guard._outage().state, OutageState.HEALTHY)
-        self.assertEqual(guard.context.sent, [])
+        self.assertEqual(len(guard.context.sent), alert_count)
         await guard.terminate()
 
     async def test_cancelled_handoff_persists_retry_cooldown(self):

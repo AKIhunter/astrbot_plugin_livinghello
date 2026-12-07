@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.30.2-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.19-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.26-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,6 +129,20 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.26** 生图失败新增显式 v2 交接：451/`content_safety` 归为 `policy_rejected`，不再做 5 次同句重试；取消/重载先持久化 pending，启动时重试交接。详见[更新日志](CHANGELOG.md)。
+
+**2.11.25** 空正文/推理-only 补答不再被后续消息顶替；预 gate 新增总预算，视觉超时 fail-open；模型失败告警按上游+模型聚合 incident。详见[更新日志](CHANGELOG.md)。
+
+**2.11.24** 模型失败告警新增“会话”行：群聊显示群号、私聊显示对方 QQ，取不到时显示 `-`。详见[更新日志](CHANGELOG.md)。
+
+**2.11.23** 新增发送前内容校验（`log` 默认只记录），补回执上下文、结构化回复和校验超时处理。详见[更新日志](CHANGELOG.md)。
+
+**2.11.22** 修复碎片预 gate 的内部方法被误注册为事件处理器导致每条消息报 `missing 2 required positional arguments`；保留三参数内部调用，预 gate 行为不变。详见[更新日志](CHANGELOG.md)。
+
+**2.11.21** 模型失败告警补齐管理员私聊四字段并按「模型+错误类别」10 分钟限频，成功调用后重置；cron 回复健康收尾只处理主代理，子代理不再误结束主轮。同步新增新手引导、发送前内容校验、轮次水位、碎片预 gate/条数封批与称呼边界匹配，私聊默认由 LH 接管。详见[更新日志](CHANGELOG.md)。
+
+**2.11.20** 补齐 AstrBot 4.30 的 cron 标记：`AgentWakeupEvent(source=cron)` 在普通消息处理前回填 `cron_job`，定时生图、回复健康和情绪桥接不再因缺少标记而漏判；4.29 的 `CronMessageEvent` 与已有 `cron_job` 原样保留，普通消息不受影响。详见[更新日志](CHANGELOG.md)。
 
 **2.11.19** 修复群聊水位顶替误伤明确呼叫：普通群消息不再取消正在处理的 @ 或配置称呼回复，窗口内新的明确呼叫仍可顶替，私聊规则与默认配置不变。详见[更新日志](CHANGELOG.md)。
 

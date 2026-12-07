@@ -128,6 +128,82 @@ class ReasoningRetryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.trace.rows[-1]["reason"], reason)
         self.provider.text_chat.assert_not_awaited()
 
+    async def test_superseded_event_still_retries(self):
+        for key, value in (("_livinghello_superseded", True),
+                           ("_livinghello_delivery_blocked", "superseded_by_new_message")):
+            event = Event()
+            event.set_extra(REQUEST_KEY, request())
+            event.set_extra("_livinghello_trace", self.trace)
+            event.set_extra(key, value)
+            reply = response()
+            self.assertTrue(await self.retry.recover(event, self.context(Think()), reply))
+            self.assertEqual(reply.completion_text, "补上的正文")
+            self.assertEqual(event.get_extra(KEY), "recovered")
+        self.assertEqual(self.provider.text_chat.await_count, 2)
+
+    def use_providers(self, primary, fallback):
+        mapping = {"primary/model": primary, "fallback/model": fallback}
+        self.guard.context = SimpleNamespace(
+            get_provider_by_id=lambda pid: mapping.get(pid), get_config=lambda: {})
+        self.guard.config["reasoning_retry_provider_id"] = "primary/model"
+        self.guard.config["reasoning_retry_fallback_provider_id"] = "fallback/model"
+
+    async def test_fallback_provider_recovers_after_primary_failure(self):
+        primary = SimpleNamespace(text_chat=AsyncMock(side_effect=asyncio.TimeoutError()))
+        fallback = SimpleNamespace(text_chat=AsyncMock(
+            return_value=SimpleNamespace(completion_text="后备正文", reasoning_content=None)))
+        self.use_providers(primary, fallback)
+        reply = response()
+        self.assertTrue(await self.retry.recover(self.event, self.context(Think()), reply))
+        self.assertEqual(reply.completion_text, "后备正文")
+        self.assertEqual(self.event.get_extra(KEY), "recovered_fallback")
+        primary.text_chat.assert_awaited_once()
+        fallback.text_chat.assert_awaited_once()
+        self.assertEqual(self.trace.rows[-1]["model"], "fallback/model")
+        self.assertTrue(self.trace.rows[-1]["fallback"])
+        # 补答成功一次即停，重复调用不会再次发送。
+        self.assertFalse(await self.retry.recover(self.event, self.context(Think()), reply))
+        fallback.text_chat.assert_awaited_once()
+
+    async def test_all_retry_providers_fail_keeps_original_response(self):
+        primary = SimpleNamespace(text_chat=AsyncMock(
+            return_value=SimpleNamespace(completion_text="")))
+        fallback = SimpleNamespace(text_chat=AsyncMock(side_effect=ValueError("bad")))
+        self.use_providers(primary, fallback)
+        reply = response()
+        self.assertFalse(await self.retry.recover(self.event, self.context(Think()), reply))
+        self.assertEqual(reply.completion_text, "")
+        self.assertEqual(self.event.get_extra(KEY), "failed")
+        primary.text_chat.assert_awaited_once()
+        fallback.text_chat.assert_awaited_once()
+
+    async def test_primary_success_does_not_call_fallback(self):
+        primary = SimpleNamespace(text_chat=AsyncMock(
+            return_value=SimpleNamespace(completion_text="主补答", reasoning_content=None)))
+        fallback = SimpleNamespace(text_chat=AsyncMock())
+        self.use_providers(primary, fallback)
+        reply = response()
+        self.assertTrue(await self.retry.recover(self.event, self.context(Think()), reply))
+        self.assertEqual(reply.completion_text, "主补答")
+        self.assertEqual(self.event.get_extra(KEY), "recovered")
+        fallback.text_chat.assert_not_awaited()
+
+    async def test_native_fallback_list_is_used_when_config_empty(self):
+        primary = SimpleNamespace(text_chat=AsyncMock(side_effect=asyncio.TimeoutError()))
+        fallback = SimpleNamespace(text_chat=AsyncMock(
+            return_value=SimpleNamespace(completion_text="原生回退", reasoning_content=None)))
+        mapping = {"primary/model": primary, "native/model": fallback}
+        self.guard.context = SimpleNamespace(
+            get_provider_by_id=lambda pid: mapping.get(pid),
+            get_config=lambda: {"agent": {"config": {"model": {
+                "fallback_provider_ids": ["native/model"]}}}})
+        self.guard.config["reasoning_retry_provider_id"] = "primary/model"
+        self.guard.config["reasoning_retry_fallback_provider_id"] = ""
+        reply = response()
+        self.assertTrue(await self.retry.recover(self.event, self.context(Think()), reply))
+        self.assertEqual(reply.completion_text, "原生回退")
+        self.assertEqual(self.event.get_extra(KEY), "recovered_fallback")
+
     async def test_missing_provider_runtime_errors_and_timeout(self):
         run_context = self.context(Think())
         self.guard.context = SimpleNamespace(get_provider_by_id=lambda _pid: None)

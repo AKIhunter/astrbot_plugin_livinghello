@@ -154,6 +154,9 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
                 state.update(kind="prompt_adjustment_required",
                              notice="生图配置或调整额度已变化，需要确认后再试。")
                 return waiting()
+            if state.get("failure_class") == "policy_rejected":
+                # 451/内容安全是策略拒绝；不自动改写规避审核。
+                return exhausted()
             if state.get("kind") in REPAIRABLE:
                 if count >= limit:
                     return exhausted()
@@ -224,6 +227,9 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
                 kind = failure.get("kind")
                 failure = {**failure, "original_prompt": original, "use_reference": False,
                            "prompt_retry_count": count, "adjustment_round": round_no}
+                if failure.get("failure_class") == "policy_rejected":
+                    state = {**failure, "prompt": prompt, "rejected_prompts": rejected}
+                    return exhausted()
                 if kind in REPAIRABLE:
                     prompt = failure.get("attempted_prompt") or failure.get("prompt") or prompt
                     rejected = list(dict.fromkeys([*rejected, prompt_fingerprint(prompt)]))[-11:]

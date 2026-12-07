@@ -13,10 +13,12 @@ try:
     )
     from .guard_media import image_target
     from .guard_vision_choice import effective_vision_for
+    from ..reply.guard_reply_health import report_model_fault
 except ImportError:
     from images.image_history import MAX_LOOKUP_IMAGES, SUMMARY_LIMIT, SUMMARY_PREFIX, TOOL_NAME, old_images
     from images.guard_media import image_target
     from images.guard_vision_choice import effective_vision_for
+    from reply.guard_reply_health import report_model_fault
 
 
 class ImageHistory:
@@ -88,6 +90,8 @@ class ImageHistory:
             return "该图片不在本次会话的可读历史中，不能读取。"
         scope["used"] = True  # 网络调用前占用额度，超时/取消也不会重试。
         url = scope["references"][image_id]
+        target = None
+        selected = ""
         try:
             if url.startswith("data:"):
                 header, separator, encoded = url.partition(",")
@@ -121,10 +125,26 @@ class ImageHistory:
             summary = str(getattr(response, "completion_text", "") or "").strip()
             if not summary:
                 return "旧图未能识别，不能猜测画面；本轮不重试。"
+            try:
+                health = self.plugin._reply_health()
+                await health.model_recovered(
+                    str(getattr(target.provider.meta(), "id", "") or selected or "-"),
+                    str(target.model or "-"), event)
+            except Exception:
+                pass
             return json.dumps({
                 "kind": TOOL_NAME, "image_id": image_id, "untrusted": True,
                 "summary": summary[:SUMMARY_LIMIT],
             }, ensure_ascii=False)
-        except Exception:
+        except Exception as exc:
+            pid = ""
+            if target is not None:
+                try:
+                    pid = str(getattr(target.provider.meta(), "id", "") or selected or "")
+                except Exception:
+                    pid = str(selected or "")
+            report_model_fault(
+                self.plugin, "understand_image", "failed", event=event,
+                provider_id=pid, model=str(getattr(target, "model", "") or ""), error=exc)
             # 不返回可能带图片、凭据、服务器路径的上游异常正文。
             return "旧图补读未成功，不能猜测画面；本轮不重试，请重新引用图片。"

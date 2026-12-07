@@ -41,7 +41,7 @@ class PolicyTest(unittest.TestCase):
         cases = [
             ({}, True, True, False),
             ({"message_blacklist_qq": ["123"], "message_whitelist_groups": ["456"]}, False, False, False),
-            ({"message_blacklist_groups": ["456"], "message_whitelist_qq": ["123"]}, False, False, False),
+            ({"message_blacklist_groups": ["456"], "message_whitelist_qq": ["123"]}, True, False, False),
             ({"message_graylist_qq": ["123"]}, True, False, True),
             ({"message_graylist_groups": ["456"]}, True, False, True),
             ({"message_whitelist_qq": ["789"]}, True, False, False),
@@ -167,7 +167,8 @@ class ReadonlyArchivePolicyTest(unittest.IsolatedAsyncioTestCase):
             cases = (
                 ({"message_graylist_qq": ["123"]}, False, True, False),
                 ({"message_whitelist_qq": ["456"]}, False, True, False),
-                ({"message_graylist_qq": ["123"]}, True, False, False),
+                # 群聊 AtBot 仍属灰名单明确呼叫；私聊不做称呼 explicit，仍只读。
+                ({"message_graylist_qq": ["123"]}, True, not bool(group), False),
                 ({"message_blacklist_qq": ["123"]}, False, False, True),
             )
             for config, wake, readonly, blocked in cases:
@@ -176,6 +177,7 @@ class ReadonlyArchivePolicyTest(unittest.IsolatedAsyncioTestCase):
                     event = Event(group=group)
                     event.get_platform_name = lambda: "aiocqhttp"
                     event.get_self_id = lambda: "999"
+                    event.is_at_or_wake_command = bool(wake)
                     event._mentions = [At(qq="999")] if wake else []
                     await guard.check_incoming_message_policy(event)
                     self.assertEqual(event.stopped, blocked)

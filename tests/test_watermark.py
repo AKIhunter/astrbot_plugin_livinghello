@@ -133,7 +133,10 @@ class WatermarkTurnTest(unittest.TestCase):
 
         asyncio.run(instance.parse_reply_input(old))
 
-        self.assertTrue(seen.get("registered"), "视觉理解前必须已登记本轮")
+        # 新状态机在 gate 放行后才登记；输入解析阶段只检查旧轮，不抢占。
+        self.assertFalse(seen.get("registered"))
+        instance._note_reply_turn(old)
+        self.assertIs(instance.active_reply_turns[("friend:u1", "u1")].event, old)
         instance._note_reply_turn(TurnEvent(received_at=now + 3))
         self.assertTrue(old.get_extra("_livinghello_superseded"))
 
@@ -162,7 +165,7 @@ class WatermarkTurnTest(unittest.TestCase):
         # 顶替只影响发送：旧消息仍在会话上下文里，上下文版本不被水位改动。
         self.assertTrue(old.get_extra("_livinghello_superseded"))
         self.assertEqual(instance.context_revision["friend:u1"], 7)
-        self.assertIs(instance.active_reply_turns["friend:u1"]["event"], new)
+        self.assertIs(instance.active_reply_turns[("friend:u1", "u1")].event, new)
         # 新消息本身不被连坐，轮到自己复核时照常发送。
         self.assertEqual(instance._stale_reason(new, "friend:u1"), "")
 
@@ -228,23 +231,21 @@ class WatermarkTurnTest(unittest.TestCase):
         image.messages = [Image(url="https://example.com/a.png")]
         instance._note_reply_turn(image)
 
-        self.assertEqual(instance._stale_reason(old, "g1"), "")
-        self.assertIs(image.get_extra("_livinghello_reply_predecessor"), old_task)
-        old_runner.request_stop.assert_not_called()
-        old_task.cancel.assert_not_called()
+        # owner-only：同一发送者的新消息在注入前取消旧轮。
+        self.assertEqual(instance._stale_reason(old, "g1"), "superseded_by_new_message")
+        old_runner.request_stop.assert_called_once()
+        old_task.cancel.assert_called_once()
 
         plain = TurnEvent(private=False, origin="group:g1", received_at=now + 9)
         plain.messages = [At(qq="another-user"), Plain("接着说")]
         instance._note_reply_turn(plain)
 
         self.assertEqual(instance._stale_reason(image, "g1"), "superseded_by_new_message")
-        self.assertEqual(instance._stale_reason(old, "g1"), "")
-        self.assertIs(plain.get_extra("_livinghello_reply_predecessor"), old_task)
-        old_task.cancel.assert_not_called()
+        self.assertEqual(instance._stale_reason(old, "g1"), "superseded_by_new_message")
 
     def test_later_group_call_can_replace_mention_after_ordinary_message(self):
         now = time.monotonic()
-        for offset, expected in ((9, "superseded_by_new_message"), (11, "")):
+        for offset in (9, 11):
             with self.subTest(offset=offset):
                 instance = plugin({"watermark_scope": "all",
                                    "private_watermark_window_seconds": 10,
@@ -257,10 +258,12 @@ class WatermarkTurnTest(unittest.TestCase):
 
                 instance._note_reply_turn(old)
                 instance._note_reply_turn(ordinary)
-                self.assertEqual(instance._stale_reason(old, "g1"), "")
+                self.assertEqual(instance._stale_reason(old, "g1"),
+                                 "superseded_by_new_message")
                 instance._note_reply_turn(call)
 
-                self.assertEqual(instance._stale_reason(old, "g1"), expected)
+                self.assertEqual(instance._stale_reason(old, "g1"),
+                                 "superseded_by_new_message")
                 self.assertEqual(instance._stale_reason(ordinary, "g1"),
                                  "superseded_by_new_message")
                 self.assertEqual(instance._stale_reason(call, "g1"), "")
@@ -276,13 +279,15 @@ class WatermarkTurnTest(unittest.TestCase):
 
         instance._note_reply_turn(old)
         instance._note_reply_turn(ordinary)
+        self.assertEqual(instance._stale_reason(old, "g1"),
+                         "superseded_by_new_message")
         instance._clear_reply_turn(ordinary)
-        self.assertEqual(instance._stale_reason(old, "g1"), "")
+        self.assertEqual(instance._stale_reason(old, "g1"),
+                         "superseded_by_new_message")
         instance._note_reply_turn(call)
 
         self.assertEqual(instance._stale_reason(old, "g1"), "superseded_by_new_message")
-        instance._clear_reply_turn(old)
-        self.assertIs(instance.active_reply_turns["g1"]["event"], call)
+        self.assertIs(instance.active_reply_turns[("g1", "u1")].event, call)
 
     def test_recheck_drops_chain_and_stops_event(self):
         instance = plugin()

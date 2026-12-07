@@ -10,7 +10,8 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from astrbot.api.message_components import At, Plain
-from reply.guard_reply_health import KEY, ReminderStore, ReplyHealth, qq_ids, tool_result_delivered
+from reply.guard_reply_health import (KEY, ReminderStore, ReplyHealth, qq_ids,
+                                     report_model_fault, tool_result_delivered)
 from console.guard_webui import _coerce, _outage_status
 from test_gate import plugin, gate_config
 from test_reply_delivery import Event, Chain
@@ -180,32 +181,35 @@ class ReplyHealthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(other.sent, [])
 
-    async def test_unknown_notification_no_retry_until_exact_boundary(self):
+    async def test_model_fault_throttle_is_per_incident(self):
         self.guard.context.send_message = AsyncMock(side_effect=TimeoutError())
-        await self.health.failure("delivery", "send_unknown", event=self.event)
-        self.assertEqual(self.health.notification, "send_unknown")
+        row = self.health.watch(self.event, expected=True)
+        row["provider_id"], row["model"] = "p1", "m1"
+        await self.health.model_fault("main_model", "timeout", event=self.event)
+        await self.health.model_fault("main_model", "timeout", event=self.event)
+        self.assertEqual(self.guard.context.send_message.await_count, 1)
         self.now[0] += 599
-        await self.health.failure("main_model", "model_reply_missing", event=self.event)
+        # 120 秒后是新 incident，但 600 秒限频仍按 session+上游生效。
+        await self.health.model_fault("main_model", "auth", event=self.event)
         self.assertEqual(self.guard.context.send_message.await_count, 1)
         self.now[0] += 1
-        await self.health.failure("classifier", "timeout", event=self.event)
+        await self.health.model_fault("main_model", "timeout", event=self.event)
         self.assertEqual(self.guard.context.send_message.await_count, 2)
+        # 成功恢复后同一上游重新获得即时额度（含其他会话的 incident）。
+        await self.health.model_recovered("p1", "m1")
+        await self.health.model_fault("main_model", "timeout", event=self.event)
+        self.assertEqual(self.guard.context.send_message.await_count, 3)
 
-    async def test_concurrency_reload_crash_and_clock_rollback(self):
-        rng = random.Random(20261106)
-        await asyncio.gather(*(self.health.failure(rng.choice(["delivery", "main_model"]),
-                                                  "send_unknown", event=self.event) for _ in range(32)))
+    async def test_model_fault_concurrent_same_key_sends_once(self):
+        row = self.health.watch(self.event, expected=True)
+        row["provider_id"], row["model"] = "p1", "m1"
+        await asyncio.gather(*(self.health.model_fault(
+            "main_model", "timeout", event=self.event) for _ in range(32)))
         self.assertEqual(len(self.sent), 1)
-        reloaded = ReplyHealth(self.guard, clock=lambda: self.now[0])
-        self.addAsyncCleanup(reloaded.close)
-        self.now[0] -= 30
-        await reloaded.failure("classifier", "timeout", event=self.event)
-        self.assertEqual(len(self.sent), 1)
-        self.now[0] = 1600
-        await reloaded.failure("classifier", "timeout", event=self.event)
+        row2 = self.health.watch(self.event_for(), expected=True)
+        row2["provider_id"], row2["model"] = "p2", "m2"
+        await self.health.model_fault("main_model", "timeout", event=row2["event"])
         self.assertEqual(len(self.sent), 2)
-        store = ReminderStore(self.guard.data_dir)
-        self.assertFalse(store.claim(1601))  # 模拟认领后崩溃，无回执也不放回额度。
 
     async def test_intentional_silence_policy_and_recall_do_not_alert(self):
         for reason in ("no_reply", "message_recalled", "context_changed", "message_expired", "policy_changed"):
@@ -279,6 +283,290 @@ class ReplyHealthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.health.summary["state"], "failed")
         self.assertEqual(self.health.summary["category"], "tool_not_called")
         trace.finish.assert_called_once_with(event, "failed", "tool_not_called")
+
+    async def test_subagent_done_does_not_close_inspection_cron_health(self):
+        # 09:00 视觉节点只读巡检：子代理先 done，主轮结束才允许收尾。
+        event = self.cron_event()
+        event.message_str = "视觉节点只读巡检"
+        self.health.watch(event, expected=True)
+        trace = SimpleNamespace(finish=Mock(), end=Mock(), record=Mock(), rows={},
+                                last_seen={},
+                                identity=lambda _event: {"request_id": "r3", "message_id": ""})
+        self.guard._trace = lambda _event=None: trace
+        event.set_extra("_livinghello_trace", trace)
+        notify = AsyncMock(return_value=0)
+        self.health.notify = notify
+        subagent = SimpleNamespace(context=SimpleNamespace(is_subagent=True))
+        await self.guard.trace_agent_done(
+            event, subagent, SimpleNamespace(completion_text="Task complete"))
+        row = event.get_extra(KEY)
+        self.assertFalse(row["ended"])
+        notify.assert_not_awaited()
+        # 主轮结束后补调 send_message_to_user，仍计入送达并完成收尾。
+        self.assertTrue(self.health.tool_delivered(
+            event, target="qq-bot:FriendMessage:9001", elapsed=0.12))
+        await self.guard.trace_agent_done(
+            event, None, SimpleNamespace(completion_text="巡检完成"))
+        await asyncio.wait(list(self.health.tasks), timeout=2)
+        self.assertTrue(row["ended"])
+        self.assertEqual(row["tool_sent"], 1)
+        self.assertEqual(self.health.summary["state"], "healthy")
+        notify.assert_not_awaited()
+        trace.finish.assert_called_once_with(event, "completed", "tool_delivery_confirmed")
+
+    async def test_subagent_done_does_not_mask_missing_send_on_inspection_cron(self):
+        event = self.cron_event()
+        event.message_str = "视觉节点只读巡检"
+        self.health.watch(event, expected=True)
+        trace = SimpleNamespace(finish=Mock(), end=Mock(), record=Mock(), rows={},
+                                last_seen={},
+                                identity=lambda _event: {"request_id": "r4", "message_id": ""})
+        self.guard._trace = lambda _event=None: trace
+        event.set_extra("_livinghello_trace", trace)
+        notify = AsyncMock(return_value=0)
+        self.health.notify = notify
+        subagent = SimpleNamespace(context=SimpleNamespace(is_subagent=True))
+        await self.guard.trace_agent_done(
+            event, subagent, SimpleNamespace(completion_text="Task complete"))
+        self.assertFalse(event.get_extra(KEY)["ended"])
+        await self.guard.trace_agent_done(
+            event, None, SimpleNamespace(completion_text="巡检完成"))
+        await asyncio.wait(list(self.health.tasks), timeout=2)
+        self.assertEqual(self.health.summary["state"], "failed")
+        self.assertEqual(self.health.summary["category"], "tool_not_called")
+        notify.assert_awaited_once()
+        trace.finish.assert_called_once_with(event, "failed", "tool_not_called")
+
+    async def test_morning_selfie_cron_with_tool_delivery_completes(self):
+        # 08:00 早安自拍是另一条 cron：已调用发送工具，不应被巡检修复影响。
+        event = self.cron_event()
+        event.message_str = "每日早安加睡醒自拍"
+        self.health.watch(event, expected=True)
+        notify = AsyncMock(return_value=0)
+        self.health.notify = notify
+        self.health.model_done(event, SimpleNamespace(completion_text="早安"))
+        self.health.tool_delivered(
+            event, target="qq-bot:FriendMessage:9001", elapsed=0.2)
+        self.assertTrue(await self.health.finish_cron(event))
+        self.assertTrue(event.get_extra(KEY)["ended"])
+        self.assertEqual(self.health.summary["state"], "healthy")
+        notify.assert_not_awaited()
+
+    async def test_model_fault_alert_has_session_and_redacts(self):
+        row = self.health.watch(self.event, expected=True)
+        row["provider_id"], row["model"] = "provider-x", "model-y"
+        self.event.set_extra("_livinghello_request_id", "req123")
+        self.event.message_str = "用户原文不能出现在告警里"
+        self.event.get_sender_id = lambda: "851911696"
+        self.event.get_sender_name = lambda: "群昵称不能出现"
+        await self.health.model_fault(
+            "main_model", "auth", event=self.event,
+            error_type="AuthenticationError", error_code="401",
+            error_message="invalid key sk-secret https://hidden.example/a")
+        text = self.sent[0][1].chain[0].text
+        self.assertIn("【LivingHello】模型调用失败", text)
+        self.assertRegex(text, r"时间：\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
+        self.assertIn("模型：provider-x|model-y", text)
+        self.assertIn("会话：群 1001", text)
+        self.assertIn("错误：AuthenticationError / 401", text)
+        self.assertIn("请求：req123", text)
+        self.assertNotIn("用户原文", text)
+        self.assertNotIn("群昵称不能出现", text)
+        self.assertNotIn("851911696", text)
+        self.assertNotIn("sk-secret", text)
+        self.assertNotIn("hidden.example", text)
+        self.assertNotIn("来源", text)
+        self.assertNotIn("消息编号", text)
+        self.assertEqual(self.sent[0][0], "qq-bot:FriendMessage:9001")
+
+    async def test_model_fault_alert_uses_private_sender_only(self):
+        self.event._group = ""
+        self.event.get_sender_id = lambda: "851911696"
+        self.event.get_sender_name = lambda: "私聊昵称不能出现"
+        self.event.message_str = "私聊正文不能出现"
+        self.event.set_extra("_livinghello_request_id", "req-private")
+        await self.health.model_fault(
+            "main_model", "timeout", event=self.event,
+            provider_id="private-provider", model="private-model",
+            error_type="TimeoutError", error_message="request timed out")
+        text = self.sent[0][1].chain[0].text
+        self.assertIn("会话：私聊 851911696", text)
+        self.assertNotIn("会话：群", text)
+        self.assertNotIn("私聊正文不能出现", text)
+        self.assertNotIn("私聊昵称不能出现", text)
+        self.assertIn("请求：req-private", text)
+
+    async def test_model_fault_alert_uses_dash_when_session_missing(self):
+        self.event._group = ""
+        self.event.get_sender_id = lambda: ""
+        self.event.get_sender_name = lambda: "未知昵称不能出现"
+        self.event.message_str = "未知正文不能出现"
+        await self.health.model_fault(
+            "main_model", "timeout", event=self.event,
+            provider_id="unknown-provider", model="unknown-model",
+            error_type="TimeoutError", error_message="request timed out")
+        text = self.sent[0][1].chain[0].text
+        self.assertIn("会话：-", text)
+        self.assertNotIn("未知正文不能出现", text)
+        self.assertNotIn("未知昵称不能出现", text)
+
+    async def test_model_fault_alert_uses_dash_without_event(self):
+        await self.health.model_fault(
+            "classifier", "timeout", platform_id="qq-bot",
+            provider_id="eventless-provider", model="eventless-model",
+            error_type="TimeoutError")
+        text = self.sent[0][1].chain[0].text
+        self.assertIn("会话：-", text)
+
+    async def test_model_fault_session_stable_across_repeated_alerts(self):
+        self.event.set_extra("_livinghello_request_id", "req-stable")
+        row = self.health.watch(self.event, expected=True)
+        row["provider_id"], row["model"] = "stable-provider", "stable-model"
+        await self.health.model_fault(
+            "main_model", "timeout", event=self.event,
+            error_type="TimeoutError", error_message="request timed out")
+        self.now[0] += 601
+        await self.health.model_fault(
+            "main_model", "auth", event=self.event,
+            error_type="AuthenticationError", error_code="401")
+        texts = [item[1].chain[0].text for item in self.sent]
+        self.assertEqual(len(texts), 2)
+        for text in texts:
+            self.assertIn("会话：群 1001", text)
+            self.assertIn("请求：req-stable", text)
+
+    async def test_model_fault_identity_normalizes_router_formats(self):
+        first = self.event_for()
+        first.set_extra("_livinghello_request_id", "req-a")
+        second = self.event_for()
+        second.set_extra("_livinghello_request_id", "req-b")
+        self.health.watch(first, expected=True)
+        self.health.watch(second, expected=True)
+        await self.health.model_fault(
+            "main_model", "timeout", event=first,
+            provider_id="multi_api_router:upstream_1", model="grok-4.7",
+            error_type="TimeoutError")
+        await self.health.model_fault(
+            "main_model", "timeout", event=second,
+            provider_id="multi_api_router",
+            model="multi_api_router:upstream_1::grok-4.7",
+            error_type="TimeoutError")
+        # 两种写法归一成同一身份，120 秒内只发一条 incident 告警。
+        self.assertEqual(len(self.sent), 1)
+        text = self.sent[0][1].chain[0].text
+        self.assertIn("模型：multi_api_router:upstream_1|grok-4.7", text)
+        self.assertIn("层级：main_model", text)
+        incident = self.health.incidents["multi_api_router:upstream_1|group:1001"]
+        self.assertEqual(incident["count"], 2)
+        self.assertEqual(incident["request_ids"], ["req-a", "req-b"])
+        self.assertEqual(incident["layers"], {"main_model": 2})
+
+    async def test_model_fault_burst_aggregates_layers_and_requests(self):
+        for index, layer in enumerate(("main_model", "classifier", "main_fallback"), 1):
+            event = self.event_for()
+            event.set_extra("_livinghello_request_id", "req-%d" % index)
+            self.health.watch(event, expected=True)
+            await self.health.model_fault(
+                layer, "timeout", event=event,
+                provider_id="upstream-1", model="grok-4.7", layer=layer,
+                error_type="TimeoutError")
+            self.now[0] += 10
+        self.assertEqual(len(self.sent), 1)
+        text = self.sent[0][1].chain[0].text
+        # 首次告警先带已确认的 request_id；同一 incident 的后续失败只累加不刷屏。
+        self.assertIn("请求：req-1", text)
+        self.assertIn("incident：", text)
+        incident = self.health.incidents["upstream-1|group:1001"]
+        self.assertEqual(incident["count"], 3)
+        self.assertEqual(incident["request_ids"], ["req-1", "req-2", "req-3"])
+        self.assertEqual(incident["layers"],
+                         {"main_model": 1, "classifier": 1, "main_fallback": 1})
+
+    async def test_model_fault_incident_throttle_is_600_seconds(self):
+        self.health.watch(self.event, expected=True)
+        await self.health.model_fault(
+            "main_model", "timeout", event=self.event,
+            provider_id="upstream-1", model="grok-4.7", error_type="TimeoutError")
+        self.assertEqual(len(self.sent), 1)
+        self.now[0] += 120.1
+        # 超过 120 秒是新 incident，但同一 session+上游 600 秒内不再提醒。
+        await self.health.model_fault(
+            "main_model", "timeout", event=self.event,
+            provider_id="upstream-1", model="grok-4.7", error_type="TimeoutError")
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(
+            self.health.incidents["upstream-1|group:1001"]["count"], 1)
+        self.now[0] += 480
+        await self.health.model_fault(
+            "main_model", "timeout", event=self.event,
+            provider_id="upstream-1", model="grok-4.7", error_type="TimeoutError")
+        self.assertEqual(len(self.sent), 2)
+
+    async def test_all_model_fault_kinds_include_session(self):
+        keys = ("classifier", "vision", "understand_image",
+                "understand_voice", "main_model", "image_gen")
+        self.event.message_str = "模型类型正文不能出现"
+        self.event.get_sender_name = lambda: "模型类型昵称不能出现"
+        for index, key in enumerate(keys):
+            await self.health.model_fault(
+                key, "timeout", event=self.event,
+                provider_id="provider-" + key, model="model-%d" % index,
+                error_type="TimeoutError")
+        texts = [item[1].chain[0].text for item in self.sent]
+        self.assertEqual(len(texts), len(keys))
+        for text in texts:
+            self.assertIn("会话：群 1001", text)
+            self.assertNotIn("模型类型正文不能出现", text)
+            self.assertNotIn("模型类型昵称不能出现", text)
+
+    async def test_main_model_failure_uses_model_alert_and_request_id(self):
+        row = self.health.watch(self.event, expected=True)
+        row["provider_id"], row["model"] = "provider-x", "model-y"
+        self.event.set_extra("_livinghello_request_id", "req-main")
+        self.event.message_str = "不要把用户原文带出去"
+        await self.health.failure("main_model", "timeout", event=self.event)
+        text = self.sent[0][1].chain[0].text
+        self.assertIn("模型：provider-x|model-y", text)
+        self.assertIn("会话：群 1001", text)
+        self.assertIn("请求：req-main", text)
+        self.assertIn("错误：timeout", text)
+        self.assertNotIn("不要把用户原文带出去", text)
+
+    async def test_report_model_fault_covers_image_and_understanding(self):
+        self.event.set_extra("_livinghello_request_id", "req-img")
+        report_model_fault(
+            self.guard, "image_gen", "failed", event=self.event,
+            provider_id="img-provider", model="img-model",
+            error=RuntimeError("upstream 500"))
+        await asyncio.wait(list(getattr(self.guard, "_model_fault_tasks", ())), timeout=2)
+        text = self.sent[0][1].chain[0].text
+        self.assertIn("模型：img-provider|img-model", text)
+        self.assertIn("会话：群 1001", text)
+        self.assertIn("错误：RuntimeError / upstream 500", text)
+        self.assertIn("请求：req-img", text)
+
+    async def test_same_incident_suppresses_categories_but_different_upstream_sends(self):
+        a = self.health.watch(self.event_for(), expected=True)
+        a["provider_id"], a["model"] = "p1", "m1"
+        b = self.health.watch(self.event_for(), expected=True)
+        b["provider_id"], b["model"] = "p2", "m2"
+        await self.health.model_fault("main_model", "timeout", event=a["event"])
+        # 同 session + 同上游的不同错误类别合并进同一 incident，不再单独提醒。
+        await self.health.model_fault("main_model", "auth", event=a["event"])
+        await self.health.model_fault("main_model", "timeout", event=b["event"])
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(self.health.incidents["p1|group:1001"]["count"], 2)
+        self.assertEqual(self.health.incidents["p2|group:1001"]["count"], 1)
+
+    async def test_model_success_resets_frequency_window(self):
+        row = self.health.watch(self.event, expected=True)
+        row["provider_id"], row["model"] = "p1", "m1"
+        await self.health.model_fault("main_model", "timeout", event=self.event)
+        await self.health.model_fault("main_model", "timeout", event=self.event)
+        self.assertEqual(len(self.sent), 1)
+        await self.health.model_recovered("p1", "m1")
+        await self.health.model_fault("main_model", "timeout", event=self.event)
+        self.assertEqual(len(self.sent), 2)
 
     async def test_non_cron_tool_delivery_is_not_final_send(self):
         # 回归保护：普通消息的 send_message_to_user 不能代替带 token 的最终回复包。
