@@ -151,6 +151,8 @@ else:  # 单文件调试兜底
 MEANINGFUL_TEXT_RE = re.compile(r"[\w\u4e00-\u9fff]")
 FORCED_REPLY_TEXT = "这轮我这边没生成出可靠回复，先不编，稍后再聊。"
 PLUGIN_NAME = "astrbot_plugin_LivingHello"
+CONFIG_MIGRATION_VERSION_KEY = "config_migration_version"
+CONFIG_MIGRATION_VERSION = 1
 BOT_LINE_PREFIX = "[我]: "
 RECOVERY_CONTRACT = "livinghello.classifier-recovery.v1"
 # 保留旧默认句库原样，用来识别存量配置；自定义文案仍按原配置使用。
@@ -2189,10 +2191,10 @@ class Main(Star):
         """普通消息进入 2 秒碎片等待前先跑一次轻量参与判定。
 
         只对“新开普通批”的首条消息执行；同批后续碎片不再重复调用。
-        explicit/私聊/策略只读不经过这里。判定模型自身故障时放行给最终
-        gate 复核，避免预 gate 把一次网络抖动变成静默。
+        explicit/私聊/策略只读不经过这里。判定模型自身故障时 fail-closed，
+        不进入后续流程，避免预 gate 失效后绕过判断。
         """
-        if self.config.get("fragment_pre_gate_enabled", True) is not True:
+        if self.config.get("fragment_pre_gate_enabled", False) is not True:
             return True
         if event.get_message_type() != MessageType.GROUP_MESSAGE:
             return True
@@ -2695,6 +2697,35 @@ class Main(Star):
                     f"[回复方式] 打字配置迁移未落盘，当前进程仍使用合并后的值: {exc!r}"
                 )
 
+    def _migrate_pre_gate_default_off(self) -> None:
+        """一次性把旧配置里显式开启的预 gate 改为关闭。
+
+        `config_migration_version` 写入后不再重复迁移；之后用户手动打开
+        `fragment_pre_gate_enabled=true` 会保持开启。
+        """
+        try:
+            version = int(self.config.get(CONFIG_MIGRATION_VERSION_KEY, 0) or 0)
+        except (TypeError, ValueError, OverflowError):
+            version = 0
+        if version >= CONFIG_MIGRATION_VERSION:
+            return
+        changed = self.config.get("fragment_pre_gate_enabled") is True
+        if changed:
+            self.config["fragment_pre_gate_enabled"] = False
+        self.config[CONFIG_MIGRATION_VERSION_KEY] = CONFIG_MIGRATION_VERSION
+        saver = getattr(self.config, "save_config", None)
+        if callable(saver):
+            try:
+                saver()
+            except Exception as exc:
+                self.logger.warning(
+                    f"[回复节奏] 预 gate 默认关闭迁移未落盘，下次启动将重试: {exc!r}"
+                )
+        if changed:
+            self.logger.warning(
+                "[回复节奏] 预 gate 默认改为关闭；已一次性迁移旧配置 true → false。"
+            )
+
     async def initialize(self) -> None:
         """Register the console bridge, then install bot names as wake prefixes."""
         self.logger.info("[LivingHello] 独立回复已启用：短锁保存输入，旧任务停止后不等待收尾；生图先文字后生成")
@@ -2702,6 +2733,7 @@ class Main(Star):
         self._classifier_probe_closed = False
         self._normalize_gate_mode()
         self._normalize_typing_config()
+        self._migrate_pre_gate_default_off()
         try:
             from .console.guard_onboarding import resolve as resolve_onboarding
         except ImportError:

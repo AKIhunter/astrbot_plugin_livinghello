@@ -261,6 +261,42 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         await self.guard.guard_llm_request(event, req)
         return req
 
+    async def test_pre_gate_schema_and_runtime_default_are_off(self):
+        schema = _load_schema_subset()
+        self.assertIs(schema["fragment_pre_gate_enabled"]["default"], False)
+        config = gate_config(fragment_wait_seconds=3)
+        config.pop("fragment_pre_gate_enabled")
+        self.guard = plugin(config, self.provider)
+        self.guard.fragment_wait = FragmentWait(self.clock)
+        event = FragmentEvent("普通聊天")
+        await self.guard.observe_message_fragments(event)
+        self.assertIsNotNone(event.get_extra("_livinghello_fragment_ticket"))
+        self.assertEqual(len(self.provider.prompts), 0)
+
+    async def test_pre_gate_off_keeps_final_gate_path(self):
+        config = gate_config(fragment_wait_seconds=3,
+                             fragment_pre_gate_enabled=False)
+        self.guard = plugin(config, self.provider)
+        self.guard.fragment_wait = FragmentWait(self.clock)
+        event = FragmentEvent("普通聊天")
+        await self.guard.observe_message_fragments(event)
+        self.assertEqual(len(self.provider.prompts), 0)
+        await self.guard.prepare_reply_delivery(event)
+        requests = await self.finish(event)
+        self.assertEqual(len(requests), 1)
+        await self.judge(event)
+        self.assertFalse(event.stopped)
+        # 关闭预 gate 后，只保留封批后的最终 gate 一次模型调用。
+        self.assertEqual(len(self.provider.prompts), 1)
+
+    async def test_pre_gate_on_calls_model_before_wait(self):
+        self.guard.config.update(fragment_pre_gate_enabled=True,
+                                 fragment_wait_seconds=3)
+        event = FragmentEvent("普通聊天")
+        await self.guard.observe_message_fragments(event)
+        self.assertIsNotNone(event.get_extra("_livinghello_fragment_ticket"))
+        self.assertEqual(len(self.provider.prompts), 1)
+
     async def test_pre_gate_silent_does_not_wait_or_create_batch(self):
         provider = SequenceProvider(output("silent", 20, False, "others_talking"))
         self.guard.context.provider = provider

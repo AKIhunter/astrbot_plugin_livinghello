@@ -976,7 +976,7 @@ async def _state(plugin: Any) -> dict[str, Any]:
     mark("最近判定")
 
     data = {
-        "version": "2.11.27",
+        "version": "2.11.28",
         "mode": engine.mode(),
         "modeLabels": MODE_LABELS,
         "config": config,

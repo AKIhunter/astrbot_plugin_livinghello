@@ -11,7 +11,11 @@ from astrbot.api.message_components import At
 from astrbot.core.platform.message_type import MessageType
 
 from gate.guard_engine import GateEngine, normalize_text, parse_gate_response
-from main import Main
+from main import (
+    CONFIG_MIGRATION_VERSION,
+    CONFIG_MIGRATION_VERSION_KEY,
+    Main,
+)
 
 
 class FakeEvent:
@@ -298,6 +302,58 @@ class StrictGateTest(unittest.TestCase):
             # 只删除 LH 记录过的一个；用户自己添加的同名项保留。
             self.assertEqual(global_config["wake_prefix"], ["醒醒", "龙"])
 
+    def test_pre_gate_true_migrates_to_false_once(self):
+        class Config(dict):
+            saves = 0
+
+            def save_config(self):
+                self.saves += 1
+
+        config = Config(gate_config(fragment_pre_gate_enabled=True))
+        instance = plugin(config)
+
+        instance._migrate_pre_gate_default_off()
+
+        self.assertFalse(config["fragment_pre_gate_enabled"])
+        self.assertEqual(config[CONFIG_MIGRATION_VERSION_KEY],
+                         CONFIG_MIGRATION_VERSION)
+        self.assertEqual(config.saves, 1)
+
+    def test_pre_gate_false_stays_false_and_marks_migration(self):
+        class Config(dict):
+            saves = 0
+
+            def save_config(self):
+                self.saves += 1
+
+        config = Config(gate_config(fragment_pre_gate_enabled=False))
+        instance = plugin(config)
+
+        instance._migrate_pre_gate_default_off()
+
+        self.assertFalse(config["fragment_pre_gate_enabled"])
+        self.assertEqual(config[CONFIG_MIGRATION_VERSION_KEY],
+                         CONFIG_MIGRATION_VERSION)
+        self.assertEqual(config.saves, 1)
+
+    def test_pre_gate_manual_true_after_migration_stays_true(self):
+        class Config(dict):
+            saves = 0
+
+            def save_config(self):
+                self.saves += 1
+
+        config = Config(gate_config(
+            fragment_pre_gate_enabled=True,
+            **{CONFIG_MIGRATION_VERSION_KEY: CONFIG_MIGRATION_VERSION},
+        ))
+        instance = plugin(config)
+
+        instance._migrate_pre_gate_default_off()
+
+        self.assertTrue(config["fragment_pre_gate_enabled"])
+        self.assertEqual(config.saves, 0)
+
     def test_removed_mode_migrates_to_enforce_without_registering_names(self):
         class Config(dict):
             saves = 0
@@ -319,7 +375,8 @@ class StrictGateTest(unittest.TestCase):
         asyncio.run(instance.initialize())
 
         self.assertEqual(config["gate_mode"], "enforce")
-        self.assertEqual(config.saves, 1)
+        # 参与模式迁移 + 预 gate 默认关闭迁移各保存一次。
+        self.assertEqual(config.saves, 2)
         self.assertNotIn("龙", global_config["wake_prefix"])
 
     def test_removed_mode_save_failure_still_uses_enforce(self):
