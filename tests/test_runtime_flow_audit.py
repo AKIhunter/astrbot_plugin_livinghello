@@ -41,7 +41,7 @@ class RuntimeFlowAuditTests(unittest.IsolatedAsyncioTestCase):
         return guard
 
     async def test_inflight_group_message_still_reaches_participation_judgement(self):
-        guard = self.guard(proactive_group_judge="all")
+        guard = self.guard()
         event = JudgeEvent("新的问题需要回复")
         guard.proactive_inflight_until["1001"] = time.monotonic() + 60
         with patch("main.time", SimpleNamespace(monotonic=lambda: 100)):
@@ -52,7 +52,7 @@ class RuntimeFlowAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(event.get_extra("_livinghello_decision"))
 
     async def test_cooldown_and_disabled_proactive_entry_still_do_not_trigger(self):
-        for config, cooling in (({"proactive_group_judge": "off"}, False),
+        for config, cooling in (({"proactive_group_judge_debug": "off"}, False),
                                 ({"proactive_cooldown_seconds": 8}, True)):
             guard = self.guard(**config)
             if cooling:

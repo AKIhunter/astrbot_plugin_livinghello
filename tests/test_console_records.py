@@ -514,6 +514,18 @@ class ConsolePageContractTest(unittest.TestCase):
                             for item in old_cards))
         self.assertEqual(page.count('role="tab"'), 4)
 
+    def test_group_list_switch_copy_and_disable_confirmation_are_rendered(self):
+        page = (Path(__file__).resolve().parents[1] / "pages/guard/index.html").read_text()
+        self.assertIn('label: "是否启用黑白灰名单"', page)
+        self.assertIn('id="groupListWarning"', page)
+        self.assertIn('id="policyDisableModal"', page)
+        self.assertIn("关闭后黑/白/灰名单全部失效，bot 可能在所有群主动回复，包括黑名单群和被 @ 时。", page)
+        self.assertIn("A 群在灰名单：打开时普通聊天不回、@ 才回；关闭后普通聊天也会正常判断。", page)
+        self.assertIn("群名单总开关已关闭 · 三个群名单不生效", page)
+        self.assertIn("以后填了名单也不会生效", page)
+        self.assertIn("当前三个群名单为空", page)
+        self.assertNotIn('key: "proactive_group_judge"', page)
+
     def test_outage_panel_covers_all_states_and_preserves_draft_on_refresh(self):
         page = (Path(__file__).resolve().parents[1] / "pages/guard/index.html").read_text()
         for state in (

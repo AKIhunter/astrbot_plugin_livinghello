@@ -688,11 +688,11 @@ class GateEngine:
         return value if value in {"private", "all"} else "private"
 
     def proactive_group_judge(self) -> str:
-        # 群消息主动判定范围：off=不补判定；whitelist_empty=仅群白名单为空时；
-        # all=除黑名单/灰名单外都补。未知值回退 whitelist_empty。
-        value = str(self._raw("proactive_group_judge", "whitelist_empty")
-                    or "whitelist_empty").strip().lower()
-        return value if value in {"off", "whitelist_empty", "all"} else "whitelist_empty"
+        # 隐藏排障开关：用户侧不再暴露；默认 all，即普通群消息默认补请求。
+        # off=不补；whitelist_empty=仅群白名单为空时补；all=除黑/灰名单外都补。
+        value = str(self._raw("proactive_group_judge_debug", "all")
+                    or "all").strip().lower()
+        return value if value in {"off", "whitelist_empty", "all"} else "all"
 
     def memory_timeout(self) -> float:
         return self._float("gate_memory_timeout_seconds", 1.5, 0.2, 60)

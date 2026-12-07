@@ -27,7 +27,9 @@ else:
     from event_compat import ensure_cron_marker, set_extra as set_compat_extra
 
 if __package__:  # 作为插件包加载时走相对导入
-    from .gate.guard_message_policy import MessagePolicy, event_source, HISTORY_CONTRACT
+    from .gate.guard_message_policy import (
+        GROUP_LIST_FIELDS, MessagePolicy, event_source, HISTORY_CONTRACT,
+    )
     from .gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from .images.guard_image_cache import ImageObservationCache
     from .images.guard_media import image_target
@@ -85,7 +87,9 @@ if __package__:  # 作为插件包加载时走相对导入
     from .observability.guard_request_trace import RequestTrace, emit, touch
     from .observability.guard_diagnostics import record_boundary
 else:  # 单文件调试兜底
-    from gate.guard_message_policy import MessagePolicy, event_source, HISTORY_CONTRACT
+    from gate.guard_message_policy import (
+        GROUP_LIST_FIELDS, MessagePolicy, event_source, HISTORY_CONTRACT,
+    )
     from gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from images.guard_image_cache import ImageObservationCache
     from images.guard_media import image_target
@@ -186,6 +190,8 @@ class Main(Star):
         super().__init__(context)
         self.config = config if config is not None else {}
         self.message_policy = MessagePolicy(self.config)
+        self._group_list_warning_signature = None
+        self._warn_disabled_group_lists(self.message_policy)
         self.recent_messages: dict[str, deque[tuple[float, str]]] = defaultdict(
             lambda: deque(maxlen=30)
         )
@@ -258,7 +264,33 @@ class Main(Star):
         self.message_policy.refresh(self.config)
         if old != self.message_policy.revision:
             self._invalidate_message_policy_materials()
+        self._warn_disabled_group_lists(self.message_policy)
         return self.message_policy
+
+    def _warn_disabled_group_lists(self, policy):
+        """群名单总开关关闭但仍有群名单时，每次配置状态变化只提醒一次。"""
+        try:
+            if getattr(policy, "group_lists_enabled", True):
+                self._group_list_warning_signature = None
+                return
+            counts = {key: len(policy.values.get(key, ())) for key in GROUP_LIST_FIELDS}
+            signature = (policy.revision, tuple(counts.items()))
+            if signature == getattr(self, "_group_list_warning_signature", None):
+                return
+            self._group_list_warning_signature = signature
+            if not any(counts.values()):
+                return
+            self.logger.warning(
+                "[LivingHello] 群黑白灰名单开关已关闭，但群名单非空"
+                "（黑名单=%d、白名单=%d、灰名单=%d）。"
+                "关闭后三份群名单全部失效，bot 可能在所有群主动回复，"
+                "包括黑名单群和被 @ 时。",
+                counts["message_blacklist_groups"],
+                counts["message_whitelist_groups"],
+                counts["message_graylist_groups"],
+            )
+        except Exception:
+            pass
 
     def _invalidate_message_policy_materials(self):
         # 旧摘要/图片和已认领的碎片可能含后来屏蔽的作者；保守取消待发批次。
@@ -2372,7 +2404,7 @@ class Main(Star):
 
     def _proactive_group_judge(self) -> str:
         engine = getattr(self, "engine", None)
-        return engine.proactive_group_judge() if engine is not None else "whitelist_empty"
+        return engine.proactive_group_judge() if engine is not None else "all"
 
     def _note_emotion_block(self, event, reason) -> None:
         """被 LivingEmotion 的作息/情绪状态判为「这会儿不该说话」时留一条记录。
@@ -2440,8 +2472,11 @@ class Main(Star):
         policy = self._event_policy(event)
         if not policy["read_allowed"] or not policy["reply_allowed"]:
             return "policy_" + str(policy.get("reason") or "denied")
-        if judge == "whitelist_empty" and self._policy().values["message_whitelist_groups"]:
-            return "whitelist_configured"
+        if judge == "whitelist_empty":
+            message_policy = self._policy()
+            if (message_policy.group_lists_enabled
+                    and message_policy.values["message_whitelist_groups"]):
+                return "whitelist_configured"
         now = time.monotonic()
         group_key = self._group_key(event)
         cooldown = max(0.0, float(self.config.get("proactive_cooldown_seconds", 8)))

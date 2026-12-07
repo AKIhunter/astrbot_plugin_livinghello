@@ -22,6 +22,12 @@
     "description": "黑名单 QQ 号",
     "hint": "不读取、不归档、不判断、不回复；同类号码不能同时存在于黑、白、灰名单。"
   },
+  "group_message_lists_enabled": {
+    "type": "bool",
+    "default": true,
+    "description": "是否启用黑白灰名单",
+    "hint": "打开：黑名单群不回；白名单只回名单里的群；灰名单群普通聊天不回，只有 @ 或叫名字才回。关闭：三个群名单全部失效，所有群按普通群处理，黑名单群被 @ 也会回。例：A 群在灰名单，打开时普通聊天不回、@ 才回；关闭后普通聊天也会正常判断。"
+  },
   "message_blacklist_groups": {
     "type": "list",
     "default": [],
@@ -588,17 +594,6 @@
       "step": 1
     },
     "hint": "避免多人连续发送碎片消息时机器人连续抢话。"
-  },
-  "proactive_group_judge": {
-    "description": "群消息主动判定范围",
-    "type": "string",
-    "default": "whitelist_empty",
-    "options": [
-      "off",
-      "whitelist_empty",
-      "all"
-    ],
-    "hint": "决定群里没 @、也没叫它名字的普通消息，要不要也送进判定。off=不补：只处理 @、叫名字和 AstrBot 自己触发的消息；whitelist_empty=只在群白名单为空时补：没填群白名单才补，填了就不补；all=白名单空不空都补：白名单里的群也补，名单外的群照旧只读不回（黑名单不读，灰名单要明确呼叫）。补判定要先过名单和主动回复冷却，再走完整判定（去重、每小时预算、总时限、模型打分）；判为静默不会生成回复，也不会先发「我看看」这类垫场句。只影响群聊，私聊不受影响。每条通过预筛的普通群消息会调用一次判定模型，群越活跃，费用越高。"
   },
   "duplicate_window_seconds": {
     "description": "相同消息去重窗口（秒）",

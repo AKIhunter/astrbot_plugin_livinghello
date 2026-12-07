@@ -112,6 +112,7 @@ NUMERIC_FIELDS: dict[str, tuple[str, float, float]] = {
 }
 BOOL_FIELDS = {
     "apply_to_private", "gate_main_fallback_enabled",
+    "group_message_lists_enabled",
     "fragment_wait_private", "fragment_pre_gate_enabled",
     "reply_quote_enabled", "reply_mention_enabled",
     "classifier_outage_recovery_enabled",
@@ -129,7 +130,6 @@ BOOL_FIELDS = {
 STRING_FIELDS = {
     "gate_mode",
     "watermark_scope",
-    "proactive_group_judge",
     "classifier_provider_id",
     "vision_shared_provider_id",
     "reasoning_retry_fallback_provider_id",
@@ -163,6 +163,7 @@ EDITABLE = set(NUMERIC_FIELDS) | BOOL_FIELDS | STRING_FIELDS | LIST_FIELDS | PRO
 POLICY_FIELDS = {
     "gate_mode", "classifier_provider_id", "classifier_timeout_seconds",
     "participation_confidence_threshold", "gate_min_length",
+    "group_message_lists_enabled",
     "vision_shared_provider_id",
     "gate_main_fallback_enabled", "gate_main_fallback_timeout_seconds",
     "vision_timeout_seconds", "gate_image_cache_ttl_seconds",
@@ -1107,8 +1108,6 @@ def _coerce(key: str, value: Any) -> Any:
             raise ValueError(f"未知模式: {text}")
         if key == "watermark_scope" and text not in {"private", "all"}:
             raise ValueError(f"未知的水位范围: {text}")
-        if key == "proactive_group_judge" and text not in {"off", "whitelist_empty", "all"}:
-            raise ValueError(f"未知的群消息主动判定范围: {text}")
         if key == "expression_punct_space" and text not in {"1", "2", "random"}:
             raise ValueError(f"未知的空格数: {text}")
         if key == "empty_mention_mode" and text not in {"fixed", "persona"}:

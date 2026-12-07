@@ -551,15 +551,55 @@ try {
     await context.close();
   });
 
+  await caseRun("群名单总开关：有名单时二次确认，取消不保存，确认才保存并显示警告", async () => {
+    const { context, page } = await open({}, "?policy=black");
+    await ready(page);
+    await page.getByRole("tab", { name: "判定设置" }).click();
+    const toggle = page.locator("#field-group_message_lists_enabled");
+    assert.equal(await toggle.isChecked(), true);
+    await toggle.uncheck();
+    await page.locator("#saveBarSave").click();
+    const modal = page.locator("#policyDisableModal.show");
+    await modal.waitFor();
+    assert.match(await modal.textContent(), /关闭后黑\/白\/灰名单全部失效/);
+    await page.locator("#policyDisableCancel").click();
+    assert.equal(await page.evaluate(() =>
+      window.__fixture.calls.filter(call => call.path === "console/config").length), 0);
+    assert.equal(await page.evaluate(() => window.__fixture.state.config.group_message_lists_enabled), true);
+    assert.equal(await toggle.isChecked(), false);
+    await page.locator("#saveBarSave").click();
+    await page.locator("#policyDisableModal.show").waitFor();
+    await page.locator("#policyDisableConfirm").click();
+    await page.locator("#saveMsg").filter({ hasText: "回复参数已保存" }).waitFor();
+    const writes = await page.evaluate(() =>
+      window.__fixture.calls.filter(call => call.path === "console/config"));
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].payload.group_message_lists_enabled, false);
+    assert.equal(await page.evaluate(() => window.__fixture.state.config.group_message_lists_enabled), false);
+    assert.equal(await page.locator("#groupListWarning").isVisible(), true);
+    assert.match(await page.locator("#groupListWarning").textContent(), /黑名单群被 @ 也会回/);
+    await context.close();
+  });
+
+  await caseRun("群名单加载时已关闭且名单非空，设置页显示常驻警告", async () => {
+    const { context, page } = await open({}, "?policy=black_off");
+    await ready(page);
+    assert.equal(await page.locator("#field-group_message_lists_enabled").isChecked(), false);
+    assert.equal(await page.locator("#groupListWarning").isVisible(), true);
+    assert.match(await page.locator("#groupListWarning").textContent(), /三个群名单都不生效/);
+    assert.match(await page.locator("#groupListWarning").textContent(), /黑名单群被 @ 也会回/);
+    await context.close();
+  });
+
   await caseRun("快速开始：配置入口逐项直达，回到原步骤，草稿只在确认保存后提交", async () => {
-    const { context, page } = await open({}, "?native=local");
+    const { context, page } = await open({}, "?native=local&private=0");
     await ready(page);
     const guide = page.getByRole("dialog", { name: "快速开始" });
     const openGuide = () => page.getByRole("button", { name: "快速开始", exact: true }).click();
     const targets = [
       [["闸门模式", "#gateModes"], ["判定模型与阈值", "#participation"],
         ["上下文与记忆", "#context", true], ["预算与判定时限", "#budget", true]],
-      [["黑白灰名单", "#messagePolicy"], ["群消息主动判定", "#field-proactive_group_judge"],
+      [["黑白灰名单", "#messagePolicy"], ["群名单总开关", "#field-group_message_lists_enabled"],
         ["称呼、空 @ 与私聊", "#mentions"]],
       [["AstrBot 配置与人格", "#nativePersonaConfig"], ["主模型与回退模型", '[data-group="模型"]'],
         ["分段回复", "#nativeSegmentOptions", true], ["语音回复", '[data-group="语音回复"]', true],
@@ -613,11 +653,9 @@ try {
     assert.equal(await page.locator("#introNext").evaluate(node => node === document.activeElement), true);
     await page.keyboard.press("Enter");
     assert.equal(await page.locator("#introStepTitle").evaluate(node => node === document.activeElement), true);
-    await guide.getByRole("button", { name: /^群消息主动判定/ }).click();
-    await page.waitForFunction(() => document.activeElement.id === "field-proactive_group_judge");
-    const spacing = await page.evaluate(() => document.activeElement.getBoundingClientRect().top
-      - document.getElementById("replySubTabs").getBoundingClientRect().bottom);
-    assert.ok(spacing >= 0, "群消息主动判定控件不应被粘顶子栏目挡住");
+    await guide.getByRole("button", { name: /^群名单总开关/ }).click();
+    await page.waitForFunction(() => document.activeElement.id === "field-group_message_lists_enabled");
+    assert.equal(await page.locator("#field-group_message_lists_enabled").isVisible(), true);
     await page.getByRole("button", { name: "快速开始", exact: true }).click();
     await guide.getByRole("button", { name: "下一步" }).click();
     await guide.getByText("更多可选设置", { exact: true }).click();
