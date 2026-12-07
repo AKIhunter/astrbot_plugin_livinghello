@@ -68,7 +68,7 @@
     gate_hourly_budget: 120,
     gate_vision_hourly_budget: 20,
     gate_total_timeout_seconds: 18,
-    group_message_lists_enabled: true,
+    message_lists_enabled: true,
     message_blacklist_groups: [],
     message_whitelist_groups: [],
     message_graylist_groups: [],
@@ -118,7 +118,7 @@
     config.message_blacklist_groups = ["10001"];
   }
   if (query.get("policy") === "black_off") {
-    config.group_message_lists_enabled = false;
+    config.message_lists_enabled = false;
     config.message_blacklist_groups = ["10001"];
   }
   if (query.get("private") === "0") config.apply_to_private = false;
@@ -269,9 +269,9 @@
         }])) },
       message_policy: {
         revision: "fixture-policy-1", healthy: true,
-        group_lists_enabled: config.group_message_lists_enabled !== false,
+        lists_enabled: config.message_lists_enabled !== false,
         whitelist_active: Boolean(config.message_whitelist_qq?.length
-          || (config.group_message_lists_enabled !== false && config.message_whitelist_groups?.length)),
+          || config.message_whitelist_groups?.length),
         companion: { active: false, supported: true },
       },
       schema: {},

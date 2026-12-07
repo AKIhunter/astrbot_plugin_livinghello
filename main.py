@@ -28,7 +28,7 @@ else:
 
 if __package__:  # 作为插件包加载时走相对导入
     from .gate.guard_message_policy import (
-        GROUP_LIST_FIELDS, MessagePolicy, event_source, HISTORY_CONTRACT,
+        FIELDS, MessagePolicy, event_source, HISTORY_CONTRACT,
     )
     from .gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from .images.guard_image_cache import ImageObservationCache
@@ -88,7 +88,7 @@ if __package__:  # 作为插件包加载时走相对导入
     from .observability.guard_diagnostics import record_boundary
 else:  # 单文件调试兜底
     from gate.guard_message_policy import (
-        GROUP_LIST_FIELDS, MessagePolicy, event_source, HISTORY_CONTRACT,
+        FIELDS, MessagePolicy, event_source, HISTORY_CONTRACT,
     )
     from gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from images.guard_image_cache import ImageObservationCache
@@ -190,8 +190,8 @@ class Main(Star):
         super().__init__(context)
         self.config = config if config is not None else {}
         self.message_policy = MessagePolicy(self.config)
-        self._group_list_warning_signature = None
-        self._warn_disabled_group_lists(self.message_policy)
+        self._message_list_warning_signature = None
+        self._warn_disabled_message_lists(self.message_policy)
         self.recent_messages: dict[str, deque[tuple[float, str]]] = defaultdict(
             lambda: deque(maxlen=30)
         )
@@ -264,29 +264,32 @@ class Main(Star):
         self.message_policy.refresh(self.config)
         if old != self.message_policy.revision:
             self._invalidate_message_policy_materials()
-        self._warn_disabled_group_lists(self.message_policy)
+        self._warn_disabled_message_lists(self.message_policy)
         return self.message_policy
 
-    def _warn_disabled_group_lists(self, policy):
-        """群名单总开关关闭但仍有群名单时，每次配置状态变化只提醒一次。"""
+    def _warn_disabled_message_lists(self, policy):
+        """名单总开关关闭但仍有名单时，每次配置状态变化只提醒一次。"""
         try:
-            if getattr(policy, "group_lists_enabled", True):
-                self._group_list_warning_signature = None
+            if getattr(policy, "lists_enabled", True):
+                self._message_list_warning_signature = None
                 return
-            counts = {key: len(policy.values.get(key, ())) for key in GROUP_LIST_FIELDS}
+            counts = {key: len(policy.values.get(key, ())) for key in FIELDS}
             signature = (policy.revision, tuple(counts.items()))
-            if signature == getattr(self, "_group_list_warning_signature", None):
+            if signature == getattr(self, "_message_list_warning_signature", None):
                 return
-            self._group_list_warning_signature = signature
+            self._message_list_warning_signature = signature
             if not any(counts.values()):
                 return
             self.logger.warning(
-                "[LivingHello] 群黑白灰名单开关已关闭，但群名单非空"
-                "（黑名单=%d、白名单=%d、灰名单=%d）。"
-                "关闭后三份群名单全部失效，bot 可能在所有群主动回复，"
-                "包括黑名单群和被 @ 时。",
+                "[LivingHello] 黑白灰名单开关已关闭，但名单非空"
+                "（QQ黑=%d、群黑=%d、QQ白=%d、群白=%d、QQ灰=%d、群灰=%d）。"
+                "关闭后所有群和私聊都可能主动回复，包括黑名单群被 @、"
+                "黑名单 QQ 私聊；私聊是否处理仍由 apply_to_private 控制。",
+                counts["message_blacklist_qq"],
                 counts["message_blacklist_groups"],
+                counts["message_whitelist_qq"],
                 counts["message_whitelist_groups"],
+                counts["message_graylist_qq"],
                 counts["message_graylist_groups"],
             )
         except Exception:
@@ -2474,7 +2477,7 @@ class Main(Star):
             return "policy_" + str(policy.get("reason") or "denied")
         if judge == "whitelist_empty":
             message_policy = self._policy()
-            if (message_policy.group_lists_enabled
+            if (message_policy.lists_enabled
                     and message_policy.values["message_whitelist_groups"]):
                 return "whitelist_configured"
         now = time.monotonic()

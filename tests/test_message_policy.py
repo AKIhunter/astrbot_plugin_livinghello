@@ -61,80 +61,88 @@ class PolicyTest(unittest.TestCase):
                     other = MessagePolicy(config).check(platform="telegram", session_kind="group", sender_id="123", group_id="456")
                     self.assertTrue(other["reply_allowed"])
 
-    def test_group_lists_switch_defaults_on_and_can_be_turned_off(self):
+    def test_message_lists_switch_defaults_on_and_can_be_turned_off(self):
         policy = MessagePolicy({})
-        self.assertTrue(policy.group_lists_enabled)
-        self.assertTrue(policy.snapshot()["group_lists_enabled"])
-        policy = MessagePolicy({"group_message_lists_enabled": False})
+        self.assertTrue(policy.lists_enabled)
+        self.assertTrue(policy.snapshot()["lists_enabled"])
+        policy = MessagePolicy({"message_lists_enabled": False})
         self.assertFalse(policy.active)
         self.assertFalse(policy.black_active)
-        self.assertFalse(policy.snapshot()["group_lists_enabled"])
+        self.assertFalse(policy.snapshot()["lists_enabled"])
         schema = guard_webui._load_schema_subset()
-        self.assertTrue(schema["group_message_lists_enabled"]["default"])
-        self.assertIn("group_message_lists_enabled", guard_webui.EDITABLE)
+        self.assertTrue(schema["message_lists_enabled"]["default"])
+        self.assertIn("message_lists_enabled", guard_webui.EDITABLE)
+        # 上一版分支键仍能关闭全部名单。
+        legacy = MessagePolicy({"group_message_lists_enabled": False})
+        self.assertFalse(legacy.lists_enabled)
 
-    def test_disabled_group_lists_ignore_all_three_group_names(self):
+    def test_enabled_lists_apply_to_qq_group_and_private(self):
+        black = MessagePolicy({"message_blacklist_qq": ["123"]})
+        self.assertFalse(black.check(
+            platform="aiocqhttp", session_kind="private", sender_id="123")["read_allowed"])
+        self.assertFalse(black.check(
+            platform="aiocqhttp", session_kind="group", group_id="456",
+            sender_id="123", explicit_call=True)["reply_allowed"])
+        white = MessagePolicy({"message_whitelist_qq": ["999"]})
+        self.assertFalse(white.check(
+            platform="aiocqhttp", session_kind="private", sender_id="123")["reply_allowed"])
+        gray = MessagePolicy({"message_graylist_qq": ["123"]})
+        self.assertFalse(gray.check(
+            platform="aiocqhttp", session_kind="private", sender_id="123")["reply_allowed"])
+        self.assertTrue(gray.check(
+            platform="aiocqhttp", session_kind="private",
+            sender_id="123", explicit_call=True)["reply_allowed"])
+
+    def test_disabled_lists_ignore_group_and_qq_names_everywhere(self):
         policy = MessagePolicy({
-            "group_message_lists_enabled": False,
+            "message_lists_enabled": False,
             "message_blacklist_groups": ["456"],
             "message_whitelist_groups": ["789"],
             "message_graylist_groups": ["650"],
-        })
-        for group in ("456", "650", "789", "999"):
-            for explicit in (False, True):
-                with self.subTest(group=group, explicit=explicit):
-                    result = policy.check(
-                        platform="aiocqhttp", session_kind="group",
-                        sender_id="123", group_id=group, explicit_call=explicit)
-                    self.assertTrue(result["read_allowed"])
-                    self.assertTrue(result["reply_allowed"])
-                    self.assertEqual(result["reason"], "allowed")
-
-    def test_disabled_group_lists_keep_qq_lists_effective(self):
-        # 群名单开关只关群名单；QQ 黑/白/灰名单仍按原逻辑生效。
-        black = MessagePolicy({
-            "group_message_lists_enabled": False,
             "message_blacklist_qq": ["123"],
-        }).check(platform="aiocqhttp", session_kind="group",
-                 sender_id="123", group_id="456", explicit_call=True)
-        self.assertFalse(black["reply_allowed"])
-        self.assertEqual(black["reason"], "blacklist")
-        white = MessagePolicy({
-            "group_message_lists_enabled": False,
             "message_whitelist_qq": ["999"],
-        }).check(platform="aiocqhttp", session_kind="group",
-                 sender_id="123", group_id="456")
-        self.assertFalse(white["reply_allowed"])
-        self.assertEqual(white["reason"], "outside_whitelist")
-        gray = MessagePolicy({
-            "group_message_lists_enabled": False,
-            "message_graylist_qq": ["123"],
+            "message_graylist_qq": ["321"],
         })
-        self.assertFalse(gray.check(
-            platform="aiocqhttp", session_kind="group",
-            sender_id="123", group_id="456")["reply_allowed"])
-        self.assertTrue(gray.check(
-            platform="aiocqhttp", session_kind="group",
-            sender_id="123", group_id="456", explicit_call=True)["reply_allowed"])
+        for group, sender, explicit in (
+            ("456", "123", False), ("456", "123", True),
+            ("650", "321", False), ("789", "999", True), ("999", "555", False),
+        ):
+            with self.subTest(group=group, sender=sender, explicit=explicit):
+                result = policy.check(
+                    platform="aiocqhttp", session_kind="group",
+                    sender_id=sender, group_id=group, explicit_call=explicit)
+                self.assertTrue(result["read_allowed"])
+                self.assertTrue(result["reply_allowed"])
+                self.assertEqual(result["reason"], "allowed")
+        for sender in ("123", "321", "999", "555"):
+            with self.subTest(private=sender):
+                result = policy.check(
+                    platform="aiocqhttp", session_kind="private",
+                    sender_id=sender, explicit_call=False)
+                self.assertTrue(result["read_allowed"])
+                self.assertTrue(result["reply_allowed"])
+                self.assertEqual(result["reason"], "allowed")
 
-    def test_disabled_group_lists_log_warning_once_per_config_state(self):
+    def test_disabled_lists_log_warning_once_per_config_state(self):
         guard = plugin(gate_config(
-            group_message_lists_enabled=False,
+            message_lists_enabled=False,
+            message_blacklist_qq=["123"],
             message_blacklist_groups=["1001"],
         ))
         guard.logger = Mock()
-        guard._group_list_warning_signature = None
+        guard._message_list_warning_signature = None
         guard._policy()
         self.assertEqual(guard.logger.warning.call_count, 1)
         warning = guard.logger.warning.call_args[0][0]
-        self.assertIn("群黑白灰名单开关已关闭", warning)
-        self.assertIn("黑名单群和被 @ 时", warning)
+        self.assertIn("黑白灰名单开关已关闭", warning)
+        self.assertIn("所有群和私聊都可能主动回复", warning)
+        self.assertIn("apply_to_private", warning)
         guard._policy()
         self.assertEqual(guard.logger.warning.call_count, 1)
         guard.config["message_whitelist_groups"] = ["2002"]
         guard._policy()
         self.assertEqual(guard.logger.warning.call_count, 2)
-        guard.config["group_message_lists_enabled"] = True
+        guard.config["message_lists_enabled"] = True
         guard._policy()
         self.assertEqual(guard.logger.warning.call_count, 2)
 
@@ -319,12 +327,12 @@ class SavePolicyTest(unittest.IsolatedAsyncioTestCase):
         await self.save({"fragment_wait_seconds":4})
         self.assertEqual(self.guard.config["message_blacklist_qq"], ["123"])
 
-    async def test_group_list_switch_is_saved_with_snapshot(self):
-        result = await self.save({"group_message_lists_enabled": False})
+    async def test_message_list_switch_is_saved_with_snapshot(self):
+        result = await self.save({"message_lists_enabled": False})
         self.assertEqual(result["status"], "ok")
-        self.assertFalse(self.guard.config["group_message_lists_enabled"])
+        self.assertFalse(self.guard.config["message_lists_enabled"])
         snapshot = self.guard.get_message_policy_snapshot()
-        self.assertFalse(snapshot["group_lists_enabled"])
+        self.assertFalse(snapshot["lists_enabled"])
 
     async def test_validation_is_pure_and_old_companion_cannot_enable(self):
         before = dict(self.guard.config)

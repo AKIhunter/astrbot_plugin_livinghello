@@ -13,8 +13,6 @@ CONTRACT = "livinghello.message-policy.v1"
 HISTORY_CONTRACT = "livinghello.message-policy.v1"
 COLORS = ("black", "gray", "white")
 FIELDS = tuple(f"message_{color}list_{kind}" for kind in ("qq", "groups") for color in COLORS)
-QQ_LIST_FIELDS = tuple(f"message_{color}list_qq" for color in COLORS)
-GROUP_LIST_FIELDS = tuple(f"message_{color}list_groups" for color in COLORS)
 LABELS = {"black": "黑名单", "gray": "灰名单", "white": "白名单"}
 QQ_PLATFORMS = frozenset({"aiocqhttp", "onebot", "onebot_v11", "qq"})
 SEPARATORS = re.compile(r"[\s,，、;；]+")
@@ -105,7 +103,7 @@ class MessagePolicy:
         self.errors = []
         self.healthy = False
         self.has_snapshot = False
-        self.group_lists_enabled = True
+        self.lists_enabled = True
         self.counters = Counter()
         self.refresh(config)
 
@@ -118,7 +116,12 @@ class MessagePolicy:
         self.errors = []
 
     def refresh(self, config):
-        self.group_lists_enabled = config.get("group_message_lists_enabled", True) is not False
+        # 新键覆盖全部黑白灰名单；兼容上一版分支里的旧键。
+        if "message_lists_enabled" in config:
+            enabled = config.get("message_lists_enabled", True)
+        else:
+            enabled = config.get("group_message_lists_enabled", True)
+        self.lists_enabled = enabled is not False
         validation = validate_policy_config(config)
         if validation["valid"]:
             if validation["revision"] != self.revision or not self.healthy:
@@ -131,27 +134,28 @@ class MessagePolicy:
 
     @property
     def active(self):
+        if not self.lists_enabled:
+            return False
         if not self.has_snapshot:
             return True
-        if not self.group_lists_enabled:
-            return any(self.values[key] for key in QQ_LIST_FIELDS)
         return any(self.values.values())
 
     @property
     def black_active(self):
+        if not self.lists_enabled:
+            return False
         if not self.has_snapshot:
             return True
-        keys = QQ_LIST_FIELDS if not self.group_lists_enabled else FIELDS
         black = ("message_blacklist_qq", "message_blacklist_groups")
-        return any(self.values[key] for key in keys if key in black)
+        return any(self.values[key] for key in black)
 
     def snapshot(self):
         return {"contract": CONTRACT, "revision": self.revision, "healthy": self.healthy,
                 "active": self.active,
-                "group_lists_enabled": self.group_lists_enabled,
+                "lists_enabled": self.lists_enabled,
                 "whitelist_active": bool(
                     self.values["message_whitelist_qq"]
-                    or (self.group_lists_enabled and self.values["message_whitelist_groups"])
+                    or self.values["message_whitelist_groups"]
                 ),
                 "normalized_values": {key: list(value) for key, value in self.values.items()},
                 "counts": {key: len(value) for key, value in self.values.items()},
@@ -173,30 +177,23 @@ class MessagePolicy:
         sender, group = normalize_id(sender_id), normalize_id(group_id)
         if session_kind not in {"group", "private"} or (session_kind == "group" and not group):
             return {**base, "read_allowed": False, "reply_allowed": False, "reason": "source_unknown"}
-        group_lists = self.group_lists_enabled and session_kind == "group"
-        # QQ 黑名单保持现状（不读不回），本次不纳入改动。
+        # QQ 黑名单保持现状（不读不回）。
         if sender in self.values["message_blacklist_qq"]:
             return {**base, "read_allowed": False, "reply_allowed": False,
                     "proactive_allowed": False, "memory_allowed": False,
                     "reason": "blacklist"}
         # 群黑名单只监听 + 记忆：消息可进记录/记忆，但 LH 不回复/不主动。
-        # 总开关关闭时三份群名单都不参与判断。
-        if group_lists and group in self.values["message_blacklist_groups"]:
+        if session_kind == "group" and group in self.values["message_blacklist_groups"]:
             return {**base, "read_allowed": True, "reply_allowed": False,
                     "proactive_allowed": False, "memory_allowed": True,
                     "reason": "blacklist_listen_memory"}
         if not sender and self.values["message_blacklist_qq"]:
             return {**base, "read_allowed": False, "reply_allowed": False, "reason": "source_unknown"}
-        white_qq = self.values["message_whitelist_qq"]
-        white_groups = self.values["message_whitelist_groups"] if group_lists else ()
-        white = white_qq or white_groups
-        if white and not (sender in white_qq or
-                          session_kind == "group" and group in white_groups):
+        white = self.values["message_whitelist_qq"] or self.values["message_whitelist_groups"]
+        if white and not (sender in self.values["message_whitelist_qq"] or
+                          session_kind == "group" and group in self.values["message_whitelist_groups"]):
             return {**base, "reply_allowed": False, "reason": "outside_whitelist"}
-        gray_qq = self.values["message_graylist_qq"]
-        gray_groups = self.values["message_graylist_groups"] if group_lists else ()
-        gray = sender in gray_qq or (
-            session_kind == "group" and group in gray_groups)
+        gray = sender in self.values["message_graylist_qq"] or session_kind == "group" and group in self.values["message_graylist_groups"]
         if gray:
             return {**base, "requires_explicit": True, "reply_allowed": explicit_call is True,
                     "reason": "gray_explicit" if explicit_call is True else "gray_silent"}

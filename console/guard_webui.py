@@ -112,7 +112,7 @@ NUMERIC_FIELDS: dict[str, tuple[str, float, float]] = {
 }
 BOOL_FIELDS = {
     "apply_to_private", "gate_main_fallback_enabled",
-    "group_message_lists_enabled",
+    "message_lists_enabled",
     "fragment_wait_private", "fragment_pre_gate_enabled",
     "reply_quote_enabled", "reply_mention_enabled",
     "classifier_outage_recovery_enabled",
@@ -163,7 +163,7 @@ EDITABLE = set(NUMERIC_FIELDS) | BOOL_FIELDS | STRING_FIELDS | LIST_FIELDS | PRO
 POLICY_FIELDS = {
     "gate_mode", "classifier_provider_id", "classifier_timeout_seconds",
     "participation_confidence_threshold", "gate_min_length",
-    "group_message_lists_enabled",
+    "message_lists_enabled",
     "vision_shared_provider_id",
     "gate_main_fallback_enabled", "gate_main_fallback_timeout_seconds",
     "vision_timeout_seconds", "gate_image_cache_ttl_seconds",
