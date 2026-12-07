@@ -570,7 +570,7 @@
     "description": "碎片等待前先跑预 gate",
     "type": "bool",
     "default": true,
-    "hint": "普通群消息先做一次轻量参与判定；未通过不进入 2 秒碎片等待，也不占批次。@/称呼 explicit 直接通过。判定模型自身故障时放行给封批后的最终 gate。"
+    "hint": "普通群消息先做一次轻量参与判定；未通过不进入 2 秒碎片等待，也不占批次。@/称呼 explicit 直接通过。预 gate 的文字判定异常或结果 unknown 时 fail-closed：不启动主模型、用户侧不回复，并向管理员告警；视觉超时仍按既有策略放行。"
   },
   "fragment_wait_private": {
     "description": "私聊也等待碎片消息",
