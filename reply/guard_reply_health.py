@@ -23,6 +23,7 @@ except ImportError:  # 兼容独立离线入口
     from integrations.guard_tool_result import failed as tool_result_failed
 
 KEY = "_livinghello_reply_health"
+NO_REPLY_TOKEN = "[[ASTRBOT_NO_REPLY]]"
 WINDOW = 600
 # 同一会话 + 同一上游的连续失败在 120 秒内只算一个 incident；
 # incident 本身 600 秒内最多提醒一次，避免同一故障刷屏。
@@ -501,7 +502,8 @@ class ReminderStore:
 def report_model_fault(plugin, key, category, detail="", event=None, *,
                        provider_id="", model="", error=None,
                        error_type="", error_code="", error_message="",
-                       layer="", stage=""):
+                       layer="", stage="", force=False, include_sender=False,
+                       title="【LivingHello】模型调用失败"):
     """后台触发一次模型级提醒；未启用或未配置监测时静默跳过。"""
     factory = getattr(plugin, "_reply_health", None)
     if not callable(factory):
@@ -513,7 +515,8 @@ def report_model_fault(plugin, key, category, detail="", event=None, *,
             key, category, detail=detail, event=event,
             provider_id=provider_id, model=model,
             error_type=error_type, error_code=error_code,
-            error_message=error_message, layer=layer or stage))
+            error_message=error_message, layer=layer or stage,
+            force=force, include_sender=include_sender, title=title))
     except Exception:
         return
     bucket = getattr(plugin, "_model_fault_tasks", None)
@@ -981,10 +984,18 @@ class ReplyHealth:
     async def model_fault(self, key, category, *, detail="", event=None,
                           platform_id="", provider_id="", model="",
                           error_type="", error_code="", error_message="",
-                          request_id="", at=None, layer="", stage=""):
-        """模型调用失败即私聊管理员；同一会话+上游 120 秒聚合一个 incident。"""
+                          request_id="", at=None, layer="", stage="",
+                          force=False, include_sender=False,
+                          title="【LivingHello】模型调用失败"):
+        """模型调用失败即私聊管理员；同一会话+上游 120 秒聚合一个 incident。
+
+        force=True 用于闸门异常等必须通知的场景：只跳过“监听开关”，
+        仍复用管理员列表、平台校验与持久化限频，不会绕过去重。
+        include_sender=True 只给闸门异常等需要定位发送者的告警使用；
+        普通模型故障仍按既有隐私口径不带发送者。
+        """
         # main_fallback 没有独立开关，沿用主对话模型的提醒开关。
-        if not self.watch_model("main_model" if key == "main_fallback" else key):
+        if not (force or self.watch_model("main_model" if key == "main_fallback" else key)):
             return 0
         row = event.get_extra(KEY) if event is not None else None
         row = row if isinstance(row, dict) else {}
@@ -1037,11 +1048,20 @@ class ReplyHealth:
         requests = ", ".join(incident["request_ids"]) or "-"
         layers = ", ".join("%s=%d" % item for item in incident["layers"].items())
         lines = [
-            "【LivingHello】模型调用失败",
+            title,
             "时间：" + datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "模型：" + "%s|%s" % (provider_id, model),
             "层级：" + layer,
             "会话：" + session,
+        ]
+        if include_sender and event is not None:
+            try:
+                sender = str(event.get_sender_id() or "")
+            except Exception:
+                sender = ""
+            if sender:
+                lines.append("发送者：" + safe_excerpt(sender, 64))
+        lines += [
             "错误：" + error_line,
             "请求：" + requests,
             "incident：" + incident["id"],
@@ -1052,7 +1072,8 @@ class ReplyHealth:
         claim_key = "incident|%s|%s" % (provider_id, sess_key)
         return await self.notify(
             event=event, platform_id=platform_id, at=now, message="\n".join(lines),
-            claim_key=claim_key, window_seconds=INCIDENT_THROTTLE, include_context=False)
+            claim_key=claim_key, window_seconds=INCIDENT_THROTTLE,
+            include_context=False, force=force)
 
     async def model_recovered(self, provider_id="", model="", event=None):
         """一次成功调用后清除同一模型的全部错误类别/incident 节流。"""

@@ -556,6 +556,15 @@
   .save-bar .save-bar-text { flex: 1; font-size: 13px; color: var(--text); }
   .save-bar .save-bar-text b { color: var(--accent); }
   .save-warning { display: block; font-size: 12px; color: var(--warn); margin-top: 3px; }
+  .policy-disable-warning {
+    margin: 10px 0 0; padding: 10px 12px; border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
+    background: color-mix(in srgb, var(--warn) 10%, var(--panel));
+    color: var(--warn); font-size: 12.5px; line-height: 1.6;
+  }
+  .policy-disable-warning.weak {
+    border-color: var(--line); background: var(--panel); color: var(--muted);
+  }
   [hidden] { display: none !important; }
   .page-tabs {
     display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px;
@@ -963,6 +972,7 @@
 </div>
 <p class="sub">可独立使用，也可与配套插件联用，仅管理回复判定与发送方式。</p>
 <p class="msg" id="diagnosticsStatus" role="status" aria-live="polite"></p>
+<div class="policy-disable-warning" id="messageListWarning" role="alert" hidden></div>
 <script type="module">
   import { bindDiagnosticExport } from "./diagnostics.mjs";
   bindDiagnosticExport(document.getElementById("diagnosticsExport"), document.getElementById("diagnosticsStatus"),
@@ -1191,6 +1201,7 @@
 <section data-sub="policy" class="card" id="messagePolicy" aria-labelledby="messagePolicyTitle">
   <h2 id="messagePolicyTitle">黑白灰名单</h2>
   <p class="sub">QQ号与QQ群号分别填写。任一命中黑名单即屏蔽；同类号码不能跨名单重复，QQ号与群号彼此独立。</p>
+  <p class="sub">名单总开关在「判定参数 → 参与判断 → 是否启用黑白灰名单」。关闭后本页六份名单全部失效；私聊是否处理仍由「过滤私聊」控制。</p>
   <div class="policy-summary">
     <span id="policyWhiteStatus">白名单未启用</span>
     <span id="policyRevision">生效修订：读取中…</span>
@@ -1312,6 +1323,24 @@
       <button class="modal-close" id="fieldHelpModalClose">关闭</button>
     </div>
     <div class="modal-body" id="fieldHelpModalBody"></div>
+  </div>
+</div>
+
+<div class="modal-mask" id="policyDisableModal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="policyDisableTitle" tabindex="-1">
+    <div class="modal-head">
+      <h3 id="policyDisableTitle">关闭黑白灰名单？</h3>
+      <span class="spacer"></span>
+      <button class="modal-close" id="policyDisableClose" type="button">取消</button>
+    </div>
+    <div class="modal-body">
+      <p class="msg err">关闭后黑/白/灰名单全部失效，所有群和私聊都可能主动回复，包括黑名单群被 @、黑名单 QQ 私聊。私聊是否处理仍由「过滤私聊」控制。</p>
+      <p class="sub">如果只是想让某个群放开，先别关总开关，单独调整名单。</p>
+      <div class="actions">
+        <button class="btn" id="policyDisableCancel" type="button">取消</button>
+        <button class="btn danger" id="policyDisableConfirm" type="button">确认关闭</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -2008,7 +2037,47 @@
   const MESSAGE_POLICY_FIELDS = ["black","white","gray"].flatMap(color =>
     ["qq","groups"].map(kind => `message_${color}list_${kind}`));
   let messagePolicyRevision = "";
+  let policyDisableResolver = null;
   const policyDirty = () => MESSAGE_POLICY_FIELDS.some(key => state.dirty.has(key));
+  const messageListsEnabled = () => {
+    const key = "message_lists_enabled";
+    return Object.hasOwn(state.draft, key)
+      ? state.draft[key] !== false
+      : state.data?.config?.[key] !== false;
+  };
+  const hasListEntries = (values) => MESSAGE_POLICY_FIELDS.some(key => {
+    const raw = values[key];
+    if (Array.isArray(raw)) return raw.some(item => String(item || "").trim());
+    return typeof raw === "string" && raw.trim() !== "";
+  });
+  function renderMessageListWarning() {
+    const banner = el("messageListWarning");
+    if (messageListsEnabled()) { banner.hidden = true; return; }
+    const hasLists = hasListEntries(policyValues());
+    banner.hidden = false;
+    banner.className = "policy-disable-warning" + (hasLists ? "" : " weak");
+    banner.textContent = hasLists
+      ? "黑白灰名单已关闭：群和 QQ 号名单都不生效，所有群和私聊都可能主动回复，黑名单群被 @、黑名单 QQ 私聊也会进入正常处理。要恢复限制，打开「是否启用黑白灰名单」。"
+      : "名单开关已关闭，当前六份名单为空。暂时没有影响；以后填了名单也不会生效。";
+  }
+  function needsPolicyDisableConfirm(payload) {
+    if (!Object.hasOwn(payload, "message_lists_enabled")) return false;
+    if (payload.message_lists_enabled !== false) return false;
+    if (state.data?.config?.message_lists_enabled === false) return false;
+    return hasListEntries(policyValues());
+  }
+  function askPolicyDisableConfirm() {
+    return new Promise(resolve => {
+      policyDisableResolver = resolve;
+      toggleDialog("policyDisableModal", true);
+    });
+  }
+  function closePolicyDisable(confirmed) {
+    const resolve = policyDisableResolver;
+    policyDisableResolver = null;
+    toggleDialog("policyDisableModal", false);
+    if (resolve) resolve(confirmed);
+  }
   function policyValues() {
     return Object.fromEntries(MESSAGE_POLICY_FIELDS.map(key => [key,
       Object.hasOwn(state.draft,key) ? state.draft[key] : state.data.config[key] || []]));
@@ -2060,7 +2129,9 @@
   function renderPolicyStatus(snap=state.data.message_policy) {
     if (!snap) {el("policyCompanion").textContent="配套状态：未采集";return;}
     el("policyRevision").textContent="生效修订："+(snap.revision||"配置无效");
-    el("policyWhiteStatus").textContent=snap.whitelist_active ? "白名单已启用 · 仅回复命中范围" : "白名单未启用 · 不限制回复范围";
+    el("policyWhiteStatus").textContent=snap.lists_enabled === false
+      ? "名单总开关已关闭 · 六份名单都不生效"
+      : snap.whitelist_active ? "白名单已启用 · 仅回复命中范围" : "白名单未启用 · 不限制回复范围";
     const companion=snap.companion||{};
     el("policyCompanion").textContent=!snap.healthy ? "名单配置异常 · 保护策略生效" :
       companion.active ? (companion.supported?"配套插件：已支持历史过滤":"配套插件：需更新版本") : "独立模式";
@@ -2093,6 +2164,7 @@
     });
     showPolicyValidation(localPolicy(values));
     renderPolicyStatus();
+    renderMessageListWarning();
   }
   async function validateMessagePolicy(focus=true) {
     const values=policyValues(), local=localPolicy(values);
@@ -2191,6 +2263,7 @@
   // advanced: true 的项收进「高级配置」折叠栏；基准配置默认只展示常用的几项。
   const GATE_FIELDS = [
     { key: "participation_confidence_threshold", label: "参与阈值", type: "range", min: 0, max: 100, step: 1 },
+    { key: "message_lists_enabled", label: "是否启用黑白灰名单", type: "bool" },
     { key: "classifier_provider_id", label: "判定模型", type: "provider" },
     { key: "classifier_timeout_seconds", label: "文字判定超时", type: "number", min: 1, max: 60, step: 0.1, unit: "秒" },
     { key: "gate_min_length", label: "最短参与字数", type: "number", min: 0, max: 20, step: 1, unit: "字" },
@@ -2228,7 +2301,6 @@
     { key: "fragment_pre_gate_enabled", label: "碎片等待前先跑预 gate", type: "bool" },
     { key: "fragment_wait_private", label: "私聊也等待碎片", type: "bool" },
     { key: "proactive_cooldown_seconds", label: "主动回复冷却", type: "number", min: 0, max: 60, step: 0.1, unit: "秒" },
-    { key: "proactive_group_judge", label: "群消息主动判定", type: "select", options: [["off", "关闭"], ["whitelist_empty", "白名单为空时"], ["all", "所有可回复的群"]] },
     { key: "duplicate_window_seconds", label: "相同消息去重", type: "number", min: 0, max: 3600, step: 1, unit: "秒" },
     { key: "gate_reply_max_age_seconds", label: "回复机会有效期", type: "number", min: 5, max: 300, step: 1, unit: "秒" },
     { key: "watermark_scope", label: "水位生效范围", type: "select", options: [["private", "仅私聊"], ["all", "私聊+群聊"]] },
@@ -2331,10 +2403,10 @@
     gate_total_timeout_seconds: { desc: "整条判定共用的时限（1–60 秒，默认 18 秒），包含文字、看图、兜底和背景检索。碎片等待和回复生成另计。慢模型需要多等时，请同时调高本项。", ex: "总时限设 60 秒，文字已用 45 秒，后续看图和兜底合计最多还剩 15 秒。" },
     fragment_wait_seconds: { desc: "明确 @、引用机器人、称呼唤醒和普通群聊都等待。普通群聊按 scene 共享，任何普通消息续发都会重置倒计时；明确呼叫按发送者独立。安静结束后整批统一判断。批次只由静默期和「每批最多消息条数」封批，不再有独立总时长上限。0关闭。", ex: "设3秒：第0秒@机器人，第2秒发「我想问」，第4秒发「怎么加点」；第7秒一起判断，只产生一次回复机会。" },
     fragment_max_messages: { desc: "每批最多合并的消息条数；达到即封批并处理，不丢弃。普通群聊整批共享，明确呼叫按发送者各自计数。配合静默等待，连续快发时理论上限约为等待秒数×条数。", ex: "设10条、等待2秒：最多约20秒内封批；第10条到达时立即处理已收到的全部内容。" },
-    fragment_pre_gate_enabled: { desc: "普通群消息在进入碎片等待前先跑一次轻量参与判定；未通过不等待、不占批次、不进入后续流程。@/称呼 explicit 直接通过。判定模型故障时放行给封批后的最终 gate。", ex: "关闭：所有普通消息先等2秒再判定；开启：明显不该接的话在等待前就被静默，省一次碎片窗口。" },
+    fragment_pre_gate_enabled: { desc: "普通群消息在进入碎片等待前先跑一次轻量参与判定；未通过不等待、不占批次、不进入后续流程。@/称呼 explicit 直接通过。预 gate 的文字判定异常或结果 unknown 时 fail-closed：不启动主模型、用户侧不回复，并向管理员告警；视觉超时仍按既有策略放行。", ex: "关闭：所有普通消息先等2秒再判定；开启：明显不该接的话在等待前就被静默，省一次碎片窗口。" },
     fragment_wait_private: { desc: "开启后私聊也按同用户续发重置碎片等待；默认关闭，与「接管私聊」独立。私聊不跑参与闸门，只受碎片/水位配置影响。", ex: "开启且等待3秒：连续私聊合并理解；关闭时私聊直接交给主模型。" },
     proactive_cooldown_seconds: { desc: "上次主动回复后，同群在这段时间内不再主动接话。0 表示关闭冷却。", ex: "设 8 秒：机器人刚主动说完，接下来 8 秒不连续抢话。" },
-    proactive_group_judge: { desc: "决定群里没 @、也没叫它名字的普通消息，要不要也送进判定。关闭：不补，只处理 @、称呼唤醒和 AstrBot 自己触发的消息。白名单为空时（默认）：没填群白名单才补，填了就不补。所有可回复的群：白名单里的群也补，名单外的群照旧只读不回。补判定要先过黑/灰/白名单和主动回复冷却，再走完整判定（去重、每小时预算、总时限、模型打分）；判为静默不会生成回复，也不会先发「我看看」这类垫场句。只影响群聊，私聊不受影响。每条通过预筛的普通群消息会调用一次判定模型，群越活跃费用越高。", ex: "保持默认：没填群白名单的群，普通聊天也会先判定再决定接不接话；填了白名单就不补。" },
+    message_lists_enabled: { desc: "打开：黑名单群不回；白名单只回名单里的群；灰名单群普通聊天不回，只有 @ 或叫名字才回；QQ 号黑/白/灰名单也按原规则生效。关闭：六份名单全部失效，所有群和私聊都可能主动回复，黑名单群被 @、黑名单 QQ 私聊也会进入正常处理。私聊是否处理仍由「过滤私聊」控制。", ex: "A 群在灰名单、B 用户在 QQ 黑名单：打开时 A 群普通聊天不回、B 私聊不回；关闭后两者都按普通消息判断。" },
     duplicate_window_seconds: { desc: "近期已回复的相同文字，在同群的这段时间里不重复回复。0 表示关闭去重。", ex: "设 60 秒：同群一分钟内再次问相同的「怎么下载」，避免重复回答。" },
     gate_reply_max_age_seconds: { desc: "自主回复从收到消息到发送的总时限。判定、看图、记忆检索、工具调用和模拟打字的耗时都会从中扣除，剩下的才是正文可用的时间。范围5-300秒，默认30秒。超期或撤回会放弃回复；新消息能否顶替旧回复，由「水位生效范围」和「水位时间」单独决定。", ex: "设300秒：判定2秒、看图4秒、生成20秒、打字3秒，正文可用时间充足。" },
     watermark_scope: { desc: "默认仅私聊。选「私聊+群聊」后，群里普通消息只能顶替普通轮次；@机器人或明确喊它名字的回复，只有新的明确呼叫才能顶替。", ex: "群里先@机器人，随后发一张没@的独立图片：旧回复继续，图片单独判断要不要回。" },
@@ -2425,6 +2497,7 @@
     reply_recall_group: {on:"群聊收到对应原消息撤回通知后，停止等待、生成及未发气泡。",off:"不因群聊原消息撤回取消本轮回复，仍受其他有效期规则约束。",setup:"回复行为 → 撤回保护；平台必须能上报撤回通知，无需额外等待参数。"},
     reply_recall_private: {on:"私聊收到对应撤回通知后，取消尚未发送的回复。",off:"私聊撤回不触发取消；群聊遵循群聊开关。",setup:"回复行为 → 撤回保护；平台必须支持私聊撤回通知。"},
     apply_to_private: {on:"私聊也做参与判断，未达条件时可能静默。",off:"私聊跳过参与判断；碎片、表达、名单与撤回仍分别控制。",setup:"称呼与私聊 → 过滤私聊；判定模型和阈值在判定参数页设置。"},
+    message_lists_enabled: {on:"黑名单群/QQ 号不回；白名单只回名单内；灰名单只有 @ 或叫名字才回。",off:"六份名单全部失效，所有群和私聊都可能主动回复，包括黑名单群被 @、黑名单 QQ 私聊。",setup:"判定参数 → 参与判断；私聊是否处理仍由「过滤私聊」单独控制。"},
     reply_fallback_enabled: {on:"已放行的主模型失败时按兜底规则重试（有回退最多5次，单模型1次）；耗尽后提醒管理员。",off:"不启用 LH 主回复兜底重试，宿主自己的回退设置仍有效。",setup:"断线恢复 → 提醒管理员 QQ；宿主回退模型和尝试次数在原生配置 → 模型设置。"},
     classifier_outage_recovery_enabled: {on:"启用文字判定故障状态、探测与恢复补读，并按通知间隔提醒管理员。",off:"不启用此恢复流程；判定失败遵循现有静默规则，兜底回复独立。",setup:"断线恢复 → 提醒管理员 QQ、提醒间隔及各模型提醒开关；判定冷却参数在判定参数页。"},
     coupling_livingemotion_enabled: {on:"在接口就绪后接入情绪、好感度及爬楼背景，遵循 LE 自身模式。",off:"LH 不接入这些能力，LE 自身仍按它的配置运行。",setup:"功能耦合 → LivingEmotion；情绪、作息、主动行为与爬楼参数到 LE 配置页设置。"},
@@ -2467,7 +2540,7 @@
     fragment_pre_gate_enabled: "开启：普通消息先判定再等待，明显不该接的话不占碎片批次；关闭则先等再判。",
     fragment_wait_private: "关闭：群聊仍等待碎片，私聊消息则不经过这段合并等待。",
     proactive_cooldown_seconds: "设 0：取消主动回复冷却，多人连续发言时机器人可能更频繁参与。",
-    proactive_group_judge: "选「所有可回复的群」：白名单里的群也会逐条判定，成本最高；只想回 @ 或省判定费，就选「关闭」。",
+    message_lists_enabled: "关闭前先确认六份名单都可以失效；否则所有群和私聊都会按普通消息判断，黑名单群被 @、黑名单 QQ 私聊也会进入处理。",
     gate_upstream_fanout_enabled: "关闭：只按优先级顺序试，前一个超时才换下一个，通常更省额度但更慢。",
     gate_upstream_try_timeout_seconds: "设 0.5 秒：切换非常激进，上游稍慢就被换掉，可能频繁选中质量较差的备用上游。",
     reply_early_ack_seconds: "设 0：完全关闭垫场句，慢请求期间群里不会有任何提示。",
@@ -2553,6 +2626,7 @@
     el("dirtyMsg").textContent = state.dirty.size ? "有 " + state.dirty.size + " 项未保存" : "";
     el("dirtyMsg").className = "msg";
     showSaveBar();
+    renderMessageListWarning();
   }
 
   function showSaveBar() {
@@ -4309,7 +4383,7 @@
       lead: "第一次用 QQ 群测试，可以先把测试群加到群白名单。其他平台跳过 QQ 名单。",
       links: [
         ["黑白灰名单", "白名单一旦填写，名单外只读不回；黑名单不读不回；灰名单平时只读，明确 @ 或称呼才可回。填完可先校验。", "messagePolicy"],
-        ["群消息主动判定", "想让测试群里没 @ 的普通消息也进入判定，选「所有可回复的群」；默认只在群白名单为空时补，关闭后只走 @、称呼唤醒等原有入口。", "rhythm", "#field-proactive_group_judge"],
+        ["名单总开关", "关掉后六份名单全部失效，所有群和私聊都可能主动回复；私聊仍受「过滤私聊」控制。", "gateFields", "#field-message_lists_enabled"],
         ["称呼、空 @ 与私聊", "填写唤醒称呼，选空 @ 的固定文案或人格回复。开启「过滤私聊」后，私聊也可能被判定为静默。", "mentions"],
       ],
     },
@@ -4449,6 +4523,9 @@
   renderIntro();
   el("introBtn").addEventListener("click", () => toggleDialog("introModal", true));
   el("introClose").addEventListener("click", () => toggleDialog("introModal", false));
+  el("policyDisableClose").addEventListener("click", () => closePolicyDisable(false));
+  el("policyDisableCancel").addEventListener("click", () => closePolicyDisable(false));
+  el("policyDisableConfirm").addEventListener("click", () => closePolicyDisable(true));
   el("introPrev").addEventListener("click", () => {
     if (introStep > 0) showIntroStep(introStep - 1);
   });
@@ -4755,6 +4832,7 @@
       }
       document.querySelectorAll("#promptInjection [data-prompt-stem]").forEach(article => article._syncPrompt?.());
       renderPolicyStatus(data.message_policy);
+      renderMessageListWarning();
       renderUnderstandingMode();
       // 轮询只更新只读状态，不重建开关控件，保留未保存草稿和当前焦点。
       renderOutageRecovery(data.outage_recovery);
@@ -4810,6 +4888,11 @@
     }
     if (!Object.keys(payload).length && !nativeDirty()) {
       el("saveMsg").textContent = "没有改动";
+      el("saveMsg").className = "msg";
+      return;
+    }
+    if (needsPolicyDisableConfirm(payload) && !await askPolicyDisableConfirm()) {
+      el("saveMsg").textContent = "已取消保存";
       el("saveMsg").className = "msg";
       return;
     }

@@ -18,14 +18,14 @@ except ImportError:
 
 try:
     from .guard_reply_health import (
-        ERROR_LABELS, FAIL_REPORT, KEY, NOT_AN_ERROR, RETRY_THEN_ROTATE,
-        ROTATE_NOW_REPORT, classify,
+        ERROR_LABELS, FAIL_REPORT, KEY, NO_REPLY_TOKEN, NOT_AN_ERROR,
+        RETRY_THEN_ROTATE, ROTATE_NOW_REPORT, classify,
     )
     from ..observability.guard_request_trace import emit
 except ImportError:
     from reply.guard_reply_health import (
-        ERROR_LABELS, FAIL_REPORT, KEY, NOT_AN_ERROR, RETRY_THEN_ROTATE,
-        ROTATE_NOW_REPORT, classify,
+        ERROR_LABELS, FAIL_REPORT, KEY, NO_REPLY_TOKEN, NOT_AN_ERROR,
+        RETRY_THEN_ROTATE, ROTATE_NOW_REPORT, classify,
     )
     from observability.guard_request_trace import emit
 
@@ -235,13 +235,29 @@ class ReplyFallback:
                  ms=round((self.clock() - started) * 1000, 2))
 
     @staticmethod
-    def failed(response):
+    def chain_visible(response):
+        chain = getattr(getattr(response, "result_chain", None), "chain", None)
+        for component in chain or ():
+            text = getattr(component, "text", None)
+            if text is None:
+                return True
+            if str(text).replace(NO_REPLY_TOKEN, "").strip():
+                return True
+        return False
+
+    def missing(self, response, event=None):
+        """一次性最终响应是否缺少可发送正文。"""
         if response is None or getattr(response, "role", "") == "err":
             return True
-        chain = getattr(getattr(response, "result_chain", None), "chain", None)
-        return not (str(getattr(response, "completion_text", "") or "").strip() or
-                    getattr(response, "tools_call_name", None) or
-                    chain)
+        text = str(getattr(response, "completion_text", "") or "").strip()
+        if (text and not getattr(response, "is_chunk", False)
+                and self.plugin._must_reply(event)
+                and NO_REPLY_TOKEN in text
+                and not self.chain_visible(response)):
+            # 闸门已明确放行时，NO_REPLY 属于可重试的“空回复”，不是正常终点。
+            return True
+        return not (text or getattr(response, "tools_call_name", None)
+                    or self.chain_visible(response))
 
     def cancel(self, event, runner, state, reason):
         if state.get("state") == "cancelled":
@@ -316,13 +332,18 @@ class ReplyFallback:
                     else:
                         if getattr(response, "is_chunk", False):
                             # 空心跳不算回复，不能靠空片段延长主模型等待。
-                            has_output = has_output or not self.failed(response)
+                            has_output = has_output or not self.missing(response, event)
                             yield response
                             continue
                         final = response
-                        if self.failed(response):
+                        if self.missing(response, event):
                             category, disposition = classify(
                                 getattr(response, "completion_text", ""))
+                            if (self.plugin._must_reply(event)
+                                    and NO_REPLY_TOKEN in str(
+                                        getattr(response, "completion_text", "") or "")):
+                                category, disposition = (
+                                    "empty_response", RETRY_THEN_ROTATE)
                             break
                         runner._sanitize_malformed_tool_calls(response)
                         valid = True
@@ -404,6 +425,11 @@ class ReplyFallback:
         row = event.get_extra(KEY)
         if row:
             row["fault"] = ("main_model", category)
+        if self.plugin._must_reply(event):
+            # 闸门已放行：不要把重试失败交给宿主的 runner error 分支，
+            # 否则后续受控回复会被原生错误清理掉。交给 on_agent_done 统一重试。
+            yield LLMResponse(role="assistant", completion_text="")
+            return
         yield final if final is not None and getattr(final, "role", "") == "err" else LLMResponse(
             role="err", completion_text="LivingHello: main model retries exhausted.")
 

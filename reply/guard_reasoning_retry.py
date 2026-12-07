@@ -1,21 +1,24 @@
-"""主模型只产出思考没有正文时，用关闭思考的模型按原请求补一次正文。"""
+"""主模型空回/仅思考时的本地重试；与 LivingEmotion 睡眠补看（catch-up）无关。"""
 from __future__ import annotations
 
 import asyncio
 import time
 
+from astrbot.api.event import MessageChain
 from astrbot.core.agent.message import TextPart
 
 try:
     from ..observability.guard_request_trace import emit
+    from .guard_reply_health import NO_REPLY_TOKEN
 except ImportError:
     from observability.guard_request_trace import emit
+    from reply.guard_reply_health import NO_REPLY_TOKEN
 
 KEY = "_livinghello_reasoning_retry"
 REQUEST_KEY = "_livinghello_provider_request"
 DEFAULT_PROVIDER = "deepseek/deepseek-flash-quiet"
 DEFAULT_TIMEOUT = 120
-# 这些原因来自「后续消息顶替」：补答仍要执行，是否投递交给原有水位/去重。
+# 这些原因来自「后续消息顶替」：空回重试仍要执行，是否投递交给原有水位/去重。
 SUPERSEDE_REASONS = {"superseded_by_new_message", "new_message"}
 
 
@@ -39,7 +42,7 @@ class ReasoningRetry:
         return max(10.0, min(300.0, value))
 
     def configured_fallback_ids(self):
-        """补答主模型失败后的后备；留空时复用 AstrBot 原生回退模型列表。"""
+        """空回重试主模型失败后的后备；留空时复用 AstrBot 原生回退模型列表。"""
         value = self.config.get("reasoning_retry_fallback_provider_id", "")
         raw = value if isinstance(value, (list, tuple)) else [value]
         ids = [str(item or "").strip() for item in raw]
@@ -64,15 +67,35 @@ class ReasoningRetry:
         return [str(item).strip() for item in value if str(item).strip()]
 
     def candidate_ids(self):
-        # 主补答模型只试一次；后备按配置顺序去重，避免同一个模型重复付费。
+        # 主重试模型只试一次；后备按配置顺序去重，避免同一个模型重复付费。
         return list(dict.fromkeys(
             item for item in [self.provider_id(), *self.configured_fallback_ids()] if item))
 
     @staticmethod
-    def needs_retry(response):
-        """只有“有思考、无正文”才补答；真正的空响应交给宿主重试。"""
+    def needs_retry(response, event=None):
+        """有思考、无正文时做空回重试；闸门已放行时空正文/NO_REPLY/错误角色也要重试。"""
+        if response is None:
+            return False
         text = str(getattr(response, "completion_text", "") or "").strip()
         reasoning = str(getattr(response, "reasoning_content", "") or "").strip()
+        tools = bool(getattr(response, "tools_call_name", None)
+                     or getattr(response, "tools_call_ids", None))
+        chain = getattr(getattr(response, "result_chain", None), "chain", None)
+        chain_visible = False
+        for component in chain or ():
+            part = getattr(component, "text", None)
+            if part is None or str(part).replace(NO_REPLY_TOKEN, "").strip():
+                chain_visible = True
+                break
+        if event is not None and event.get_extra("_livinghello_gate_authority") is True:
+            if chain_visible:
+                return False
+            if event.get_extra("_livinghello_forced_reply"):
+                return True
+            if not tools and (not text or NO_REPLY_TOKEN in text):
+                return True
+            if str(getattr(response, "role", "") or "") == "err":
+                return True
         return not text and bool(reasoning)
 
     def _provider(self, provider_id=None):
@@ -87,7 +110,7 @@ class ReasoningRetry:
         blocked = str(event.get_extra("_livinghello_delivery_blocked") or "")
         superseded = bool(event.get_extra("_livinghello_superseded")) or (
             blocked in SUPERSEDE_REASONS)
-        # 被后续消息顶替也要补答；其余阻断（撤回/策略/主动静默）不再调用模型。
+        # 被后续消息顶替也要重试；其余阻断（撤回/策略/主动静默）不再调用模型。
         if blocked and not superseded:
             return "blocked"
         if self.plugin._policy_send_reason(event):
@@ -132,7 +155,7 @@ class ReasoningRetry:
         except (AttributeError, TypeError):
             pass
 
-    async def _attempt(self, provider, payload, timeout):
+    async def _attempt(self, provider, payload, timeout, *, reject_no_reply=False):
         """返回 (正文, 思考, 失败原因, 耗时)；正文为空也按失败处理。"""
         started = time.monotonic()
         try:
@@ -146,14 +169,17 @@ class ReasoningRetry:
         reasoning = getattr(retry, "reasoning_content", None)
         if not text:
             return "", reasoning, "empty_response", elapsed
+        if reject_no_reply and NO_REPLY_TOKEN in text:
+            return "", reasoning, "no_reply", elapsed
         return text, reasoning, "", elapsed
 
     async def recover(self, event, run_context, response):
         """返回是否真的补到正文；任何异常都保留原响应，不覆盖宿主失败处理。"""
         if not self.enabled() or response is None or event.get_extra(KEY):
             return False
-        if not self.needs_retry(response):
+        if not self.needs_retry(response, event):
             return False
+        must_reply = event.get_extra("_livinghello_gate_authority") is True
         request = event.get_extra(REQUEST_KEY)
         if request is None:
             return False
@@ -185,7 +211,7 @@ class ReasoningRetry:
                 except Exception:
                     pass
             text, reasoning, failure, elapsed = await self._attempt(
-                provider, payload, self.timeout())
+                provider, payload, self.timeout(), reject_no_reply=must_reply)
             if not text:
                 attempts.append({"provider": provider_id, "status": failure or "empty_response",
                                  "ms": elapsed})
@@ -194,6 +220,13 @@ class ReasoningRetry:
                      model=provider_id, ms=elapsed)
                 continue
             response.completion_text = text
+            response.role = "assistant"
+            # 最终结果聚合器优先读 result_chain；重试正文也要能真正投递。
+            try:
+                if not getattr(response, "result_chain", None):
+                    response.result_chain = MessageChain().message(text)
+            except Exception:
+                pass
             if not getattr(response, "reasoning_content", None) and reasoning:
                 response.reasoning_content = reasoning
             self._repair_history(run_context, text)

@@ -360,6 +360,22 @@ class ReplyFallbackTests(unittest.IsolatedAsyncioTestCase):
             runner, result = await self.run_model([item])
             self.assertEqual(len(runner.calls), 1)
 
+    async def test_gate_approved_no_reply_retries_instead_of_silent(self):
+        self.event.set_extra("_livinghello_gate_authority", True)
+        runner, result = await self.run_model([
+            response("[[ASTRBOT_NO_REPLY]]"), response("真实回复")], fallback=True)
+        self.assertEqual(len(runner.calls), 2)
+        self.assertEqual([item.completion_text for item in result], ["真实回复"])
+        self.assertFalse(self.event.get_extra("_livinghello_intentional_silence"))
+        self.assertFalse(self.event.get_extra("_livinghello_delivery_blocked"))
+
+    async def test_gate_approved_exhaustion_does_not_enter_runner_error(self):
+        self.event.set_extra("_livinghello_gate_authority", True)
+        self.guard.config["reply_single_model_retries"] = 0
+        runner, result = await self.run_model([response("[[ASTRBOT_NO_REPLY]]")])
+        self.assertEqual(result[-1].role, "assistant")
+        self.assertEqual(result[-1].completion_text, "")
+
     async def test_unknown_send_is_not_replayed_or_hidden_as_silence(self):
         self.event.set_extra("_livinghello_any_send_attempted", True)
         self.event.get_extra(KEY)["failed"] = True

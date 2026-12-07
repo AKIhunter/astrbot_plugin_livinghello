@@ -514,6 +514,19 @@ class ConsolePageContractTest(unittest.TestCase):
                             for item in old_cards))
         self.assertEqual(page.count('role="tab"'), 4)
 
+    def test_message_list_switch_copy_and_disable_confirmation_are_rendered(self):
+        page = (Path(__file__).resolve().parents[1] / "pages/guard/index.html").read_text()
+        self.assertIn('label: "是否启用黑白灰名单"', page)
+        self.assertIn('id="messageListWarning"', page)
+        self.assertIn('id="policyDisableModal"', page)
+        self.assertIn("关闭后黑/白/灰名单全部失效，所有群和私聊都可能主动回复，包括黑名单群被 @、黑名单 QQ 私聊。", page)
+        self.assertIn("A 群在灰名单、B 用户在 QQ 黑名单：打开时 A 群普通聊天不回、B 私聊不回；关闭后两者都按普通消息判断。", page)
+        self.assertIn("名单总开关已关闭 · 六份名单都不生效", page)
+        self.assertIn("以后填了名单也不会生效", page)
+        self.assertIn("当前六份名单为空", page)
+        self.assertIn("私聊是否处理仍由「过滤私聊」控制", page)
+        self.assertNotIn('key: "proactive_group_judge"', page)
+
     def test_outage_panel_covers_all_states_and_preserves_draft_on_refresh(self):
         page = (Path(__file__).resolve().parents[1] / "pages/guard/index.html").read_text()
         for state in (

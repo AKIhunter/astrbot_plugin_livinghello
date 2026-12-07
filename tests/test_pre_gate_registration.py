@@ -39,6 +39,20 @@ class PreGateRegistrationTest(unittest.TestCase):
         self.assertTrue(calls, "expected the internal _register_fragments call")
         self.assertTrue(all(len(call.args) == 3 for call in calls))
 
+    def test_coalesce_message_fragments_is_registered_as_event_handler(self):
+        # 预 gate 静默/异常都要靠这个处理器在封批前 stop_event；
+        # 漏注册会让预判静默失效，主模型仍会启动。
+        node = _function("coalesce_message_fragments")
+        decorators = [ast.unparse(item) for item in node.decorator_list]
+        self.assertTrue(
+            any("event_message_type" in item for item in decorators),
+            "coalesce_message_fragments must be registered as an event handler",
+        )
+        self.assertTrue(
+            any("maxsize - 110" in item for item in decorators),
+            "coalesce_message_fragments keeps the documented maxsize - 110 priority",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

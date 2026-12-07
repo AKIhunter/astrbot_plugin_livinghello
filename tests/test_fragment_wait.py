@@ -275,6 +275,49 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(event.stopped)
         self.assertEqual(len(provider.prompts), 1)
 
+    async def test_fragment_batch_yields_one_request_and_one_judgement(self):
+        provider = SequenceProvider(output())
+        self.guard.context.provider = provider
+        self.guard.config.update(fragment_pre_gate_enabled=True, fragment_wait_seconds=3)
+        first = FragmentEvent("第一段", mid="1")
+        second = FragmentEvent("第二段", mid="2")
+        await self.guard.observe_message_fragments(first)
+        await self.guard.observe_message_fragments(second)
+        await self.guard.prepare_reply_delivery(second)
+        requests = await self.finish(second)
+        self.assertEqual(len(requests), 1)
+        await self.judge(second)
+        self.assertFalse(second.stopped)
+        self.assertEqual(len(provider.prompts), 1)
+
+    async def test_silent_message_stays_in_context_for_next_judgement(self):
+        provider = SequenceProvider(
+            output("silent", 20, True, "others_talking"), output())
+        self.guard.context.provider = provider
+        self.guard.config.update(fragment_pre_gate_enabled=True, fragment_wait_seconds=3)
+        first = FragmentEvent("A_SILENT_CONTEXT", sender="alice", mid="a")
+        await self.guard.observe_message_fragments(first)
+        self.assertIsNone(first.get_extra("_livinghello_fragment_ticket"))
+        self.assertEqual(first.get_extra("_livinghello_pre_gate"), "silence")
+        self.assertEqual(await self.finish(first), [])
+        self.assertTrue(first.stopped)
+        rows = self.guard.recent_messages[self.guard._group_key(first)]
+        self.assertTrue(any("A_SILENT_CONTEXT" in row for _, row in rows))
+
+        second = FragmentEvent("B_NEW_QUESTION", sender="bob", mid="b")
+        await self.guard.observe_message_fragments(second)
+        self.assertIsNotNone(second.get_extra("_livinghello_fragment_ticket"))
+        await self.guard.prepare_reply_delivery(second)
+        await self.finish(second)
+        req = await self.judge(second)
+        self.assertFalse(second.stopped)
+        # B 的闸门 prompt 和主模型注入都应包含 A；A 不应再次进入回复流程。
+        self.assertIn("A_SILENT_CONTEXT", provider.prompts[1])
+        joined = "\n".join(getattr(part, "text", "") for part in req.extra_user_content_parts)
+        self.assertIn("A_SILENT_CONTEXT", joined)
+        self.assertEqual(len(provider.prompts), 2)
+        self.assertIsNone(first.get_extra("_livinghello_fragment_ticket"))
+
     async def test_pre_gate_reply_enters_wait_then_no_second_decision(self):
         # 只给一次输出：若封批后再次 engine.decide，SequenceProvider 会耗尽并报错。
         provider = SequenceProvider(output())

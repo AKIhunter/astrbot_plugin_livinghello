@@ -27,12 +27,17 @@ else:
     from event_compat import ensure_cron_marker, set_extra as set_compat_extra
 
 if __package__:  # 作为插件包加载时走相对导入
-    from .gate.guard_message_policy import MessagePolicy, event_source, HISTORY_CONTRACT
+    from .gate.guard_message_policy import (
+        FIELDS, MessagePolicy, event_source, HISTORY_CONTRACT,
+    )
     from .gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from .images.guard_image_cache import ImageObservationCache
     from .images.guard_media import image_target
     from .reply.guard_reply_delivery import OWNER_KEY, ReplyDelivery
-    from .reply.guard_reply_health import ReplyHealth, safe_excerpt, tool_result_delivered, report_model_fault
+    from .reply.guard_reply_health import (
+        NO_REPLY_TOKEN, ReplyHealth, safe_excerpt, tool_result_delivered,
+        report_model_fault,
+    )
     from .reply.guard_reply_fallback import ReplyFallback, find_current_runner
     from .reply.guard_reply_merge import remove_tool_step_texts
     from .reply.guard_turn_state import TurnRecord
@@ -82,12 +87,17 @@ if __package__:  # 作为插件包加载时走相对导入
     from .observability.guard_request_trace import RequestTrace, emit, touch
     from .observability.guard_diagnostics import record_boundary
 else:  # 单文件调试兜底
-    from gate.guard_message_policy import MessagePolicy, event_source, HISTORY_CONTRACT
+    from gate.guard_message_policy import (
+        FIELDS, MessagePolicy, event_source, HISTORY_CONTRACT,
+    )
     from gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from images.guard_image_cache import ImageObservationCache
     from images.guard_media import image_target
     from reply.guard_reply_delivery import OWNER_KEY, ReplyDelivery
-    from reply.guard_reply_health import ReplyHealth, safe_excerpt, tool_result_delivered, report_model_fault
+    from reply.guard_reply_health import (
+        NO_REPLY_TOKEN, ReplyHealth, safe_excerpt, tool_result_delivered,
+        report_model_fault,
+    )
     from reply.guard_reply_fallback import ReplyFallback, find_current_runner
     from reply.guard_reply_merge import remove_tool_step_texts
     from reply.guard_turn_state import TurnRecord
@@ -138,8 +148,8 @@ else:  # 单文件调试兜底
     from observability.guard_diagnostics import record_boundary
 
 
-NO_REPLY_TOKEN = "[[ASTRBOT_NO_REPLY]]"
 MEANINGFUL_TEXT_RE = re.compile(r"[\w\u4e00-\u9fff]")
+FORCED_REPLY_TEXT = "这轮我这边没生成出可靠回复，先不编，稍后再聊。"
 PLUGIN_NAME = "astrbot_plugin_LivingHello"
 BOT_LINE_PREFIX = "[我]: "
 RECOVERY_CONTRACT = "livinghello.classifier-recovery.v1"
@@ -180,6 +190,8 @@ class Main(Star):
         super().__init__(context)
         self.config = config if config is not None else {}
         self.message_policy = MessagePolicy(self.config)
+        self._message_list_warning_signature = None
+        self._warn_disabled_message_lists(self.message_policy)
         self.recent_messages: dict[str, deque[tuple[float, str]]] = defaultdict(
             lambda: deque(maxlen=30)
         )
@@ -252,7 +264,36 @@ class Main(Star):
         self.message_policy.refresh(self.config)
         if old != self.message_policy.revision:
             self._invalidate_message_policy_materials()
+        self._warn_disabled_message_lists(self.message_policy)
         return self.message_policy
+
+    def _warn_disabled_message_lists(self, policy):
+        """名单总开关关闭但仍有名单时，每次配置状态变化只提醒一次。"""
+        try:
+            if getattr(policy, "lists_enabled", True):
+                self._message_list_warning_signature = None
+                return
+            counts = {key: len(policy.values.get(key, ())) for key in FIELDS}
+            signature = (policy.revision, tuple(counts.items()))
+            if signature == getattr(self, "_message_list_warning_signature", None):
+                return
+            self._message_list_warning_signature = signature
+            if not any(counts.values()):
+                return
+            self.logger.warning(
+                "[LivingHello] 黑白灰名单开关已关闭，但名单非空"
+                "（QQ黑=%d、群黑=%d、QQ白=%d、群白=%d、QQ灰=%d、群灰=%d）。"
+                "关闭后所有群和私聊都可能主动回复，包括黑名单群被 @、"
+                "黑名单 QQ 私聊；私聊是否处理仍由 apply_to_private 控制。",
+                counts["message_blacklist_qq"],
+                counts["message_blacklist_groups"],
+                counts["message_whitelist_qq"],
+                counts["message_whitelist_groups"],
+                counts["message_graylist_qq"],
+                counts["message_graylist_groups"],
+            )
+        except Exception:
+            pass
 
     def _invalidate_message_policy_materials(self):
         # 旧摘要/图片和已认领的碎片可能含后来屏蔽的作者；保守取消待发批次。
@@ -1703,6 +1744,9 @@ class Main(Star):
         service = self._trace(event)
         self._reply_health().watch(event, expected=True)
         runner = find_current_runner(run_context)
+        if runner is not None:
+            # on_agent_done 时 step 栈帧已结束；留一个引用给受控回复兜底。
+            event.set_extra("_livinghello_agent_runner", runner)
         self._history_view().bind(event, runner)
         output = self._turn_output()
         bind_output = output.watch(event, runner, run_context)
@@ -1769,8 +1813,13 @@ class Main(Star):
             # 失败/已阻断/已顶替的轮次不再需要被顶替；正常完成要留到发送确认。
             self._clear_reply_turn(event)
         service = self._trace(event)
-        # 只回思考不回正文时先补一次，再按补答后的响应判定送达。
+        # 只回思考不回正文时先做一次空回重试，再按重试后的响应判定送达。
         await self._reasoning_retry().recover(event, run_context, response)
+        if (self._must_reply(event) and not self._visible_reply(response)
+                and not self._forced_reply_blocked(event)):
+            # 闸门已放行但空回重试仍拿不到正文：给出受控失败短回复，
+            # 不能无声结束；撤回/策略/已顶替/工具已送达时仍以原阻断为准。
+            self._apply_forced_reply(event, run_context, response)
         self._reply_health().model_done(event, response)
         health_row = event.get_extra("_livinghello_reply_health") or {}
         if health_row.get("model_done") and not health_row.get("fault"):
@@ -1803,6 +1852,96 @@ class Main(Star):
             else:
                 emit(event, "tools", "uncollected", reason="tool_listener_unverified")
         self._release_scene_send_lock(event)
+
+    @staticmethod
+    def _chain_visible(response) -> bool:
+        """结果链里是否有正文/媒体；只包含 NO_REPLY 文本的链不算可见回复。"""
+        chain = getattr(getattr(response, "result_chain", None), "chain", None)
+        if not chain:
+            return False
+        for component in chain:
+            text = getattr(component, "text", None)
+            if text is None:
+                return True  # 图片/At/引用等非文本组件
+            if str(text).replace(NO_REPLY_TOKEN, "").strip():
+                return True
+        return False
+
+    @staticmethod
+    def _visible_reply(response) -> bool:
+        """主模型最终响应里是否有可发送内容；错误角色和 NO_REPLY 都不算。"""
+        if response is None or str(getattr(response, "role", "") or "") == "err":
+            return False
+        if getattr(response, "tools_call_name", None) or getattr(response, "tools_call_ids", None):
+            return False
+        if Main._chain_visible(response):
+            return True
+        text = str(getattr(response, "completion_text", "") or "").strip()
+        return bool(text) and NO_REPLY_TOKEN not in text
+
+    def _forced_reply_blocked(self, event: AstrMessageEvent) -> bool:
+        """受控短回复不能越过撤回、策略、顶替和已送达保护。"""
+        if event.get_extra("_livinghello_forced_reply") == "controlled_failure":
+            return True
+        if self._delivery().recalled(event):
+            return True
+        if event.get_extra("_livinghello_delivery_blocked"):
+            return True
+        if event.get_extra("_livinghello_intentional_silence"):
+            return True
+        if event.get_extra("_livinghello_superseded"):
+            return True
+        if event.get_extra("_livinghello_any_send_attempted"):
+            return True
+        try:
+            if self._policy_send_reason(event):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _apply_forced_reply(self, event: AstrMessageEvent, run_context, response) -> bool:
+        """闸门已放行却仍无可见正文时，写入受控失败短回复并留下证据。"""
+        text = FORCED_REPLY_TEXT
+        if response is None:
+            runner = (event.get_extra("_livinghello_agent_runner")
+                      or event.get_extra("_livinghello_turn_output_runner"))
+            if runner is None or not hasattr(runner, "final_llm_resp"):
+                event.set_extra("_livinghello_forced_reply", "unattached")
+                emit(event, "main_model", "failed", calls=0,
+                     reason="forced_reply_without_response")
+                self.logger.warning(
+                    "[LivingHello] 闸门已放行但主模型无最终响应，且无法挂接受控回复。")
+                return False
+            response = LLMResponse(role="assistant", completion_text=text)
+            runner.final_llm_resp = response
+        else:
+            response.role = "assistant"
+            response.completion_text = text
+            for name in ("tools_call_name", "tools_call_ids",
+                         "tools_call_args", "tools_call_extra_content"):
+                value = getattr(response, name, None)
+                if isinstance(value, (list, dict)):
+                    value.clear()
+            result_chain = getattr(response, "result_chain", None)
+            chain = getattr(result_chain, "chain", None)
+            if isinstance(chain, list):
+                chain.clear()
+        # 最终结果聚合器优先读 result_chain；受控短回复也必须能真正投递。
+        try:
+            response.result_chain = MessageChain().message(text)
+        except Exception:
+            pass
+        try:
+            ReasoningRetry._repair_history(run_context, text)
+        except Exception:
+            pass
+        event.set_extra("_livinghello_forced_reply", "controlled_failure")
+        emit(event, "main_model", "success", calls=0,
+             reason="controlled_failure_reply")
+        self.logger.warning(
+            "[LivingHello] 闸门已放行但主模型仍无可见正文，已发送受控失败短回复。")
+        return True
 
     def _early_ack_seconds(self) -> float:
         """主模型超过多久还没出结果就先垫一句；0 表示关闭。"""
@@ -2145,12 +2284,22 @@ class Main(Star):
                     layer=str(decision.stage or ""),
                     error_type=str(last.get("error_type") or decision.reason
                                    or decision.failure_category or ""),
-                    error_message=str(decision.failure_category or decision.reason or ""))
-        except Exception:
+                    error_message=str(decision.failure_category or decision.reason or "")
+                    + "；闸门异常，主模型未启动，用户侧不回复",
+                    force=True, include_sender=True,
+                    title="【LivingHello】闸门异常")
+        except Exception as exc:
+            failure = classify_classifier_failure(exception=exc)
+            category = failure.category if failure is not None else "model_execution_error"
             event.set_extra("_livinghello_pre_gate", "error")
-            return True
+            event.set_extra("_livinghello_pre_gate_error", category)
+            event.set_extra("_livinghello_gate_failure_stage", "pre_gate_exception")
+            return False
         event.set_extra("_livinghello_pre_gate_decision", decision)
-        event.set_extra("_livinghello_pre_gate", decision.action)
+        event.set_extra(
+            "_livinghello_pre_gate",
+            "error" if decision.source == "error" else decision.action,
+        )
         # 记录预 gate 的上下文规模、模型调用次数与耗时，便于对比单次判定成本。
         prompt_chars = len(getattr(decision, "context", "") or "")
         cost = {
@@ -2164,16 +2313,22 @@ class Main(Star):
             "image_cache_hits": int(getattr(decision, "image_cache_hits", 0) or 0),
         }
         event.set_extra("_livinghello_pre_gate_cost", cost)
-        emit(event, "pre_gate", "success" if decision.action == "reply" else "silent",
-             reason=decision.reason or "", **cost)
-        if decision.action == "reply":
-            return True
+        status = ("error" if decision.source == "error"
+                  else "success" if decision.action == "reply" else "silent")
+        emit(event, "pre_gate", status, reason=decision.reason or "", **cost)
         if decision.source == "error":
-            # 预 gate 故障不直接静默；沿用放行决策进入主模型，不再二次判定。
+            # 闸门异常/无法判断时不再把“回不回”交给主模型：fail-closed，
+            # 由 coalesce 收口为静默并通知管理员。
+            category = decision.failure_category or decision.reason or "model_error"
+            event.set_extra("_livinghello_pre_gate_error", category)
+            event.set_extra("_livinghello_gate_failure_stage", "pre_gate")
+            return False
+        if decision.action == "reply":
             return True
         event.set_extra("_livinghello_pre_gate_silent", decision.reason or "pre_gate_silent")
         return False
 
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=maxsize - 110)
     async def coalesce_message_fragments(self, event: AstrMessageEvent):
         """配套插件的原消息归档之后、作息/爬楼之前，认领本批唯一回复机会。"""
         if self._is_onebot_poke(event):
@@ -2181,6 +2336,18 @@ class Main(Star):
         touch(event, "fragments")
         ticket = event.get_extra("_livinghello_fragment_ticket")
         if event.get_extra("_livinghello_fragments") is not None:
+            return
+        if event.get_extra("_livinghello_llm_requested"):
+            # 宿主已经为本事件发起过主模型请求：封批等待结束后不再补发，
+            # 否则 4.30.2 会出现同一消息两次回复。
+            emit(event, "fragments", "skipped", reason="request_already_started")
+            return
+        pre_gate_error = event.get_extra("_livinghello_pre_gate_error")
+        if pre_gate_error and ticket is None:
+            self._alert_gate_failure(event, str(pre_gate_error), stage="pre_gate")
+            self._trace().finish(event, "failed", str(pre_gate_error))
+            self._note_gate_skip(event, "pre_gate_error")
+            event.stop_event()
             return
         pre_gate_silent = event.get_extra("_livinghello_pre_gate_silent")
         if pre_gate_silent and ticket is None:
@@ -2240,7 +2407,7 @@ class Main(Star):
 
     def _proactive_group_judge(self) -> str:
         engine = getattr(self, "engine", None)
-        return engine.proactive_group_judge() if engine is not None else "whitelist_empty"
+        return engine.proactive_group_judge() if engine is not None else "all"
 
     def _note_emotion_block(self, event, reason) -> None:
         """被 LivingEmotion 的作息/情绪状态判为「这会儿不该说话」时留一条记录。
@@ -2308,8 +2475,11 @@ class Main(Star):
         policy = self._event_policy(event)
         if not policy["read_allowed"] or not policy["reply_allowed"]:
             return "policy_" + str(policy.get("reason") or "denied")
-        if judge == "whitelist_empty" and self._policy().values["message_whitelist_groups"]:
-            return "whitelist_configured"
+        if judge == "whitelist_empty":
+            message_policy = self._policy()
+            if (message_policy.lists_enabled
+                    and message_policy.values["message_whitelist_groups"]):
+                return "whitelist_configured"
         now = time.monotonic()
         group_key = self._group_key(event)
         cooldown = max(0.0, float(self.config.get("proactive_cooldown_seconds", 8)))
@@ -2663,6 +2833,63 @@ class Main(Star):
         except Exception:
             pass
 
+    @staticmethod
+    def _must_reply(event: AstrMessageEvent) -> bool:
+        """闸门已明确放行或确定回复入口标记为 True；主模型不得再决定静默。"""
+        return event.get_extra("_livinghello_gate_authority") is True
+
+
+
+    def _alert_gate_failure(self, event: AstrMessageEvent, reason, *, stage="") -> None:
+        """闸门异常/无法判断：用户侧不回复，留痕并私聊管理员。
+
+        复用 ReplyHealth 的模型告警通道与持久化限频；force 只跳过监听开关，
+        管理员列表、平台校验和 600 秒去重仍然生效。
+        """
+        category = str(reason or "gate_error")
+        try:
+            self._note_gate_skip(event, "gate_error_" + category)
+        except Exception:
+            pass
+        try:
+            self.engine.log.add({
+                "ts": int(time.time()),
+                "gid": str(self._group_key(event)),
+                "mode": self._gate_mode(),
+                "src": "gate_error",
+                "action": "silence",
+                "reason": category,
+                "score": 0,
+                "th": self.engine.threshold(),
+                "gen_skipped": True,
+                "failure_stage": str(stage or ""),
+                **{key: value for key, value in self._message_meta(event).items()
+                   if key in {"session_id", "session_type", "group_id", "private_qq"}},
+                **self._trace().identity(event),
+            })
+        except Exception:
+            pass
+        try:
+            health = self._reply_health()
+            spawn = getattr(health, "spawn", None)
+            fault = getattr(health, "model_fault", None)
+            if callable(spawn) and callable(fault):
+                vision = stage == "vision"
+                spawn(fault(
+                    "vision" if vision else "classifier",
+                    category, event=event,
+                    provider_id=str(self.engine.provider_id() or ""),
+                    model=str(self.engine.provider_label() or ""),
+                    layer="vision" if vision else "classifier",
+                    error_type=category,
+                    error_message=("闸门异常，主模型未启动，用户侧不回复"
+                                   + (f"（阶段：{stage}）" if stage else "")),
+                    force=True, include_sender=True,
+                    title="【LivingHello】闸门异常",
+                ))
+        except Exception:
+            pass
+
     @filter.on_llm_request(priority=10_000)
     async def guard_llm_request(
         self,
@@ -2671,6 +2898,9 @@ class Main(Star):
     ) -> None:
         if self._is_onebot_poke(event):
             return
+        # 宿主 4.30.2 可能在封批等待期间先自行发起主模型请求；标记后，
+        # coalesce 不再补发第二个请求，避免同一事件重复回复。
+        event.set_extra("_livinghello_llm_requested", True)
         self._note_gate_skip(event, "entered")
         policy = self._event_policy(event)
         if not policy["reply_allowed"] or self._policy_send_reason(event):
@@ -2681,6 +2911,8 @@ class Main(Star):
         if event.get_extra("_livinghello_material_revision") is None:
             event.set_extra("_livinghello_material_revision", policy["revision"])
         event.set_extra("_livinghello_policy_send_check", lambda: self._policy_send_reason(event))
+        # 空回重试/后续钩子需要原请求；以前只在测试里手工注入，线上空回重试因此拿不到 payload。
+        event.set_extra("_livinghello_provider_request", req)
         self._trace(event)
         self._inject_receipt_context(event, req)
         # 闸门尚未放行时，正常静默不应被当成主模型失败。
@@ -2937,16 +3169,13 @@ class Main(Star):
         pre_decision = event.get_extra("_livinghello_pre_gate_decision")
         if pre_decision is not None:
             # 参与闸门只判一次：预 gate 已决定“回不回”，封批后直接沿用。
-            # 预 gate 自身异常时按放行处理，不再调用 engine.decide 二次判定。
-            if getattr(pre_decision, "action", "") == "reply":
-                decision = pre_decision
-            else:
-                decision = Decision(
-                    threshold=self.engine.threshold(),
-                    action="reply",
-                    reason="pre_gate_error",
-                    source="rule",
-                )
+            # 静默或异常都不得改写成“放行”，否则等于让主模型重新决定。
+            decision = pre_decision
+            if getattr(decision, "source", "") == "error":
+                category = (getattr(decision, "failure_category", "")
+                            or getattr(decision, "reason", "") or "gate_error")
+                event.set_extra("_livinghello_gate_error", category)
+                event.set_extra("_livinghello_gate_failure_stage", "pre_gate")
         else:
             if image_snapshot and scope and self.engine.image_cache_ttl():
                 try:
@@ -2999,6 +3228,9 @@ class Main(Star):
                 decision = replace(decision, action="silence", reason=stale_reason)
             elif decision.action == "reply" and self._context_advanced(event, group_key):
                 event.set_extra("_livinghello_context_advanced", True)
+        if decision.action == "reply" and decision.source != "error":
+            # 闸门明确放行（含 continuation）：主模型不得再用 NO_REPLY 决定静默。
+            event.set_extra("_livinghello_gate_authority", True)
         if decision.action == "reply":
             self._register_turn(event)
         if mode == "shadow":
@@ -3033,6 +3265,13 @@ class Main(Star):
 
         if mode == "enforce" and decision.action == "silence":
             # 关键：判完就拦。不拦的话主模型会完整生成一遍再被丢掉。
+            if decision.source == "error":
+                # 闸门异常/无法判断：主模型不启动，只给管理员告警。
+                self._alert_gate_failure(
+                    event,
+                    decision.failure_category or decision.reason or "gate_error",
+                    stage=event.get_extra("_livinghello_gate_failure_stage") or "gate",
+                )
             if event.get_extra("_livinghello_proactive", False):
                 self.proactive_inflight_until.pop(group_key, None)
             self.engine.note_generation_skipped()
@@ -3103,16 +3342,26 @@ class Main(Star):
                          + "\n</livinghello_memory>").mark_as_temp()
             )
             event.set_extra("_livinghello_memory_reused", True)
-        req.extra_user_content_parts.append(
-            TextPart(text=(
+        if self._must_reply(event):
+            # 闸门已明确放行：主模型不再拥有“回不回”的决定权。
+            instruction = (
+                ("这是同一用户明确呼叫后的完整输入，请按整批内容直接回复。"
+                 if explicit else
+                 "这是普通自主参与机会，闸门已明确放行本轮参与，请结合最近群聊直接回复。")
+                + "不要代替群友说话、重复已有答案或在话题结束后附和。"
+                "本轮必须给出可见回复，禁止返回[[ASTRBOT_NO_REPLY]]。"
+                "若缺少可核实的关键背景或外部事实，不要编造；"
+                "可以简短说明不确定，或只回应能确认的部分。"
+            )
+        else:
+            instruction = (
                 ("这是同一用户明确呼叫后的完整输入，请按整批内容确认是否仍需要回应。"
                  if explicit else "这是普通自主参与机会，请先结合最近群聊确认交流对象和话题仍需要回应。")
-                +
-                "不要代替群友说话、重复已有答案或在话题结束后附和。"
+                + "不要代替群友说话、重复已有答案或在话题结束后附和。"
                 "若仍缺少关键背景，或无法核实需要的历史/外部事实，不要编造，"
                 "只返回[[ASTRBOT_NO_REPLY]]。"
-            )).mark_as_temp()
-        )
+            )
+        req.extra_user_content_parts.append(TextPart(text=instruction).mark_as_temp())
         if reply_context_lines and decision.action != "reply":
             req.extra_user_content_parts.append(
                 TextPart(
@@ -3267,7 +3516,10 @@ class Main(Star):
                 event=event, provider_id=provider_id, model=model_name,
                 layer=str(decision.stage or "vision"),
                 error_type=str(last.get("error_type") or decision.reason or decision.failure_category or ""),
-                error_message=str(decision.failure_category or decision.reason or ""))
+                error_message=str(decision.failure_category or decision.reason or "")
+                + "；闸门异常，主模型未启动，用户侧不回复",
+                force=True, include_sender=True,
+                title="【LivingHello】闸门异常")
         if decision.source != "error" or decision.stage != "text":
             return None
         failure = classify_classifier_failure(
@@ -3282,7 +3534,10 @@ class Main(Star):
             event=event, provider_id=provider_id, model=model_name,
             layer=str(decision.stage or "classifier"),
             error_type=str(last.get("error_type") or decision.reason or decision.failure_category or ""),
-            error_message=str(decision.failure_category or decision.reason or ""))
+            error_message=str(decision.failure_category or decision.reason or "")
+            + "；闸门异常，主模型未启动，用户侧不回复",
+            force=True, include_sender=True,
+            title="【LivingHello】闸门异常")
 
         outage = self._outage()
         if failure is None or not outage.enabled:
@@ -3579,6 +3834,7 @@ class Main(Star):
         if not self._applies_to_event(event):
             return
 
+        must_reply = self._must_reply(event)
         group_key = str(
             event.get_extra("_livinghello_group_key", self._group_key(event))
         )
@@ -3594,6 +3850,12 @@ class Main(Star):
             self.proactive_inflight_until.pop(group_key, None)
 
         if response is None:
+            if must_reply:
+                event.set_extra("_livinghello_forced_reply", "missing_response")
+            return
+        if getattr(response, "role", "") == "err":
+            if must_reply:
+                event.set_extra("_livinghello_forced_reply", "error_response")
             return
 
         if self._judged_event(event) and self._gate_mode() == "enforce":
@@ -3607,7 +3869,32 @@ class Main(Star):
                 event.set_extra("_livinghello_context_advanced", True)
 
         text = (response.completion_text or "").strip()
-        if NO_REPLY_TOKEN in text:
+        has_tools = bool(getattr(response, "tools_call_name", None)
+                         or getattr(response, "tools_call_ids", None))
+        chain_visible = self._chain_visible(response)
+        if (NO_REPLY_TOKEN in text and not has_tools
+                and not getattr(response, "is_chunk", False)):
+            if must_reply and not chain_visible:
+                # 闸门已明确放行：NO_REPLY 不再算正常静默，清掉标签后交给
+                # ReplyFallback/ReasoningRetry 重试；都失败再由受控短回复兜底。
+                self._clear_llm_response(response)
+                event.set_extra("_livinghello_forced_reply", "no_reply")
+                emit(event, "main_model", "failed", calls=0,
+                     reason="no_reply_after_gate_pass")
+                self.logger.warning(
+                    "[LivingHello] 闸门已放行但主模型返回 NO_REPLY，转空回重试/受控回复。")
+                return
+            if must_reply and chain_visible:
+                # 媒体回复里混了 NO_REPLY：只去掉标签，保留可见媒体。
+                response.completion_text = text.replace(NO_REPLY_TOKEN, "").strip()
+                for component in getattr(response.result_chain, "chain", ()):
+                    if isinstance(getattr(component, "text", None), str):
+                        component.text = component.text.replace(
+                            NO_REPLY_TOKEN, "").strip()
+                event.set_extra("_livinghello_forced_reply", "no_reply_stripped")
+                emit(event, "main_model", "success", calls=0,
+                     reason="no_reply_stripped_with_chain")
+                return
             self._clear_llm_response(response)
             event.set_extra("_livinghello_intentional_silence", "no_reply")
             if is_proactive and self._gate_mode() == "enforce":
@@ -3619,6 +3906,11 @@ class Main(Star):
             return
 
         if not text:
+            if (must_reply and not has_tools and not chain_visible
+                    and not getattr(response, "is_chunk", False)):
+                event.set_extra("_livinghello_forced_reply", "empty_body")
+                emit(event, "main_model", "failed", calls=0,
+                     reason="empty_reply_after_gate_pass")
             return
 
         # 生成成功不代表发送成功。发言、冷却与去重移到after_message_sent记录。
@@ -3969,6 +4261,8 @@ class Main(Star):
         self._trace().judged_input(event, meta)
         # 直通同样要生成回复，主模型慢时也要能给一句垫场。
         event.set_extra("_livinghello_bypass_reply", True)
+        # @/唤醒/私聊/灰名单显式是确定回复入口，主模型同样不得用 NO_REPLY 决定静默。
+        event.set_extra("_livinghello_gate_authority", True)
         self._arm_early_ack(event)
         observation_rules = list(event.get_extra("_livinghello_observation_rules", []) or [])
         chat_data = {"recent_messages_old_to_new": [], "current_message": meta}

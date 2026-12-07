@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.30.2-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.26-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.27-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -114,6 +114,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.27** makes gate failures fail-closed: no main-model call, no user reply, and an administrator alert; an allowed turn must produce a visible reply; silent messages remain in context. The blacklist/whitelist/graylist switch now covers both groups and QQ IDs, and private chat follows the same ordinary-message path when disabled; the three user-facing proactive-judge modes are removed. See the [changelog](CHANGELOG.md).
 
 **2.11.26** adds explicit v2 handoff for image failures: 451/`content_safety` is classified as `policy_rejected` without five same-prompt retries; cancellation/reload persists a pending handoff and retries it on startup. See the [changelog](CHANGELOG.md).
 

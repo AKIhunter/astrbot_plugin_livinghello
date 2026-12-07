@@ -68,6 +68,10 @@
     gate_hourly_budget: 120,
     gate_vision_hourly_budget: 20,
     gate_total_timeout_seconds: 18,
+    message_lists_enabled: true,
+    message_blacklist_groups: [],
+    message_whitelist_groups: [],
+    message_graylist_groups: [],
     fragment_wait_seconds: 3,
     fragment_max_messages: 10,
     fragment_pre_gate_enabled: true,
@@ -110,6 +114,14 @@
   if (query.get("admin")) {
     config.outage_notify_admin_qq = query.get("admin").split(",").filter(Boolean);
   }
+  if (query.get("policy") === "black") {
+    config.message_blacklist_groups = ["10001"];
+  }
+  if (query.get("policy") === "black_off") {
+    config.message_lists_enabled = false;
+    config.message_blacklist_groups = ["10001"];
+  }
+  if (query.get("private") === "0") config.apply_to_private = false;
 
   const structuredDecision = {
     ts: 1793949000,
@@ -256,7 +268,10 @@
           connected: ready, reason: ready ? "" : "插件未接入",
         }])) },
       message_policy: {
-        revision: "fixture-policy-1", healthy: true, whitelist_active: false,
+        revision: "fixture-policy-1", healthy: true,
+        lists_enabled: config.message_lists_enabled !== false,
+        whitelist_active: Boolean(config.message_whitelist_qq?.length
+          || config.message_whitelist_groups?.length),
         companion: { active: false, supported: true },
       },
       schema: {},

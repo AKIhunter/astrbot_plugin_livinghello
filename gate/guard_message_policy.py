@@ -103,6 +103,7 @@ class MessagePolicy:
         self.errors = []
         self.healthy = False
         self.has_snapshot = False
+        self.lists_enabled = True
         self.counters = Counter()
         self.refresh(config)
 
@@ -115,6 +116,12 @@ class MessagePolicy:
         self.errors = []
 
     def refresh(self, config):
+        # 新键覆盖全部黑白灰名单；兼容上一版分支里的旧键。
+        if "message_lists_enabled" in config:
+            enabled = config.get("message_lists_enabled", True)
+        else:
+            enabled = config.get("group_message_lists_enabled", True)
+        self.lists_enabled = enabled is not False
         validation = validate_policy_config(config)
         if validation["valid"]:
             if validation["revision"] != self.revision or not self.healthy:
@@ -127,16 +134,29 @@ class MessagePolicy:
 
     @property
     def active(self):
-        return any(self.values.values()) or not self.has_snapshot
+        if not self.lists_enabled:
+            return False
+        if not self.has_snapshot:
+            return True
+        return any(self.values.values())
 
     @property
     def black_active(self):
-        return bool(self.values["message_blacklist_qq"] or self.values["message_blacklist_groups"]) or not self.has_snapshot
+        if not self.lists_enabled:
+            return False
+        if not self.has_snapshot:
+            return True
+        black = ("message_blacklist_qq", "message_blacklist_groups")
+        return any(self.values[key] for key in black)
 
     def snapshot(self):
         return {"contract": CONTRACT, "revision": self.revision, "healthy": self.healthy,
                 "active": self.active,
-                "whitelist_active": bool(self.values["message_whitelist_qq"] or self.values["message_whitelist_groups"]),
+                "lists_enabled": self.lists_enabled,
+                "whitelist_active": bool(
+                    self.values["message_whitelist_qq"]
+                    or self.values["message_whitelist_groups"]
+                ),
                 "normalized_values": {key: list(value) for key, value in self.values.items()},
                 "counts": {key: len(value) for key, value in self.values.items()},
                 "errors": self.errors, "blocked_counts": dict(self.counters)}
@@ -157,7 +177,7 @@ class MessagePolicy:
         sender, group = normalize_id(sender_id), normalize_id(group_id)
         if session_kind not in {"group", "private"} or (session_kind == "group" and not group):
             return {**base, "read_allowed": False, "reply_allowed": False, "reason": "source_unknown"}
-        # QQ 黑名单保持现状（不读不回），本次不纳入改动。
+        # QQ 黑名单保持现状（不读不回）。
         if sender in self.values["message_blacklist_qq"]:
             return {**base, "read_allowed": False, "reply_allowed": False,
                     "proactive_allowed": False, "memory_allowed": False,

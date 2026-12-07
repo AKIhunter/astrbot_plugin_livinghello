@@ -89,6 +89,36 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.event.stopped)
         self.guard.engine.decide.assert_not_awaited()
 
+    async def test_sleep_block_records_message_and_wake_preserves_catchup(self):
+        self.guard.config.update(fragment_wait_seconds=3, fragment_pre_gate_enabled=False)
+        self.api.get_availability.return_value["available"] = False
+        sleep_event = Event()
+        sleep_event.is_at_or_wake_command = False
+        sleep_event.message_str = "SLEEP_QUEUED_MESSAGE"
+        sleep_event.extra["livingemotion:context"] = scope(sleep_event)
+        await self.guard.observe_message_fragments(sleep_event)
+        self.assertEqual([
+            item async for item in self.guard.apply_hard_group_rules(sleep_event)
+        ], [])
+        await self.guard.guard_llm_request(sleep_event, self.req)
+        self.assertTrue(sleep_event.stopped)
+        self.guard.engine.decide.assert_not_awaited()
+        rows = self.guard.recent_messages[self.guard._group_key(sleep_event)]
+        self.assertTrue(any("SLEEP_QUEUED_MESSAGE" in row for _, row in rows))
+
+        wake = Event()
+        wake.is_at_or_wake_command = False
+        wake.extra["livingemotion:context"] = scope(wake)
+        wake.set_extra("livingemotion:control_request", "wake")
+        wake.set_extra("livingemotion:catchup_status", "reading_pending")
+        wake.set_extra("livingemotion:wake_prepare_seconds", 45)
+        await self.guard.guard_llm_request(wake, self.req)
+        self.assertFalse(wake.stopped)
+        self.assertEqual(wake.get_extra("livingemotion:catchup_status"), "reading_pending")
+        self.assertEqual(wake.get_extra("livingemotion:wake_prepare_seconds"), 45)
+        self.assertIsNone(wake.get_extra("_livinghello_forced_reply"))
+        self.assertIsNone(wake.get_extra("_livinghello_reasoning_retry"))
+
     async def test_block_chat_applies_to_private_filter_off_and_at(self):
         self.api.get_availability.return_value.update(available=False, block_chat=True)
         for event in (self.event, Event(group="")):

@@ -1,4 +1,4 @@
-"""普通群消息主动判定（proactive_group_judge）的离线回归。"""
+"""普通群消息补判定与群黑白灰名单开关的离线回归。"""
 import time
 import unittest
 from unittest.mock import Mock
@@ -38,28 +38,80 @@ class ProactiveGroupJudgeTest(unittest.IsolatedAsyncioTestCase):
         await self.guard.guard_llm_request(event, req)
         return req
 
-    async def test_plain_group_message_triggers_when_whitelist_empty(self):
+    async def test_plain_group_message_triggers_by_default_even_with_whitelist(self):
+        self.guard = plugin(group_config(message_whitelist_groups=["1001"]), self.provider)
         event = JudgeEvent("这个任务怎么做")
         self.assertEqual(await self.trigger(event), [("llm", "这个任务怎么做")])
         self.assertTrue(event.get_extra("_livinghello_proactive_judge_requested"))
 
-    async def test_plain_group_message_skips_when_whitelist_not_empty(self):
-        self.guard = plugin(group_config(message_whitelist_groups=["1001"]), self.provider)
+    async def test_hidden_whitelist_empty_mode_still_skips_when_whitelist_not_empty(self):
+        self.guard = plugin(group_config(
+            proactive_group_judge_debug="whitelist_empty",
+            message_whitelist_groups=["1001"]), self.provider)
         event = JudgeEvent("这个任务怎么做")
         self.assertEqual(await self.trigger(event), [])
         self.assertFalse(event.get_extra("_livinghello_proactive_judge_requested"))
 
     async def test_all_mode_ignores_whitelist_but_still_skips_blacklist(self):
         self.guard = plugin(group_config(
-            proactive_group_judge="all", message_whitelist_groups=["1001"]), self.provider)
+            message_whitelist_groups=["1001"]), self.provider)
         self.assertEqual(await self.trigger(JudgeEvent("这个任务怎么做")),
                          [("llm", "这个任务怎么做")])
 
         self.guard = plugin(group_config(
-            proactive_group_judge="all", message_blacklist_groups=["1001"]), self.provider)
+            message_blacklist_groups=["1001"]), self.provider)
         blocked = JudgeEvent("这个任务怎么做")
         self.assertEqual(await self.trigger(blocked), [])
         self.assertFalse(blocked.get_extra("_livinghello_proactive_judge_requested"))
+
+    async def test_disabled_lists_ignore_group_and_qq_names(self):
+        for key in ("message_blacklist_groups", "message_whitelist_groups",
+                    "message_graylist_groups", "message_blacklist_qq",
+                    "message_whitelist_qq", "message_graylist_qq"):
+            with self.subTest(key=key):
+                sender = "123" if key.endswith("_qq") else "alice"
+                self.guard = plugin(group_config(
+                    message_lists_enabled=False, **{key: [sender]}), self.provider)
+                event = JudgeEvent("这个任务怎么做", sender=sender)
+                self.assertEqual(await self.trigger(event),
+                                 [("llm", "这个任务怎么做")])
+
+    async def test_disabled_lists_allow_blacklist_group_at(self):
+        self.guard = plugin(group_config(
+            message_lists_enabled=False,
+            message_blacklist_groups=["1001"]), self.provider)
+        explicit = JudgeEvent(
+            "现在回我", components=[At(qq="bot"), Plain("现在回我")], explicit=True)
+        self.assertEqual(await self.trigger(explicit), [])
+        await self.judge(explicit)
+        self.assertFalse(explicit.stopped)
+        self.assertEqual(explicit.extra["_livinghello_message_policy"]["reason"], "allowed")
+
+    async def test_disabled_lists_allow_blacklisted_qq_at(self):
+        self.guard = plugin(group_config(
+            message_lists_enabled=False,
+            message_blacklist_qq=["123"]), self.provider)
+        explicit = JudgeEvent(
+            "现在回我", sender="123",
+            components=[At(qq="bot"), Plain("现在回我")], explicit=True)
+        self.assertEqual(await self.trigger(explicit), [])
+        await self.judge(explicit)
+        self.assertFalse(explicit.stopped)
+        self.assertEqual(explicit.extra["_livinghello_message_policy"]["reason"], "allowed")
+
+    async def test_disabled_lists_do_not_enable_private_when_apply_to_private_false(self):
+        self.guard = plugin(group_config(
+            message_lists_enabled=False,
+            message_blacklist_qq=["123"],
+            apply_to_private=False), self.provider)
+        private = JudgeEvent("这个任务怎么做", sender="123", group="")
+        self.assertFalse(self.guard._applies_to_event(private))
+        req = request()
+        await self.guard.guard_llm_request(private, req)
+        self.assertFalse(private.stopped)
+        self.assertIsNone(private.get_extra("_livinghello_decision"))
+        self.assertTrue(private.get_extra("_livinghello_bypass_recorded"))
+        self.assertFalse(self.guard.config.get("apply_to_private", False))
 
     async def test_blacklist_group_never_triggers(self):
         self.guard = plugin(group_config(message_blacklist_groups=["1001"]), self.provider)
@@ -106,9 +158,15 @@ class ProactiveGroupJudgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[3], "policy_outside_whitelist")
 
     async def test_off_mode_keeps_host_only_behavior(self):
-        self.guard = plugin(group_config(proactive_group_judge="off"), self.provider)
+        self.guard = plugin(group_config(
+            proactive_group_judge_debug="off"), self.provider)
         event = JudgeEvent("这个任务怎么做")
         self.assertEqual(await self.trigger(event), [])
+
+    async def test_old_proactive_group_judge_key_is_ignored(self):
+        self.guard = plugin(group_config(proactive_group_judge="off"), self.provider)
+        event = JudgeEvent("这个任务怎么做")
+        self.assertEqual(await self.trigger(event), [("llm", "这个任务怎么做")])
 
     async def test_silent_decision_stops_generation(self):
         self.guard.context.provider = SequenceProvider(output("silent", 20, True, "others_talking"))
