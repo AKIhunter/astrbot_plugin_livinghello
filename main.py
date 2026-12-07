@@ -2189,10 +2189,10 @@ class Main(Star):
         """普通消息进入 2 秒碎片等待前先跑一次轻量参与判定。
 
         只对“新开普通批”的首条消息执行；同批后续碎片不再重复调用。
-        explicit/私聊/策略只读不经过这里。判定模型自身故障时放行给最终
-        gate 复核，避免预 gate 把一次网络抖动变成静默。
+        explicit/私聊/策略只读不经过这里。判定模型自身故障时 fail-closed，
+        不进入后续流程，避免预 gate 失效后绕过判断。
         """
-        if self.config.get("fragment_pre_gate_enabled", True) is not True:
+        if self.config.get("fragment_pre_gate_enabled", False) is not True:
             return True
         if event.get_message_type() != MessageType.GROUP_MESSAGE:
             return True
