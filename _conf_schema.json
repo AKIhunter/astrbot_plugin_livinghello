@@ -573,7 +573,7 @@
     "hint": "已废弃：批次不再使用独立总时长上限，只按静默等待和每批最多消息条数封批。此值保留用于兼容旧配置，设为 0 即可。"
   },
   "fragment_pre_gate_enabled": {
-    "description": "碎片等待前先跑预 gate",
+    "description": "碎片等待前先跑预 gate（默认关闭）",
     "type": "bool",
     "default": false,
     "hint": "预 gate 会在碎片等待前额外调用一次判断模型。关闭时完全不调用预 gate 模型，只保留最终 gate 和正常回复路径。开启后普通群消息先判定，未通过不进入碎片等待、不占批次；异常或结果 unknown 时 fail-closed。想省一次模型调用就保持关闭。"

@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.30.2-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.27-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.28-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,6 +129,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.28** 预 gate 默认关闭，不再额外调用判断模型；关闭时只保留最终 gate 和正常回复路径。升级时会把旧配置里显式开启的 `fragment_pre_gate_enabled` 一次性改为关闭，并写入 `config_migration_version` 标记；之后手动重新开启会保持开启。详见[更新日志](CHANGELOG.md)。
 
 **2.11.27** 闸门异常改为 fail-closed：不启动主模型、用户侧不回复、管理员告警；闸门放行后必须可见回复；静默消息仍进入会话上下文。黑白灰名单总开关覆盖群和 QQ 号，关闭后群聊与私聊都按普通消息处理；用户侧不再暴露主动判定三种模式。详见[更新日志](CHANGELOG.md)。
 

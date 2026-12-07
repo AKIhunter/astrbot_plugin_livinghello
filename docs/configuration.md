@@ -100,7 +100,7 @@ LH 2.9.2同步通用说明和8–100字分段预置。逐字一致的旧内置�
 | `participation_context_messages` | `12` | 参与回复的上下文条数 |
 | `fragment_wait_seconds` | `3` | 碎片消息等待时间（秒） |
 | `fragment_max_messages` | `10` | 每批最多合并消息条数 |
-| `fragment_pre_gate_enabled` | `false` | 碎片等待前先跑预 gate |
+| `fragment_pre_gate_enabled` | `false` | 碎片等待前先跑预 gate（默认关闭） |
 | `fragment_wait_private` | `false` | 私聊也等待碎片消息 |
 | `proactive_cooldown_seconds` | `8` | 主动回复冷却（秒） |
 | `duplicate_window_seconds` | `120` | 相同消息去重窗口（秒） |
