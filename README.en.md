@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.30.2-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.29-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.30-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -114,6 +114,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.30** fixes retries being cancelled by an out-of-window new message misclassified as `context_changed`: retry now uses `_stale_reason` only, so it stops only for recall, expiry, or a same-owner supersede inside the watermark window, and keeps retrying outside the window. Also fixes one inbound message incrementing `context_revision` twice. Read-only production logs confirm the original request ended as `CancelledError`/`aborted`; the full offline suite has 0 new failures. See the [changelog](CHANGELOG.md).
 
 **2.11.29** fixes `find_current_runner` failing to locate the active runner on AstrBot 4.30.2, which left `reply_retry` at `uncollected/unsupported_runner` and disabled the primary first-output timeout and retries. The resolver now prefers the runtime/session table carried by the run context, then verifies run-context identity and runner capabilities; the legacy stack scan remains as a fallback and accepts public, internal, and native internal step frames. Diagnostics now distinguish "runner not found" from "runner capability incompatible". Adds 6 regression tests with zero new failures in the full offline suite. See the [changelog](CHANGELOG.md).
 

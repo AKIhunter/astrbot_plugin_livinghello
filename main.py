@@ -2177,9 +2177,6 @@ class Main(Star):
             owner_sender=str(sender) if explicit else "")
         event.set_extra("_livinghello_fragment_ticket", ticket)
         emit(event, "fragments", "running")
-        if ticket.batch is not None and event.get_message_type() == MessageType.GROUP_MESSAGE:
-            # 到达即使旧判定过时；撤回窗口和归档耗时不能延后新消息撤销。
-            self.context_revision[self._group_key(event)] += 1
         if ticket.batch is not None and ticket.batch.explicit:
             # 首条@/称呼的后续无@消息仍属于同一次呼叫。
             event.is_wake = True

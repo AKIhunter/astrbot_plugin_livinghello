@@ -233,10 +233,7 @@ class ReplyFallback:
             return reason
         if self.plugin._judged_event(event):
             group = self.plugin._group_key(event)
-            # 首次调用和工具后的正常调用允许后续聊天；仅失败重试复核原判定水位。
-            advanced = getattr(self.plugin, "_context_advanced", None)
-            if retrying and callable(advanced) and advanced(event, group):
-                return "context_changed"
+            # 新消息只刷新上下文；只有撤回、过期或同 owner 窗口内顶替才拦。
             reason = self.plugin._stale_reason(event, group)
             # 兼容旧版闸门把群聊上下文变化混在过期检查中的实现。
             if (reason == "context_changed" and not retrying

@@ -40,15 +40,30 @@ class RetryContextFixTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result[-1].completion_text, '工具后的正常回答')
         self.assertEqual(len(runner.calls), 3)
 
-    async def test_failed_retry_context_cancel_is_single_terminal_transition(self):
+    async def test_failed_retry_context_advance_keeps_retrying(self):
         self.judged()
-        runner = fixtures.Runner([TimeoutError(), fixtures.response()])
-        self.retry.bind(self.event, runner)
 
         async def changed(_):
             self.guard.context_revision['1001'] += 1
             await asyncio.sleep(0)
         self.retry.sleep = changed
+        runner, result = await self.run_model([TimeoutError(), fixtures.response('重试成功')])
+        self.assertEqual(result[-1].completion_text, '重试成功')
+        self.assertEqual(len(runner.calls), 2)
+        self.assertFalse(runner._is_stop_requested())
+        row = await self.guard._trace().get(self.event.get_extra('_livinghello_request_id'))
+        cancels = [e for e in row['events'] if e['feature'] == 'reply_retry' and e['status'] == 'cancelled']
+        self.assertEqual(cancels, [])
+
+    async def test_failed_retry_cancel_is_single_terminal_transition(self):
+        self.judged()
+        runner = fixtures.Runner([TimeoutError(), fixtures.response()])
+        self.retry.bind(self.event, runner)
+
+        async def recalled(_):
+            self.event.set_extra('_livinghello_source_recalled', True)
+            await asyncio.sleep(0)
+        self.retry.sleep = recalled
         result = [item async for item in runner._iter_llm_responses_with_fallback()]
         self.assertEqual(result, [])
         self.assertEqual(len(runner.calls), 1)
@@ -58,10 +73,57 @@ class RetryContextFixTests(unittest.IsolatedAsyncioTestCase):
         row = await self.guard._trace().get(self.event.get_extra('_livinghello_request_id'))
         cancels = [e for e in row['events'] if e['feature'] == 'reply_retry' and e['status'] == 'cancelled']
         self.assertEqual(len(cancels), 1)
-        self.assertEqual(cancels[0]['reason'], 'context_changed')
-        self.assertEqual((cancels[0]['judged'], cancels[0]['before'], cancels[0]['after'], cancels[0]['count']), (0, 0, 1, 0))
+        self.assertEqual(cancels[0]['reason'], 'message_recalled')
         await self.health.finish(self.event)
         self.guard.context.send_message.assert_not_called()
+
+    def judge_term_for_watermark(self):
+        self.judged()
+        self.guard.config.update(expression_takeover_enabled=True, watermark_scope='all',
+                                 private_watermark_window_seconds=10)
+        self.event.set_extra('_livinghello_received_at', self.now[0])
+        self.guard._note_reply_turn(self.event)
+        turn = self.guard.active_reply_turns[self.guard._turn_key(self.event)]
+        turn.mark_injected(self.now[0])
+        return turn
+
+    async def test_retry_cancels_only_after_same_owner_watermark(self):
+        self.judge_term_for_watermark()
+        new = self.make_event()
+        new.set_extra('_livinghello_received_at', self.now[0] + 5)
+        self.guard._note_reply_turn(new)
+        self.assertTrue(self.event.get_extra('_livinghello_superseded'))
+        runner, result = await self.run_model([fixtures.response()])
+        self.assertEqual((runner.calls, result), ([], []))
+        self.assertEqual(self.event.get_extra('_livinghello_reply_retry')['reason'],
+                         'superseded_by_new_message')
+
+    async def test_retry_keeps_output_ready_turn(self):
+        turn = self.judge_term_for_watermark()
+        turn.mark_output_ready(self.now[0] + 1)
+        new = self.make_event()
+        new.set_extra('_livinghello_received_at', self.now[0] + 5)
+        self.guard._note_reply_turn(new)
+        self.assertFalse(self.event.get_extra('_livinghello_superseded'))
+        self.guard.context_revision['1001'] = 1
+        runner, result = await self.run_model([TimeoutError(), fixtures.response()])
+        self.assertEqual((len(runner.calls), len(result)), (2, 1))
+
+    async def test_retry_keeps_reply_when_watermark_window_zero(self):
+        self.judged()
+        self.guard.config.update(expression_takeover_enabled=True, watermark_scope='all',
+                                 private_watermark_window_seconds=0)
+        self.event.set_extra('_livinghello_received_at', self.now[0])
+        self.guard._note_reply_turn(self.event)
+        turn = self.guard.active_reply_turns[self.guard._turn_key(self.event)]
+        turn.mark_injected(self.now[0])
+        new = self.make_event()
+        new.set_extra('_livinghello_received_at', self.now[0] + 1)
+        self.guard._note_reply_turn(new)
+        self.assertFalse(self.event.get_extra('_livinghello_superseded'))
+        self.guard.context_revision['1001'] = 1
+        runner, result = await self.run_model([TimeoutError(), fixtures.response()])
+        self.assertEqual((len(runner.calls), len(result)), (2, 1))
 
     async def test_first_call_keeps_recall_policy_and_expiry_protection(self):
         for reason in ('message_recalled', 'blacklist_user', 'message_expired'):
@@ -113,10 +175,10 @@ class RetryContextFixTests(unittest.IsolatedAsyncioTestCase):
         self.judged()
         self.retry.bind(self.event, native)
 
-        async def changed(_):
-            self.guard.context_revision['1001'] += 1
+        async def recalled(_):
+            self.event.set_extra('_livinghello_source_recalled', True)
             await asyncio.sleep(0)
-        self.retry.sleep = changed
+        self.retry.sleep = recalled
         steps = 0
         while not native.done() and steps < 3:
             steps += 1

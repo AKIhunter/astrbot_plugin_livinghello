@@ -289,6 +289,13 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         # 关闭预 gate 后，只保留封批后的最终 gate 一次模型调用。
         self.assertEqual(len(self.provider.prompts), 1)
 
+    async def test_one_incoming_group_message_increments_revision_once(self):
+        base = self.guard.context_revision["1001"]
+        await self.incoming(FragmentEvent("一句话", mid="rev1"))
+        self.assertEqual(self.guard.context_revision["1001"], base + 1)
+        await self.incoming(FragmentEvent("第二句", mid="rev2"))
+        self.assertEqual(self.guard.context_revision["1001"], base + 2)
+
     async def test_pre_gate_on_calls_model_before_wait(self):
         self.guard.config.update(fragment_pre_gate_enabled=True,
                                  fragment_wait_seconds=3)

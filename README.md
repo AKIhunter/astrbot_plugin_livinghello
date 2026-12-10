@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.30.2-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.29-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.30-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,6 +129,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.30** 修复回复重试阶段被窗口外新消息误判为 `context_changed` 而取消的问题：retry 现在只走 `_stale_reason`，仅撤回、过期或同 owner 水位窗口内顶替会取消，窗口外继续重试。同步修复同一条入站消息把 `context_revision` 加两次的问题。生产只读日志确认原请求为 `CancelledError`/`aborted`，全量离线 1449 项新增失败 0。详见[更新日志](CHANGELOG.md)。
 
 **2.11.29** 修复 `find_current_runner` 在 AstrBot 4.30.2 上定位不到当前运行器，导致 `reply_retry` 只记录 `uncollected/unsupported_runner`、主模型首输出超时和重试不生效的问题。新逻辑优先从运行上下文携带的运行时/会话表定位，并校验运行上下文身份与运行器能力；旧版栈扫描保留为兜底，同时识别公开步骤、内部步骤和原生内部步骤三种帧名。诊断记录区分“找不到运行器”和“运行器能力不兼容”。新增 6 项回归测试，全量离线测试新增失败 0。详见[更新日志](CHANGELOG.md)。
 

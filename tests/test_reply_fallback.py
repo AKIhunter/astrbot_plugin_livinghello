@@ -386,8 +386,8 @@ class ReplyFallbackTests(unittest.IsolatedAsyncioTestCase):
         await self.health.finish(self.event)
         self.assertEqual(self.health.summary["state"], "failed")
 
-    async def test_recall_policy_context_disable_and_abort_cancel_during_wait(self):
-        for reason in ("message_recalled", "blacklist_user", "context_changed",
+    async def test_recall_policy_disable_and_abort_cancel_during_wait(self):
+        for reason in ("message_recalled", "blacklist_user",
                        "retry_disabled", "agent_aborted"):
             self.guard.config["reply_fallback_enabled"] = True
             self.event = self.make_event()
@@ -399,10 +399,6 @@ class ReplyFallbackTests(unittest.IsolatedAsyncioTestCase):
                     self.event.set_extra("_livinghello_source_recalled", True)
                 elif reason == "blacklist_user":
                     self.event.set_extra("_livinghello_policy_send_check", lambda: reason)
-                elif reason == "context_changed":
-                    self.event.set_extra("_livinghello_proactive", True)
-                    self.event.set_extra("_livinghello_judged_revision", 0)
-                    self.guard.context_revision["1001"] = 1
                 elif reason == "retry_disabled":
                     self.guard.config["reply_fallback_enabled"] = False
                 else:

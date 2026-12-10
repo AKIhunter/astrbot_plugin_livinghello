@@ -1,5 +1,19 @@
 # 更新日志
 
+## 2.11.30 - 2026-12-11
+
+### 🐛 修复
+
+- **重试阶段上下文误取消**：retry 分支不再用 `_context_advanced` 只比较 `context_revision`，改为统一走 `_stale_reason`。只有消息撤回、回复过期，或同 owner 在水位窗口内被新消息顶替时才取消重试；窗口外的新消息只刷新上下文，重试继续。修复了窗口外一条 1 字 `too_short` 消息也能把已进入重试的回复判成 `context_changed` 的问题。
+- **重复上下文版本计数**：同一条入站群消息此前会在 `observe_message_fragments` 和 `_record_incoming` 各增加一次 `context_revision`，使一条消息表现为 `42 → 44`。删除前者，保留 `_record_incoming` 单点计数。
+- **面板文案**：`context_changed` 改为“只刷新上下文，不取消回复”，与实际行为一致。
+
+### ✅ 验证
+
+- **生产只读核对**：`request_id=0033e4b2…` 的主模型请求在 `usage_events` 中为 `CancelledError`、`status=cancelled`，耗时 20.5 秒、输出 token 为 0；`chat_request_stats` 为 `aborted`。同群在 23:21:12 只有一条 1 字 `too_short` 消息，发送者不是原轮次 owner；`context_revision` 从 42 变为 44，与重复计数一致。宿主日志无异常栈；`main_model success` 只是 agent 结束时的 span 收尾，不能证明已生成有效正文。
+- **定向回归**：`RetryContextFixTests` 与单消息计数共 10 项通过、1 项环境跳过；新增 4 项回归在修复前代码上为 3 failures + 1 error，修复后全部通过。
+- **全量离线**：1449 项，失败集合与 2.11.29 基线一致（1 failure / 4 errors / 83 skipped，均为既有环境或夹具问题），新增失败 0。
+
 ## 2.11.29 - 2026-12-10
 
 ### 🐛 修复
