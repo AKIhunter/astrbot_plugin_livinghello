@@ -30,22 +30,57 @@ except ImportError:
     from observability.guard_request_trace import emit
 
 
+_RUNNER_MODULE = "/agent/runners/tool_loop_agent_runner.py"
+_RUNNER_STEPS = frozenset({"step", "_native_step", "_step"})
+
+
 def find_current_runner(run_context):
-    """只定位同一上下文的当前运行器，不保留栈帧或依赖重试开关。"""
+    """优先用 run_context 所属执行会话定位 runner，旧宿主再退回栈扫描。"""
+    runner = _runner_from_context(run_context)
+    if runner is not None:
+        return runner
+    # 旧宿主与直接调用 step_until_done 的入口不挂 runtime 会话，只能看调用栈；
+    # 4.30 把 step 拆成 _native_step 并放进独立任务，故同时接受内部步骤帧。
     frame = sys._getframe(1)
     try:
-        for _ in range(24):
+        for _ in range(32):
             if frame is None:
                 break
             runner = frame.f_locals.get("self")
-            if (frame.f_code.co_filename.replace("\\", "/").endswith(
-                    "/agent/runners/tool_loop_agent_runner.py")
-                    and frame.f_code.co_name == "step"
+            if (frame.f_code.co_filename.replace("\\", "/").endswith(_RUNNER_MODULE)
+                    and frame.f_code.co_name in _RUNNER_STEPS
                     and getattr(runner, "run_context", None) is run_context):
                 return runner
             frame = frame.f_back
     finally:
         del frame
+    return None
+
+
+def _runner_from_context(run_context):
+    """4.30.x 在 run_context 上显式携带 runtime/session，可直接取到唯一 runner。"""
+    context = getattr(run_context, "context", None)
+    runtime = getattr(context, "_runtime", None)
+    session_ref = getattr(context, "agent_session", None)
+    session_id = getattr(session_ref, "session_id", None)
+    sessions = getattr(runtime, "_sessions", None)
+    if isinstance(sessions, dict):
+        # 会话注册表同时含主会话与子代理；只认 run_context 身份完全一致的 runner。
+        for session in tuple(sessions.values()):
+            if (session_id is not None
+                    and getattr(session, "id", None) != session_id):
+                continue
+            runner = getattr(session, "_runner", None)
+            if getattr(runner, "run_context", None) is run_context:
+                return runner
+    active_turn = getattr(runtime, "active_turn", None)
+    event = getattr(context, "event", None)
+    umo = getattr(event, "unified_msg_origin", None)
+    if callable(active_turn) and isinstance(umo, str):
+        turn = active_turn(umo)
+        runner = getattr(getattr(turn, "session", None), "_runner", None)
+        if getattr(runner, "run_context", None) is run_context:
+            return runner
     return None
 
 
@@ -109,13 +144,13 @@ class ReplyFallback:
         return not self.closed and self.plugin.config.get("reply_fallback_enabled", False) is True
 
     def bind_current(self, event, run_context):
-        """宿主钩子未公开runner；只沿当前栈定位同一上下文的本地runner实例。"""
+        """优先经 run_context 的 runtime 会话绑定，旧宿主再沿当前栈定位。"""
         if not self.enabled or not event.get_extra("_livinghello_reply_approved"):
             return False
         runner = find_current_runner(run_context)
         if runner is not None:
             return self.bind(event, runner)
-        emit(event, "reply_retry", "uncollected", reason="unsupported_runner")
+        emit(event, "reply_retry", "uncollected", reason="runner_not_found")
         return False
 
     def bind(self, event, runner):
