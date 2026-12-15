@@ -85,7 +85,17 @@ def install_framework_stubs():
             if getattr(self, "no_save", False):
                 data["_no_save"] = True
             return data
-    message.TextPart = TextPart
+    class ImageURLPart(TextPart):
+        type = "image_url"
+        class ImageURL:
+            def __init__(self, url):
+                self.url = url
+        def __init__(self, image_url):
+            self.image_url = image_url
+        def model_dump_for_context(self):
+            return {"type": self.type, "image_url": {"url": self.image_url.url},
+                    "_no_save": getattr(self, "no_save", False)}
+    message.TextPart, message.ImageURLPart = TextPart, ImageURLPart
     mod("astrbot.core.platform")
     message_type = mod("astrbot.core.platform.message_type")
     class MessageType(enum.Enum):
