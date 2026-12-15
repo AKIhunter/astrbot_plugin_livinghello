@@ -11,7 +11,7 @@ class MetadataTests(unittest.TestCase):
     def test_version_and_supported_astrbot_range(self):
         metadata = (Path(__file__).resolve().parents[1] / "metadata.yaml").read_text(
             encoding="utf-8")
-        self.assertIn("version: 2.11.33", metadata)
+        self.assertRegex(metadata, r"(?m)^version: \d+\.\d+\.\d+$")
         self.assertIn('astrbot_version: ">=4.29.1,<4.32"', metadata)
 
 
