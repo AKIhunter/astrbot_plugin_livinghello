@@ -105,9 +105,11 @@ class OutboundNotesTest(unittest.TestCase):
         self.assertLessEqual(len(body), 800 + len("…（超出部分已省略）"))
 
     def test_time_uses_hh_mm_ss(self):
-        stamp = time.mktime(time.strptime("2026-12-11 21:03:11", "%Y-%m-%d %H:%M:%S"))
+        # 用当前时间前 61 秒，仍在上限内，也不把日期写死到会过期的那一天。
+        stamp = time.time() - 61
+        expected = time.strftime("%H:%M:%S", time.localtime(stamp))
         self.assertTrue(self.note("x", at=stamp))
-        self.assertIn("| 时间: 21:03:11", self.guard._take_outbound_context(self.UMO))
+        self.assertIn(f"| 时间: {expected}", self.guard._take_outbound_context(self.UMO))
 
     def test_log_omits_body(self):
         lines = []
