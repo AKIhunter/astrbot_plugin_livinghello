@@ -3227,7 +3227,14 @@ class Main(Star):
             fragment_sources=event.get_extra("_livinghello_fragment_sources", ()),
         )
         revision = self.context_revision.get(group_key, 0)
-        image_snapshot = self._gate_images(event, group_key)
+        image_candidates = self._gate_images(event, group_key)
+        forward_images = {
+            observation.images[index]: (label, item)
+            for _, observation, index, label, item in self._understanding().forward_images(event)
+        }
+        # 闸门补看也只能用已准备好的转发图，不能在 LH 已下载失败后再交旧地址。
+        image_snapshot = [image for image in image_candidates
+                          if image["url"] not in forward_images or forward_images[image["url"]][1].data]
         message_meta = self._message_meta(event)
         message_meta["explicit_call"] = explicit
         fragments = event.get_extra("_livinghello_fragments", [])
@@ -3248,12 +3255,16 @@ class Main(Star):
         # 别人几十秒前发的旧图（source="recent"），用 bool() 会把“会话最近
         # 有图”误标成“当前消息带图”，让判定以为模型看到了像素。
         message_meta["has_images"] = any(
-            item.get("source") != "recent" for item in image_snapshot)
+            item.get("source") != "recent" for item in image_candidates)
         message_meta["recent_images_available"] = any(
             item["source"] == "recent" for item in image_snapshot)
 
         async def resolve_images():
-            return image_snapshot
+            return [
+                {**image, "url": forward_images[image["url"]][1].data,
+                 "forward_label": forward_images[image["url"]][0]}
+                if image["url"] in forward_images else image for image in image_snapshot
+            ]
 
         cache = self._image_observation_cache()
         scope = str(event.unified_msg_origin or "")
@@ -3262,13 +3273,27 @@ class Main(Star):
             key: str(image.get(key, ""))[:100]
             for key in ("source", "sender_id", "message_id", "age_seconds")
         } for image in image_snapshot]
+        forward_summaries = []
+        for number, (image, source) in enumerate(zip(image_snapshot, sources), 1):
+            if image["url"] in forward_images:
+                label, item = forward_images[image["url"]]
+                source["forward_label"] = label
+                if item.summary:
+                    forward_summaries.append({
+                        "image": number, "summary": item.summary,
+                        "uncertainty": item.uncertainty, "needs_original": item.needs_original,
+                    })
 
         async def judge():
             _judge_started = time.monotonic()
             span = self._trace().start(event, "decision")
             event.set_extra("_livinghello_memory_timings", {})
             cached = cache.lookup(scope, namespace, image_snapshot, self.engine.image_cache_ttl())
-            if not cached:
+            if forward_images:
+                indexed = {row["image"]: row for row in cached}
+                indexed.update({row["image"]: row for row in forward_summaries})
+                cached = list(indexed.values())
+            elif not cached:
                 # 本轮理解阶段（understand_reply_input）已经看过这几张图，只是摘要
                 # 留在 event 上、没进观察缓存。判定不该在「没看到像素」的前提下
                 # 说 context_missing，这里直接复用本轮观察。
@@ -3321,6 +3346,7 @@ class Main(Star):
             return result
 
         pre_decision = event.get_extra("_livinghello_pre_gate_decision")
+        delivery_images = image_candidates if pre_decision is not None else image_snapshot
         if pre_decision is not None:
             # 参与闸门只判一次：预 gate 已决定“回不回”，封批后直接沿用。
             # 静默或异常都不得改写成“放行”，否则等于让主模型重新决定。
@@ -3362,6 +3388,8 @@ class Main(Star):
             event.set_extra("_livinghello_context_advanced", True)
             emit(event, "decision", "success", reason="context_advanced_but_kept")
         if (decision.action == "reply" and decision.image_count
+                and any(image["url"] not in forward_images
+                        for image in delivery_images[:decision.image_count])
                 and decision.image_handoff != "summary"):
             resolver = getattr(self.context, "get_using_provider_async", None)
             if callable(resolver):
@@ -3408,13 +3436,13 @@ class Main(Star):
                          } for summary in decision.image_summaries], ensure_ascii=False)
                          + "\n</livinghello_image_observations>"
                 ).mark_as_temp())
-            seen_urls = {item["url"] for item in image_snapshot[:decision.image_count]}
+            seen_urls = {item["url"] for item in delivery_images[:decision.image_count]}
             if decision.image_handoff == "summary":
                 # 只去除本次已被完整摘要覆盖的原图；其他插件附的图片保持原样。
                 req.image_urls[:] = [url for url in req.image_urls if url not in seen_urls]
             else:
-                for item in image_snapshot[:decision.image_count]:
-                    if item["url"] not in req.image_urls:
+                for item in delivery_images[:decision.image_count]:
+                    if item["url"] not in forward_images and item["url"] not in req.image_urls:
                         req.image_urls.append(item["url"])
 
         if mode == "enforce" and decision.action == "silence":
@@ -4077,6 +4105,7 @@ class Main(Star):
             from images.guard_image_budget import fit_images
         if not event.get_extra("_livinghello_image_budget_done"):
             await fit_images(req)
+        await self._understanding().handoff_forward_images(event, req)
         # 所有请求钩子跑完才认定放行；停止/私聊未过滤的请求不接入兜底。
         stopped = getattr(event, "is_stopped", lambda: getattr(event, "stopped", False))()
         if not stopped and self._applies_to_event(event):

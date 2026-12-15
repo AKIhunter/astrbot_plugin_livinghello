@@ -1608,7 +1608,8 @@ class GateEngine:
                 if need_vision:
                     image_sources = [
                         {key: str(item.get(key, ""))[:100]
-                         for key in ("source", "sender_id", "message_id", "age_seconds")}
+                         for key in ("source", "sender_id", "message_id", "age_seconds", "forward_label")
+                         if key != "forward_label" or item.get(key)}
                         for item in images
                     ]
                     chat_data = self._build_chat_data(

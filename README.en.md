@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.33-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.34-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -115,7 +115,7 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 
 ## 📜 Release notes
 
-**2.11.33** sends the model prompt directly on the first image attempt and only uses the existing validation/rewrite path after a failure; each upstream request is fixed at 45 seconds; retry count comes from `image_generation.json → prompt_guard_retry_limit` (production 5, six attempts total); the image tool's `execution_timeout` is calculated from that configuration and applies only to the image tool; after retries are exhausted the final receipt is `timeout` instead of `result_unknown`. See the [changelog](CHANGELOG.md).
+**2.11.34** fixes image handoff for forwarded chat bundles. Replies reuse downloaded images, retain recognized text from failed images, and keep failed links out of the reply request. See the [changelog](CHANGELOG.md).
 
 **2.11.32** lets other plugins register a direct private send through `note_outbound_message`; LivingHello injects it once as a temporary block on the next request and consumes it. Notes are isolated per UMO, capped at 8 entries with a 30-minute TTL, deduplicated by message ID or source+text, and logs never include the body. `astrbot_version` is widened to `>=4.29.1,<4.32` to support 4.31.x. See the [changelog](CHANGELOG.md).
 

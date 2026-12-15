@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.33-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.34-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -130,7 +130,7 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 
 ## 📜 更新日志
 
-**2.11.33** 生图首次直接使用模型原文请求，失败后才走现有校验/改写重试；单次上游请求固定 45 秒；重试次数取 `image_generation.json → prompt_guard_retry_limit`（生产 5，共 6 次尝试）；生图工具的 `execution_timeout` 按该配置计算，只作用于生图工具；重试耗尽后的最终回执为 `timeout`，不再落成 `result_unknown`。详见[更新日志](CHANGELOG.md)。
+**2.11.34** 修复合并转发的图片交接：主回复复用已下载的图片，单张下载失败时保留已识别的文字，不会再把失败的旧链接交给主模型。详见[更新日志](CHANGELOG.md)。
 
 **2.11.32** 其他插件直发私聊后可通过 `note_outbound_message` 登记正文，LH 下一轮以临时块注入并消费；按 umo 隔离，最多 8 条、30 分钟过期，支持 message_id 或来源+正文去重，日志不打印正文。同时把 `astrbot_version` 放宽为 `>=4.29.1,<4.32`，支持 4.31.x。详见[更新日志](CHANGELOG.md)。
 
