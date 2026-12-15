@@ -35,6 +35,26 @@ def set_extra(event, key, value):
         setter(LEGACY_PREFIX + key[len(NEW_PREFIX):], value)
 
 
+def get_extra(event, key, default=None):
+    """Read the new key, falling back to the legacy name LivingEmotion may write.
+
+    LivingEmotion before 0.14.1 still reports these reasons under ``_at_guard_*``;
+    reading only the new name would misread an intentional discard as a
+    delivery failure.
+    """
+    getter = getattr(event, "get_extra", None)
+    if not callable(getter):
+        return default
+    value = getter(key)
+    if value is not None:
+        return value
+    if key in DUAL_WRITE_KEYS:
+        value = getter(LEGACY_PREFIX + key[len(NEW_PREFIX):])
+        if value is not None:
+            return value
+    return default
+
+
 def is_agent_wakeup_cron(event):
     """Return True only for a 4.30+ AgentWakeupEvent whose source is cron."""
     if getattr(event, "source", None) != "cron":

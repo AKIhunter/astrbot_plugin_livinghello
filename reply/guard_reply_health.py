@@ -16,9 +16,11 @@ from astrbot.api.event import MessageChain
 from astrbot.api.message_components import At, Plain, Reply
 
 try:
+    from ..event_compat import get_extra as _compat_extra
     from ..event_compat import is_cron_event as _is_cron_event
     from ..integrations.guard_tool_result import failed as tool_result_failed
 except ImportError:  # 兼容独立离线入口
+    from event_compat import get_extra as _compat_extra
     from event_compat import is_cron_event as _is_cron_event
     from integrations.guard_tool_result import failed as tool_result_failed
 
@@ -842,7 +844,7 @@ class ReplyHealth:
         watchdog = row.get("watchdog")
         if watchdog and watchdog is not asyncio.current_task():
             watchdog.cancel()
-        blocked = str(event.get_extra("_livinghello_delivery_blocked") or "")
+        blocked = str(_compat_extra(event, "_livinghello_delivery_blocked") or "")
         policy = event.get_extra("_livinghello_message_policy") or {}
         intentional = (blocked in INTENTIONAL or event.get_extra("_livinghello_intentional_silence")
                        or (policy and not policy.get("reply_allowed", True)))

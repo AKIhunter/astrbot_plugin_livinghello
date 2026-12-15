@@ -68,12 +68,17 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.window(self.event)
 
     def test_cross_plugin_delivery_keys_keep_legacy_dual_write(self):
-        from event_compat import set_extra
+        from event_compat import get_extra, set_extra
 
         event = Event()
         set_extra(event, "_livinghello_delivery_blocked", "blocked")
         self.assertEqual(event.get_extra("_livinghello_delivery_blocked"), "blocked")
         self.assertEqual(event.get_extra("_at_guard_delivery_blocked"), "blocked")
+        # 旧版 LivingEmotion 只写旧键；读取必须回退，否则主动丢弃会被误报成发送失败。
+        legacy_only = Event()
+        legacy_only.set_extra("_at_guard_delivery_blocked", "configuration_changed")
+        self.assertEqual(get_extra(legacy_only, "_livinghello_delivery_blocked"),
+                         "configuration_changed")
 
     @staticmethod
     def window(event):
