@@ -368,6 +368,66 @@ class ImageSourceTest(unittest.TestCase):
         event = GateEvent(mentions=[Image.fromURL(f"https://example.invalid/{i}") for i in range(10)])
         self.assertEqual(len(self.plugin._gate_images(event, "test")), 3)
 
+    def test_understanding_current_images_are_added(self):
+        event = GateEvent()
+        event.set_extra("_livinghello_understanding", SimpleNamespace(
+            images=["https://example.invalid/forward-1",
+                    "https://example.invalid/forward-2"],
+            image_sources=[
+                {"source": "current", "sender": "alice", "message_id": "1"},
+                {"source": "current", "sender": "alice", "message_id": "2"},
+            ]))
+        sources = self.plugin._gate_images(event, "test")
+        self.assertEqual([x["url"] for x in sources], [
+            "https://example.invalid/forward-1",
+            "https://example.invalid/forward-2",
+        ])
+        self.assertEqual([x["source"] for x in sources], ["current", "current"])
+        self.assertEqual(sources[0]["sender_id"], "alice")
+        self.assertEqual(sources[1]["message_id"], "2")
+
+    def test_understanding_only_current_images_are_added(self):
+        event = GateEvent(mentions=[Image.fromURL("https://example.invalid/top")])
+        event.set_extra("_livinghello_understanding", SimpleNamespace(
+            images=["https://example.invalid/top",
+                    "https://example.invalid/quoted",
+                    "https://example.invalid/fragment",
+                    "https://example.invalid/current"],
+            image_sources=[
+                {"source": "current"},
+                {"source": "quoted"},
+                {"source": "fragment"},
+                {"source": "current"},
+            ]))
+        sources = self.plugin._gate_images(event, "test")
+        self.assertEqual([x["url"] for x in sources], [
+            "https://example.invalid/top",
+            "https://example.invalid/current",
+        ])
+        self.assertEqual(len(sources), 2)
+
+    def test_understanding_images_are_limited_without_sources(self):
+        event = GateEvent()
+        event.set_extra("_livinghello_understanding", SimpleNamespace(
+            images=[f"https://example.invalid/u{i}" for i in range(5)],
+            image_sources=[{"source": "current"} for _ in range(5)]))
+        self.assertEqual(len(self.plugin._gate_images(event, "test")), 3)
+        event.set_extra("_livinghello_understanding", SimpleNamespace(
+            images=["https://example.invalid/unknown"], image_sources=[]))
+        self.assertEqual(self.plugin._gate_images(event, "test"), [])
+
+    def test_understanding_images_from_earlier_fragments_are_added(self):
+        earlier = GateEvent()
+        earlier.set_extra("_livinghello_understanding", SimpleNamespace(
+            images=["https://example.invalid/forward-from-earlier"],
+            image_sources=[{"source": "current", "message_id": "1"}]))
+        event = GateEvent()
+        event.set_extra("_livinghello_fragment_sources", (earlier, event))
+        sources = self.plugin._gate_images(event, "test")
+        self.assertEqual([x["url"] for x in sources],
+                         ["https://example.invalid/forward-from-earlier"])
+        self.assertEqual(sources[0]["message_id"], "1")
+
     def test_explicit_text_modality_overrides_model_name(self):
         p = Provider(model="gpt-4o", modalities=["text"])
         with self.assertRaises(Exception):

@@ -31,11 +31,13 @@ try:
     from ..integrations.guard_livingemotion import image_permission, image_followup, image_prompt_retry_ready, image_result
     from ..integrations.guard_native_settings import persona_result, resolve_persona
     from .guard_image_contract import extract_character_card, is_character_image_request
-    from .guard_image_failure import describe_failure, failure_class_of, http_failure, payload_failure, REASONS
+    from .guard_image_failure import (EmptyImageError, ImageTimeoutError, describe_failure,
+                                      failure_class_of, http_failure, payload_failure, REASONS)
     from .guard_image_delivery import send_event_image
     from .guard_image_prompt import (MAX_PROMPT_CHARS, ImagePromptMapping, PromptReviewError,
                                      prompt_fingerprint, valid_image_parameters)
-    from .guard_image_text import ImagePromptText, LEGACY, MAX_DAILY_LIMIT
+    from .guard_image_text import (ImagePromptText, LEGACY, MAX_DAILY_LIMIT,
+                                    TIMEOUT as PROMPT_TEXT_TIMEOUT_SECONDS)
 except ImportError:
     from reply.guard_native_reply import NativeReplyError, revision
     from reply.guard_prompt_injection import preset_text, request_config
@@ -45,11 +47,13 @@ except ImportError:
     from integrations.guard_livingemotion import image_permission, image_followup, image_prompt_retry_ready, image_result
     from integrations.guard_native_settings import persona_result, resolve_persona
     from images.guard_image_contract import extract_character_card, is_character_image_request
-    from images.guard_image_failure import describe_failure, failure_class_of, http_failure, payload_failure, REASONS
+    from images.guard_image_failure import (EmptyImageError, ImageTimeoutError, describe_failure,
+                                            failure_class_of, http_failure, payload_failure, REASONS)
     from images.guard_image_delivery import send_event_image
     from images.guard_image_prompt import (MAX_PROMPT_CHARS, ImagePromptMapping, PromptReviewError,
                                           prompt_fingerprint, valid_image_parameters)
-    from images.guard_image_text import ImagePromptText, LEGACY, MAX_DAILY_LIMIT
+    from images.guard_image_text import (ImagePromptText, LEGACY, MAX_DAILY_LIMIT,
+                                          TIMEOUT as PROMPT_TEXT_TIMEOUT_SECONDS)
 
 TOOL_NAME = "livinghello_generate_image"
 IMAGE_INTENT = "_livinghello_immediate_image"
@@ -127,12 +131,11 @@ PROGRESS_KEYS = (
     "stage", "last_progress_at",
 )
 REFERENCE_PREFLIGHT_TIMEOUT = 15.0
-# 同一任务内按原描述有限重试；本地额度不等同于上游HTTP计费。
-IMAGE_REQUEST_ATTEMPTS = 3
+# 单次上游请求固定 45 秒；重试次数取现有 prompt_guard_retry_limit。
+# 工具级 execution_timeout 由配置计算，只覆盖生图工具，不改宿主全局 tool_call_timeout。
+IMAGE_REQUEST_TIMEOUT_SECONDS = 45.0
 IMAGE_RETRY_BASE_SECONDS = 1.5
-# 内容审核拒绝后最多额外重发 5 次；优先交给提示词模型改写，失败再原句重发。
-# 不推定上游拒绝概率或收费规则；额度、取消与总请求预算仍由现有链路限制。
-CONTENT_RETRY_ATTEMPTS = 5
+IMAGE_TOOL_TIMEOUT_MARGIN_SECONDS = 10.0
 # 改写模型如果返回拒绝说明，不能把它当成新的画面提示词继续请求。
 REVISE_REFUSAL_MARKERS = (
     "不能帮你", "无法帮你", "不能协助", "无法协助",
@@ -150,13 +153,13 @@ FIELDS = {
     "style_prompt": ("画面风格提示词（全局）", "text", "每次生图自动附加在描述之后，用来固定整套出图风格；留空则完全不附加。用户明确要求画风时以用户描述为准，本段作为补充。写多长就附加多长，不压缩、不截断。"),
     "character_card": ("人物角色卡（可选）", "text", "角色/自拍类生图使用的人物外貌说明。填写后覆盖当前会话人格外貌；留空读取当前会话人格外貌原文；都没有则不注入角色卡。多会话使用不同人格时请留空。"),
     "follow_server_time": ("跟随服务器时间", "bool", "开启后每次生图自动把服务器当前时间（年月日、星期、时分）注入描述，让画面跟随现实昼夜、季节和节日；开启时始终注入，不因描述长度跳过；关闭则完全不附加。"),
-    "prompt_guard_enabled": ("启用提示词映射", "bool", "开启后发送前应用等义替换与成功用词；关闭则沿用原描述。开启后在本页设置映射表路径，修改JSON即可热生效。只做等义替换，不按长度拒绝或压缩画面；姿势、场景变化需用户确认。"),
+    "prompt_guard_enabled": ("启用提示词映射", "bool", "开启后只在首次失败的重试前应用等义替换与成功用词；首次请求始终直接用模型原文。关闭则重试也沿用原文。开启后在本页设置映射表路径，修改JSON即可热生效。只做等义替换，不按长度拒绝或压缩画面；姿势、场景变化需用户确认。"),
     "prompt_guard_rules_path": ("提示词映射表路径", "string", "在插件数据目录放置image_prompt_rules.json；相对路径从该目录解析，也支持绝对路径。缺失使用内置规则，写坏保留有效规则。支持词语、简单正则、去重补充及调整提醒。"),
-    "prompt_guard_retry_limit": ("提示词自动调整次数", "int", "本页→AI生图设置0~10次，默认2；这是LE承诺生图的自动改词预算，实际取此值与LE剩余自动改词次数的较小值。0关闭自动改词，用尽后等待用户。只对明确内容拒绝做同义重排：只替换可能触发过滤的词，不改变用户想要的画面，并非绕过审核；改写模型返回拒绝说明时不采用。普通生图工具内部另有重试：网络/超时/5xx最多追加2次（含初次3次），内容拒绝最多追加5次（含初次6次），两类混合同一任务最多8次；LE承诺图片遇到内容拒绝、限流或未知结果时不在工具内部重发，交给LE流程。每日额度只计确认发送的图片，上游计费以实际账单为准。"),
+    "prompt_guard_retry_limit": ("提示词自动调整次数", "int", "本页→AI生图设置0~10次，默认2；普通生图、cron、LE承诺图共用：首次直接用模型原文，之后每次失败复用现有校验/改写再试，总尝试次数=1+本值。0只请求一次；用尽后停止。每次上游请求固定45秒；生图工具的宿主超时按本值计算，只作用于生图工具，不改宿主全局工具超时。只对明确内容拒绝做同义重排：只替换可能触发过滤的词，不改变用户想要的画面，并非绕过审核；改写模型返回拒绝说明时不采用。每日额度只计确认发送的图片，上游计费以实际账单为准。"),
     "prompt_text_provider_id": ("提示词调整模型", "image_text_provider", "用于承诺生图起稿与改词。可指定兼容聊天模型；留空使用目标会话所属配置的主对话模型。只有未设置主对话模型才使用 AstrBot 当前会话聊天模型；已配置但不可用时保留承诺，等待用户补充。迁移模式只读取一次 LE 的旧模型设置。"),
     "prompt_text_daily_limit": ("每日提示词模型调用上限", "int", "0~1000 次。留空使用迁移时的上限，未迁移默认 48；0 停止新起稿与改词调用。按服务器自然日统计已预留的请求，与发图额度和 LE 模型额度分别计算。"),
     "prompt_guard_learn_enabled": ("记录并复用成功用词", "bool", "开启后按实际生图连接、模型及协议记录成功请求中使用的局部替换，后续自动复用；关闭停止记录与复用，保留已有数据。需开启提示词映射，记录保存在插件数据目录image_prompt_mappings.sqlite3。"),
-    "timeout_seconds": ("生图超时（秒）", "int", "10~500秒；单次生图请求的等待上限。普通生图网络/超时/5xx按原描述最多追加2次（含初次3次）；内容审核拒绝最多追加5次（含初次6次），每次优先交给提示词模型做同义重排，不能改写时原句重发；两类混合同一任务最多8次。只替换可能触发过滤的词，不改变画面，并非绕过审核；改写模型返回拒绝说明时不采用。不切换上游。LE承诺图片遇到内容拒绝、限流、超时、5xx或网络断开等结果时停止内部重试，交给LE流程核对。超时未确认发送不扣本地额度，上游仍可能收费；原自主回复时效仍生效。"),
+    "timeout_seconds": ("生图超时（秒）", "int", "10~500秒；保留用于参考图下载和底层HTTP会话上限。普通生图、cron、LE承诺图的每次上游请求固定45秒，不再由本项决定；重试次数取提示词自动调整次数。超时未确认发送不扣本地额度，上游仍可能收费；原自主回复时效仍生效。"),
 }
 DEFAULTS = dict(enabled=False, provider_id="", model="", protocol="images",
                 daily_limit=20, size="1024x1024",
@@ -494,6 +497,7 @@ class ImageSettings:
 
     def ensure_tool(self):
         if self._tool is not None:
+            self._tool.execution_timeout = self.image_tool_timeout()
             return self._tool
         try:
             try:
@@ -501,6 +505,7 @@ class ImageSettings:
             except ImportError:
                 from images.guard_image_tool import GenerateImageTool
             self._tool = GenerateImageTool(service=self)
+            self._tool.execution_timeout = self.image_tool_timeout()
         except ImportError:
             return None
         return self._tool
@@ -616,7 +621,30 @@ class ImageSettings:
         return request_id
 
     def _generation_lease(self):
-        return self.values["timeout_seconds"] * (IMAGE_REQUEST_ATTEMPTS + CONTENT_RETRY_ATTEMPTS) + 650
+        return self.image_tool_timeout() + 650
+
+    def retry_limit(self, values=None):
+        source = self.values if values is None else values
+        try:
+            return max(0, min(10, int(source.get("prompt_guard_retry_limit", 0) or 0)))
+        except (TypeError, ValueError):
+            return 0
+
+    def image_attempts(self, values=None):
+        """总尝试次数 = 首次 + prompt_guard_retry_limit 次重试。"""
+        return self.retry_limit(values) + 1
+
+    def image_tool_timeout(self, values=None):
+        """只给生图工具用的宿主超时；随 prompt_guard_retry_limit 变化。
+
+        每次请求 45 秒；每次重试额外预留一次改写模型调用与重试间隔，
+        再加参考图预检上限和宿主收尾余量。不改宿主全局 tool_call_timeout。
+        """
+        retries = self.retry_limit(values)
+        return (IMAGE_REQUEST_TIMEOUT_SECONDS * (retries + 1)
+                + retries * (PROMPT_TEXT_TIMEOUT_SECONDS + IMAGE_RETRY_BASE_SECONDS)
+                + REFERENCE_PREFLIGHT_TIMEOUT
+                + IMAGE_TOOL_TIMEOUT_MARGIN_SECONDS)
 
     def renew_reservation(self, request_id, *, sending=False, retry_rejected=False):
         """Recheck capacity before crossing a possibly expired lease at an external boundary."""
@@ -1266,8 +1294,9 @@ class ImageSettings:
             connection = self.connection(values)
             if event.get_extra(IMAGE_INTENT):
                 card = await self.resolve_character_card(event, values)
+                # 首次请求直接用模型原文；校验只发生在失败后的重试。
                 job["guarded"] = self._prepare_guarded_prompt(
-                    event, values, connection, prompt.strip(), card)
+                    event, values, connection, prompt.strip(), card, review=False)
             if not job["promise_id"]:
                 job["reservation"] = self.reserve(event, prompt.strip(), use_reference, prepared=True)
                 if not job["reservation"]:
@@ -1338,12 +1367,22 @@ class ImageSettings:
 
         task.add_done_callback(finished)
 
-    def _prepare_guarded_prompt(self, event, values, connection, prompt, character_card=""):
-        guarded = self.prompt_mapping.apply(values, connection, prompt,
-                                            event.get_extra("_livinghello_image_prompt_repair"))
-        rejected = event.get_extra("_livinghello_promise_rejected_prompts") or ()
-        if prompt_fingerprint(guarded["prompt"]) in rejected:
-            raise PromptReviewError("prompt_adjustment_required", "调整后仍是被拒绝过的描述。")
+    def _prepare_guarded_prompt(self, event, values, connection, prompt, character_card="",
+                                *, review=True):
+        """组装发往上游的描述。
+
+        review=False 用于第一次请求：直接用模型写的原文，只拼装角色卡/时间/风格，
+        不做本地等义校验；review=True 只在首次失败后的重试前调用，姿势/表情/衣着
+        的用词变化仍会抛 PromptReviewError 要求确认。"""
+        repair = event.get_extra("_livinghello_image_prompt_repair")
+        if review or repair:
+            # promise 流程里已确认的改词候选仍原样用于本次请求。
+            guarded = self.prompt_mapping.apply(values, connection, prompt, repair)
+            rejected = event.get_extra("_livinghello_promise_rejected_prompts") or ()
+            if prompt_fingerprint(guarded["prompt"]) in rejected:
+                raise PromptReviewError("prompt_adjustment_required", "调整后仍是被拒绝过的描述。")
+        else:
+            guarded = self.prompt_mapping.raw(values, connection, prompt)
         guarded["original"] = event.get_extra("_livinghello_image_original_prompt") or prompt
         # 角色卡只看原始请求和模型描述；原始请求优先，避免主模型把普通物体写成角色。
         try:
@@ -1426,6 +1465,7 @@ class ImageSettings:
                 "quota_exhausted": "quota_exhausted",
                 "prompt_too_long": "prompt_too_long",
                 "prompt_adjustment_required": "prompt_adjustment_required",
+                "timeout": "timeout",
             }.get(kind, "result_unknown"),
             provider_status=int(provider_status or 0),
             provider_code=str(provider_code or "")[:80],
@@ -1825,9 +1865,10 @@ class ImageSettings:
                 if not guarded or guarded["scope"] != self.prompt_mapping.scope(values, connection):
                     card = await self.resolve_character_card(event, values)
                     guarded = self._prepare_guarded_prompt(
-                        event, values, connection, prompt.strip(), card)
+                        event, values, connection, prompt.strip(), card, review=False)
                 event.set_extra("_livinghello_prompt_guard", guarded)
-                emit(event, "prompt_guard", "success", before=len(prompt.strip()),
+                # 首次请求按原文发送；失败后才会有 prompt_guard=review 事件。
+                emit(event, "prompt_guard", "raw", before=len(prompt.strip()),
                      after=len(guarded["prompt"]), types=guarded["hits"], model=connection[2],
                      desc_len=len(guarded["prompt"]), card_len=guarded.get("card_len", 0),
                      style_len=guarded["style_len"], time_len=guarded["time_len"],
@@ -1898,6 +1939,8 @@ class ImageSettings:
                 terminal_status, terminal_reason = "cancelled", "reply_cancelled_before_image_send"
                 emit(event, "image_delivery", "cancelled", reason=terminal_reason)
                 return "发送前回复已取消，未发送图片；不扣发送额度。"
+            # 失败重试可能改写了描述；以事件上最后一次实际发送的 guard 为准。
+            effective = event.get_extra("_livinghello_prompt_guard") or guarded
             event.set_extra("_livinghello_pending_image", {
                 "path": str(image),
                 "request_id": request_id,
@@ -1907,8 +1950,8 @@ class ImageSettings:
                 "revised": revised,
                 "promise_id": event.get_extra("_livinghello_requested_promise"),
                 "original_prompt": event.get_extra("_livinghello_image_original_prompt") or prompt.strip(),
-                "effective_prompt": guarded["prompt"],
-                "prompt_scope": guarded["scope"],
+                "effective_prompt": effective["prompt"],
+                "prompt_scope": effective["scope"],
             })
             if event.get_extra("_livinghello_promise_image_owned"):
                 event.get_extra("_livinghello_pending_image")["deferred_promise_id"] = (
@@ -1932,8 +1975,11 @@ class ImageSettings:
                 reason="task_cancelled")
             raise
         except Exception as exc:
-            terminal_status = "timeout" if isinstance(exc, asyncio.TimeoutError) else "failed"
-            terminal_reason = "image_exception"
+            if isinstance(exc, ImageTimeoutError):
+                terminal_status, terminal_reason = "timeout", "image_timeout"
+            else:
+                terminal_status = "timeout" if isinstance(exc, asyncio.TimeoutError) else "failed"
+                terminal_reason = "image_exception"
             if isinstance(exc, ImageQuotaError):
                 terminal_reason = exc.kind
                 emit(event, "image_quota", "skipped", reason=terminal_reason)
@@ -1955,7 +2001,7 @@ class ImageSettings:
             if request_id:
                 self.observe_prompt(event, request_id, getattr(exc, "kind", ""))
                 self.mark(request_id, "failed" if getattr(exc, "kind", None) in {
-                    "content_rejected", "rate_limited", "provider_error"} else "unknown")
+                    "content_rejected", "rate_limited", "provider_error", "timeout"} else "unknown")
             # 错误只展示受控提示，不将URL、密钥或服务响应正文送给模型。
             kind, reason = describe_failure(exc, requested=bool(request_id))
             if isinstance(exc, PromptReviewError):
@@ -1974,7 +2020,7 @@ class ImageSettings:
             await self.finish_image(event, failure, "unknown" if kind in {
                 "result_unknown", "delivery_unknown"} else "failed")
             local_retries = int(event.get_extra("_livinghello_image_local_retries", 0) or 0)
-            tried = f"已按原描述在本地重试{local_retries}次，仍未成功。" if local_retries else ""
+            tried = f"已在本地重试{local_retries}次，仍未成功。" if local_retries else ""
             return f"生图未完成：{reason}{tried}没有确认发送，不扣发送额度。不要在本轮自动重试。"
         finally:
             if terminal_status != "success":
@@ -1992,17 +2038,21 @@ class ImageSettings:
 
     @staticmethod
     def _image_bytes(value):
+        # 生成结果里的内联图片不可用时按“没有产出图”处理；参考图校验不走这里。
         if not isinstance(value, str) or len(value) > MAX_IMAGE_BYTES * 4 // 3 + 200:
-            raise NativeReplyError("图片大小超出限制")
+            raise EmptyImageError("图片大小超出限制")
         if value.startswith("data:"):
             if not value.startswith("data:image/") or ";base64," not in value:
-                raise NativeReplyError("图片编码格式不支持")
+                raise EmptyImageError("图片编码格式不支持")
             value = value.split(",", 1)[1]
         try:
             data = base64.b64decode(value, validate=True)
         except ValueError as exc:
-            raise NativeReplyError("图片编码无效") from exc
-        return ImageSettings._check_image(data)
+            raise EmptyImageError("图片编码无效") from exc
+        try:
+            return ImageSettings._check_image(data)
+        except NativeReplyError as exc:
+            raise EmptyImageError(str(exc)) from exc
 
     @staticmethod
     def _check_image(data):
@@ -2094,7 +2144,7 @@ class ImageSettings:
         """沿用当前有限重试策略；带错误码/类型的错误体与无信息的未知结果区分。
 
         可重试不代表上游免计费；计费与请求幂等性由实际连接决定。
-        内容拒绝由外层单独使用原句重发预算。"""
+        内容拒绝是否改写由外层失败后的校验步骤决定。"""
         if isinstance(exc, asyncio.CancelledError):
             return False
         kind = getattr(exc, "kind", None)
@@ -2119,34 +2169,36 @@ class ImageSettings:
             "ClientOSError", "ClientPayloadError"))
 
     async def _request_with_retry(self, values, connection, prompt, reference):
-        """同一任务内按配置有限重试，成功即返回，耗尽后交接。
+        """普通聊天、定时任务与 LE 承诺图共用的唯一上游请求入口。
 
-        网络类仍最多追加两次；内容拒绝次数读「生图改词」配置。
-        本地任务只预占一次额度；这不代表实际 HTTP 请求只计费一次。
+        首次直接用模型原文；失败后复用现有校验（_prepare_guarded_prompt）
+        与现有改写（_revise_after_reject）得到下一次描述。
+        重试次数取 prompt_guard_retry_limit：总尝试次数 = 1 + 该配置值。
+        每次上游请求固定 45 秒；最后一次仍是超时时抛 ImageTimeoutError，
+        由上层落明确的 timeout 失败回执，而不是 result_unknown。
+        校验认为改词会改变姿势/表情/衣着时抛 PromptReviewError，由上层询问用户
+        或（定时任务无人确认时）停手，不再发下一次请求。
+        LE 承诺图片的内容拒绝/限流仍沿用现有移交；超时允许在该链路内重试。
         无错误码/类型且无法确认结果的响应不自动重发。"""
-        delay = IMAGE_RETRY_BASE_SECONDS
-        retried = 0          # 可重试错误（超时/5xx/网络）的次数
-        content_retried = 0  # 内容审核拒绝后改词重试的次数
-        try:
-            policy = self.prompt_policy()
-        except Exception:
-            policy = {}
-        content_limit = (max(0, min(10, int(policy.get(
-            "retry_limit", CONTENT_RETRY_ATTEMPTS) or 0)))
-            if policy.get("enabled", True) else 0)
-        total_attempts = IMAGE_REQUEST_ATTEMPTS + content_limit
-        for attempt in range(1, total_attempts + 1):
+        attempts = self.image_attempts(values)
+        current = prompt
+        retries = 0
+        for attempt in range(1, attempts + 1):
             try:
                 return await asyncio.wait_for(
-                    self._request(values, connection, prompt, reference),
-                    values["timeout_seconds"])
+                    self._request(values, connection, current, reference),
+                    IMAGE_REQUEST_TIMEOUT_SECONDS)
             except asyncio.CancelledError:
+                raise
+            except ImageTimeoutError:
                 raise
             except Exception as exc:
                 event = IMAGE_EVENT.get()
                 reason = getattr(exc, "kind", None) or type(exc).__name__
-                # LE 的延迟图片有持久执行阶段：未知结果不能在内部再发收费请求。
+                # LE 的延迟图片有持久执行阶段：未知结果不在内部重发；
+                # 但超时是明确的本地等待失败，允许按配置继续重试。
                 if (event and event.get_extra("livingemotion:promise_id")
+                        and not isinstance(exc, asyncio.TimeoutError)
                         and describe_failure(exc, requested=True)[0] in {
                             "result_unknown", "delivery_unknown"}):
                     raise
@@ -2159,59 +2211,91 @@ class ImageSettings:
                             and reason == "content_rejected")):
                     # 451/内容安全是策略拒绝；同句重试和自动改写都可能变成
                     # 绕过审核。直接交给 LE 的“调整画面还是算了”终态。
-                    if event:
-                        event.set_extra("_livinghello_prompt_retry_count", content_retried)
-                        event.set_extra("_livinghello_image_local_retries", content_retried)
+                    self._record_retry(event, revised=False, retried=False)
                     raise
-                if reason == "content_rejected":
-                    if content_retried < content_limit and attempt < total_attempts:
-                        content_retried += 1
-                        if event:
-                            event.set_extra("_livinghello_prompt_retry_count", content_retried)
-                            emit(event, "image_retry", "retry",
-                                 attempt=attempt, reason=reason)
-                        revised = await self._revise_after_reject(
-                            event, values, connection, prompt, content_retried)
-                        if revised:
-                            prompt = revised
-                            # 关键：改词结果必须写回 guarded，否则 _request() 仍会用首次
-                            # 缓存的 styled_prompt，重写内容永远到不了 HTTP 请求。
-                            guarded = event.get_extra("_livinghello_prompt_guard") if event else None
-                            if isinstance(guarded, dict):
-                                guarded = dict(guarded)
-                                guarded["prompt"] = revised
-                                guarded["styled_prompt"] = self.prompt_body(values, guarded)
-                                guarded["hits"] = list(guarded.get("hits") or []) + ["model_revise"]
-                                event.set_extra("_livinghello_prompt_guard", guarded)
-                            self.plugin.logger.warning(
-                                "[LH-img] 内容审核拒绝，第 %d/%d 次改用模型重写描述（%d字，进入下一次请求）",
-                                content_retried, content_limit, len(revised))
-                        else:
-                            self.plugin.logger.warning(
-                                "[LH-img] 内容审核拒绝，原句第 %d/%d 次重发",
-                                content_retried, content_limit)
-                        await asyncio.sleep(delay)
-                        delay = min(8.0, delay * 2)
-                        continue
-                    if event:
-                        event.set_extra("_livinghello_prompt_retry_count", content_retried)
-                        event.set_extra("_livinghello_image_local_retries",
-                                        retried + content_retried)
+                # 只有还可能成功的失败才值得在校验后重试；鉴权/参数错误与下载失败
+                # 重发只会重复收费，直接保留现有失败处理。
+                if not (reason == "content_rejected" or self._retryable_image_error(exc)
+                        or self._missing_image(exc)):
+                    self._record_retry(event, revised=False, retried=False)
                     raise
-                if (retried >= IMAGE_REQUEST_ATTEMPTS - 1
-                        or not self._retryable_image_error(exc)):
-                    if event:
-                        event.set_extra("_livinghello_image_local_retries", retried)
+                if attempt >= attempts:
+                    # 最后一次仍是超时：转成明确 timeout，不能让上层落成 result_unknown。
+                    if isinstance(exc, asyncio.TimeoutError):
+                        raise ImageTimeoutError() from None
                     raise
-                retried += 1
+                candidate, revised = await self._review_failed_prompt(
+                    event, values, connection, current, exc, attempt)
+                if reason == "content_rejected" and not revised:
+                    # 内容拒绝且没有可用改写：同句重发只会重复收费，不再请求。
+                    self._record_retry(event, revised=False, retried=False)
+                    raise
+                retries += 1
+                self._record_retry(event, revised=revised, retried=retries)
                 if event:
-                    emit(event, "image_retry", "retry", attempt=attempt, reason=reason)
+                    emit(event, "image_retry", "retry", attempt=attempt + 1, reason=reason)
                 self.plugin.logger.warning(
-                    "[LivingHello] 生图失败（%s），本地第 %d/%d 次重试",
-                    reason, retried, IMAGE_REQUEST_ATTEMPTS)
-                await asyncio.sleep(delay)
-                delay = min(8.0, delay * 2)
-        raise AssertionError("unreachable")
+                    "[LH-img] 第 %d 次请求失败（%s），按%s描述重试（%d/%d）",
+                    attempt, reason, "校验改写后的" if revised else "原",
+                    retries, attempts - 1)
+                await asyncio.sleep(IMAGE_RETRY_BASE_SECONDS)
+                current = candidate
+
+    async def _review_failed_prompt(self, event, values, connection, prompt, exc, attempt=1):
+        """首次失败后才走现有校验：复用 _prepare_guarded_prompt 与 _revise_after_reject。
+
+        不另建校验/改写路径；返回下一次请求要用的描述与是否发生改写，
+        要求用户确认时抛 PromptReviewError。attempt 用于区分同一轮的不同改词请求。"""
+        if not event:
+            return prompt, False
+        if event.get_extra("_livinghello_image_prompt_repair"):
+            # 本次用的就是已确认的改词候选，不再二次校验/改写。
+            return prompt, False
+        guard = event.get_extra("_livinghello_prompt_guard")
+        card = guard.get("character_card", "") if isinstance(guard, dict) else ""
+        guarded = self._prepare_guarded_prompt(event, values, connection, prompt, card)
+        event.set_extra("_livinghello_prompt_guard", guarded)
+        candidate = str(guarded.get("prompt") or "").strip() or prompt
+        if candidate != prompt.strip():
+            return candidate, True
+        if getattr(exc, "kind", None) != "content_rejected":
+            return candidate, False
+        try:
+            policy = self.prompt_policy()
+        except Exception:
+            policy = {}
+        if not (policy.get("enabled", True) and int(policy.get("retry_limit", 0) or 0) > 0):
+            # 自动改词已关闭：不能靠同句重发碰运气。
+            return candidate, False
+        revised = await self._revise_after_reject(event, values, connection, prompt, attempt)
+        if not revised:
+            return candidate, False
+        self._write_prompt_guard(event, values, revised)
+        return revised, True
+
+    def _write_prompt_guard(self, event, values, text):
+        """改词结果必须写回 guarded，否则 _request() 仍会用首次缓存的 styled_prompt。"""
+        guard = event.get_extra("_livinghello_prompt_guard") if event else None
+        if not isinstance(guard, dict):
+            return
+        guard = dict(guard)
+        guard["prompt"] = text
+        guard["styled_prompt"] = self.prompt_body(values, guard)
+        guard["hits"] = list(guard.get("hits") or []) + ["model_revise"]
+        event.set_extra("_livinghello_prompt_guard", guard)
+
+    @staticmethod
+    def _record_retry(event, *, revised, retried):
+        """记录本轮是否改写、是否发生过第二次请求；供回执与失败说明使用。"""
+        if not event:
+            return
+        event.set_extra("_livinghello_prompt_retry_count", int(revised))
+        event.set_extra("_livinghello_image_local_retries", int(retried))
+
+    @staticmethod
+    def _missing_image(exc):
+        """上游返回成功却没有可用图片：属于首次失败，可按校验后的描述再试一次。"""
+        return isinstance(exc, EmptyImageError)
 
     async def _revise_after_reject(self, event, values, connection, prompt, attempt):
         """内容审核拒绝后，交给提示词调整模型按用户目的重写整段提示词；不可用时返回 None。"""
@@ -2427,7 +2511,7 @@ class ImageSettings:
     @staticmethod
     def extract(payload, *, status=200):
         if not isinstance(payload, dict):
-            raise NativeReplyError("生图服务返回错误或无效响应")
+            raise EmptyImageError("生图服务返回错误或无效响应")
         if payload.get("error"):
             raise payload_failure(status, payload)
         # 保留线上阿里百炼兼容响应：output.choices[].message.content[].image。
@@ -2456,7 +2540,7 @@ class ImageSettings:
                 if markdown:
                     return markdown[1]
                 return value
-        raise NativeReplyError("生图响应中没有图片")
+        raise EmptyImageError("生图响应中没有图片")
 
     async def close(self):
         self._closed = True

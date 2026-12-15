@@ -7,6 +7,7 @@ import json
 import math
 import random
 import re
+import threading
 import time
 from collections import defaultdict, deque
 from dataclasses import replace
@@ -62,6 +63,7 @@ if __package__:  # 作为插件包加载时走相对导入
     from .reply.guard_expression import Expression, takeover
     from .integrations.guard_livingemotion import availability_reason, is_state_line, state_lines
     from .integrations.guard_coupling import snapshot as coupling_snapshot, enabled as coupling_enabled, clean_request
+    from .integrations.guard_steering import bind_current as bind_steering
     from .integrations.guard_tool_loop import bind_current as bind_tool_loop
     from .integrations.guard_tool_result import failed as tool_result_failed
     from .gate.guard_classifier_outage import (
@@ -122,6 +124,7 @@ else:  # 单文件调试兜底
     from reply.guard_expression import Expression, takeover
     from integrations.guard_livingemotion import availability_reason, is_state_line, state_lines
     from integrations.guard_coupling import snapshot as coupling_snapshot, enabled as coupling_enabled, clean_request
+    from integrations.guard_steering import bind_current as bind_steering
     from integrations.guard_tool_loop import bind_current as bind_tool_loop
     from integrations.guard_tool_result import failed as tool_result_failed
     from gate.guard_classifier_outage import (
@@ -185,6 +188,12 @@ EARLY_ACK_TEXTS = (
 EARLY_ACK_DEFAULT_CONFIGS = {
     (), ("我看看",), LEGACY_EARLY_ACK_TEXTS, LEGACY_EARLY_ACK_TEXTS_12,
 }
+# 其他插件直发私聊不会产生事件；LH 只缓存最近少量正文，下一轮请求注入一次。
+OUTBOUND_NOTE_HEADER = "[本会话最近由其他插件代发]"
+OUTBOUND_NOTE_TTL_SECONDS = 1800.0
+OUTBOUND_NOTE_LIMIT = 8
+OUTBOUND_NOTE_MAX_CHARS = 800
+_OUTBOUND_STATE_LOCK = threading.Lock()
 
 
 class Main(Star):
@@ -219,6 +228,8 @@ class Main(Star):
         self.last_bot_line: dict[str, str] = {}
         self.last_bot_line_at: dict[str, float] = {}
         self.context_revision: dict[str, int] = defaultdict(int)
+        self._outbound_notes: dict[str, deque[dict]] = {}
+        self._outbound_notes_lock = threading.RLock()
         # 水位轮次：按 (scene, owner_sender) 记录仍在生成/待发送的回复。
         self.active_reply_turns: dict[tuple[str, str], TurnRecord] = {}
         self._turn_lock = asyncio.Lock()
@@ -535,6 +546,115 @@ class Main(Star):
             })
         except Exception:
             return False
+        return True
+
+    def _outbound_notes_state(self):
+        """惰性兜底：测试常用 Main.__new__ 构造，不能依赖 __init__ 已跑过。"""
+        notes = getattr(self, "_outbound_notes", None)
+        lock = getattr(self, "_outbound_notes_lock", None)
+        if isinstance(notes, dict) and lock is not None:
+            return notes, lock
+        with _OUTBOUND_STATE_LOCK:
+            notes = getattr(self, "_outbound_notes", None)
+            lock = getattr(self, "_outbound_notes_lock", None)
+            if not isinstance(notes, dict):
+                notes = {}
+                self._outbound_notes = notes
+            if lock is None:
+                lock = threading.RLock()
+                self._outbound_notes_lock = lock
+        return notes, lock
+
+    @staticmethod
+    def _is_private_umo(umo) -> bool:
+        parts = str(umo or "").split(":")
+        return (len(parts) >= 3 and bool(parts[0])
+                and parts[1] == "FriendMessage" and bool(":".join(parts[2:])))
+
+    @staticmethod
+    def _clean_outbound_text(text) -> str:
+        """转义后截断；内部块标记不能借其他插件的正文混进提示词。"""
+        value = str(text or "").replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
+        value = html.escape(value.strip(), quote=False)
+        value = value.replace(OUTBOUND_NOTE_HEADER, "［本会话最近由其他插件代发］")
+        if len(value) > OUTBOUND_NOTE_MAX_CHARS:
+            value = value[:OUTBOUND_NOTE_MAX_CHARS] + "…（超出部分已省略）"
+        return value
+
+    @staticmethod
+    def _prune_outbound_notes(rows, now: float) -> None:
+        fresh = [row for row in rows
+                 if now - float(row.get("at") or 0) <= OUTBOUND_NOTE_TTL_SECONDS]
+        rows.clear()
+        rows.extend(fresh)
+
+    def note_outbound_message(self, umo: str, text: str, source: str,
+                              message_id: str = "", at: float | None = None) -> bool:
+        """登记其他插件刚发到私聊的消息，供 LH 下一轮请求看到。
+
+        只登记私聊；按 umo 隔离，最多 8 条、30 分钟过期。有 message_id 时按
+        message_id 去重，没有时按 (source, text) 去重。返回是否新增。
+        日志只记来源、条数和长度，不打印正文。
+        """
+        if not self._is_private_umo(umo):
+            return False
+        source = " ".join(str(source or "unknown").split())[:40] or "unknown"
+        clean = self._clean_outbound_text(text)
+        if not clean:
+            return False
+        now = time.time()
+        try:
+            stamp = float(at) if at is not None else now
+        except (TypeError, ValueError):
+            stamp = now
+        if not math.isfinite(stamp):
+            stamp = now
+        message_id = str(message_id or "")
+        notes, lock = self._outbound_notes_state()
+        with lock:
+            rows = notes.setdefault(str(umo), deque(maxlen=OUTBOUND_NOTE_LIMIT))
+            self._prune_outbound_notes(rows, now)
+            for row in rows:
+                if message_id:
+                    if row.get("message_id") == message_id:
+                        return False
+                elif row.get("source") == source and row.get("text") == clean:
+                    return False
+            rows.append({"text": clean, "source": source,
+                         "message_id": message_id, "at": stamp})
+            count = len(rows)
+        self.logger.info("[LivingHello] 代发消息登记 source=%s count=%d chars=%d",
+                         source, count, len(clean))
+        return True
+
+    def _take_outbound_context(self, umo: str) -> str:
+        """取出并消费该 umo 的代发正文；跨会话不串，过期条目直接丢弃。"""
+        notes, lock = self._outbound_notes_state()
+        with lock:
+            rows = notes.pop(str(umo or ""), None)
+            if not rows:
+                return ""
+            self._prune_outbound_notes(rows, time.time())
+            rows = list(rows)
+        if not rows:
+            return ""
+        lines = [OUTBOUND_NOTE_HEADER]
+        for row in rows:
+            stamp = time.strftime("%H:%M:%S", time.localtime(float(row.get("at") or 0)))
+            lines.append(f"- 来源: {row.get('source') or 'unknown'} | 时间: {stamp}")
+            lines.append("  内容: " + str(row.get("text") or "").replace("\n", "\n    "))
+        return "\n".join(lines)
+
+    def _attach_outbound_context(self, event, req) -> bool:
+        """把代发正文作为临时块挂到当前请求；注入成功即消费，避免重复。"""
+        parts = getattr(req, "extra_user_content_parts", None)
+        if not isinstance(parts, list):
+            return False
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        text = self._take_outbound_context(umo)
+        if not text:
+            return False
+        parts.append(TextPart(text=text).mark_as_temp())
         return True
 
     def _block_message_policy(self, event, reason):
@@ -1585,6 +1705,9 @@ class Main(Star):
         if extra_expression:
             req.extra_user_content_parts.append(TextPart(text=extra_expression).mark_as_temp())
 
+        # 其他插件直发私聊没有事件；把本轮之前登记的正文补成临时块，注入后消费。
+        self._attach_outbound_context(event, req)
+
         # 图片预算：base64 原图能把上下文撑到几十万 token，必须在最后一次请求前排掉。
         # 放在这里是因为此时 LivingHello、分片、image_history、其他插件的图片都已追加完。
         if not event.get_extra("_livinghello_image_budget_done"):
@@ -1757,6 +1880,8 @@ class Main(Star):
             output.bind(event, runner)
         # 工具循环护栏：相同调用去重，只读工具异常由本地重试。
         bind_tool_loop(event, run_context, self)
+        # 底座 steering 是会话级；在 LH 侧收紧为同 owner、同碎片窗口内才可打断。
+        bind_steering(event, run_context, self)
         # 宿主已选择本轮provider；只取名称，后备切换的最终归属仍以宿主日志为准。
         try:
             provider = await self.context.get_using_provider_async(umo=event.unified_msg_origin)
@@ -5010,6 +5135,32 @@ class Main(Star):
                     break
                 if all(old["url"] != image["url"] for old in result):
                     result.append(image)
+        # 合并转发里的图片只有理解阶段展开过，闸门自己只看得到顶层 Image。
+        # 不补进来，判定模型一旦请求看图就会被误报成 image_unavailable。
+        for source in event.get_extra("_livinghello_fragment_sources") or (event,):
+            observation = source.get_extra("_livinghello_understanding")
+            if observation is None:
+                continue
+            image_meta = getattr(observation, "image_sources", ()) or ()
+            for index, url in enumerate(getattr(observation, "images", ()) or ()):
+                if len(result) >= 3:
+                    break
+                if index >= len(image_meta):
+                    continue
+                meta = image_meta[index] if isinstance(image_meta[index], dict) else {}
+                if meta.get("source") != "current":
+                    continue
+                value = str(url or "")
+                if not value or any(old.get("url") == value for old in result):
+                    continue
+                result.append({
+                    "url": value,
+                    "source": "current",
+                    "sender_id": str(meta.get("sender") or ""),
+                    "session": str(event.unified_msg_origin or ""),
+                    "message_id": str(meta.get("message_id") or ""),
+                    "age_seconds": str(meta.get("age_seconds") or "0"),
+                })
         now = time.monotonic()
         rows = list(getattr(self, "recent_images", {}).get(group_key, ()))
         current_stamp = event.get_extra("_livinghello_recorded_at")

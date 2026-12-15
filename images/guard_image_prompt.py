@@ -341,6 +341,12 @@ class ImagePromptMapping:
                 "rules_source": self.rules_source, "load_status": self.load_status,
                 "rules_file": self.rules_file, "rules_mtime_ns": self._stamp[1]}
 
+    def raw(self, values, connection, original):
+        """首次请求直接用模型写的原文：不套用规则、不做等价性判断。"""
+        return {"original": original, "prompt": original,
+                "scope": self.scope(values, connection),
+                "hits": [], "candidates": [], "learned": []}
+
     def apply(self, values, connection, original, repair=None):
         scope = self.scope(values, connection)
         result = {"original": original, "prompt": original, "scope": scope, "hits": [],

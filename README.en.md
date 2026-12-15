@@ -4,8 +4,8 @@
 
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
-[![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.30.2-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.30-3a8060)](CHANGELOG.md)
+[![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
+[![Version](https://img.shields.io/badge/version-2.11.33-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -31,7 +31,7 @@ See the [independent runtime guide](docs/independent-runtime.md) for freshness a
 
 ## 🚀 Quick start
 
-1. Install on AstrBot 4.29.1 or later (verified on 4.29.1 and 4.30.2) and open the `guard` page.
+1. Install on AstrBot 4.29.1–4.31.x and open the `guard` page.
 2. Open **快速开始** (Quick Start) and review the gate mode, classifier, reply scope, and native reply model.
 3. Adjust reply behavior, media, integrations, and outage recovery as needed. Set the persona in AstrBot.
 4. Save your changes, send a message in a test conversation, and check its decision and delivery in Recent Decisions.
@@ -95,7 +95,7 @@ Open Prompt Injection to review managed presets and edit the ordinary prompts. P
 
 ## 🧩 Compatibility
 
-Requires AstrBot 4.29.1 or later. LivingEmotion and LivingMemory are optional.
+Requires AstrBot 4.29.1–4.31.x. LivingEmotion and LivingMemory are optional.
 
 | Platform | AstrBot adapter | Scope |
 | --- | --- | --- |
@@ -114,6 +114,12 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.33** sends the model prompt directly on the first image attempt and only uses the existing validation/rewrite path after a failure; each upstream request is fixed at 45 seconds; retry count comes from `image_generation.json → prompt_guard_retry_limit` (production 5, six attempts total); the image tool's `execution_timeout` is calculated from that configuration and applies only to the image tool; after retries are exhausted the final receipt is `timeout` instead of `result_unknown`. See the [changelog](CHANGELOG.md).
+
+**2.11.32** lets other plugins register a direct private send through `note_outbound_message`; LivingHello injects it once as a temporary block on the next request and consumes it. Notes are isolated per UMO, capped at 8 entries with a 30-minute TTL, deduplicated by message ID or source+text, and logs never include the body. `astrbot_version` is widened to `>=4.29.1,<4.32` to support 4.31.x. See the [changelog](CHANGELOG.md).
+
+**2.11.31** feeds merged-forward images into the reply gate so a judge-model image request no longer reports `image_unavailable`; steering is restricted to the same owner inside the fragment window, while other senders or out-of-window messages become separate turns; cron `send_message_to_user` sends pure text with the reply segmentation policy, leaves attachments intact, and retries only unsent segments after a partial failure. See the [changelog](CHANGELOG.md).
 
 **2.11.30** fixes retries being cancelled by an out-of-window new message misclassified as `context_changed`: retry now uses `_stale_reason` only, so it stops only for recall, expiry, or a same-owner supersede inside the watermark window, and keeps retrying outside the window. Also fixes one inbound message incrementing `context_revision` twice. Read-only production logs confirm the original request ended as `CancelledError`/`aborted`; the full offline suite has 0 new failures. See the [changelog](CHANGELOG.md).
 

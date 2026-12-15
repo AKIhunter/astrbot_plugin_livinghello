@@ -27,14 +27,17 @@ from astrbot.api import logger
 from .guard_tool_result import failed as tool_result_failed
 
 try:
+    from ..event_compat import is_cron_event
     from ..observability.guard_request_trace import emit
     from ..reply.guard_reply_fallback import find_current_runner
 except ImportError:  # 兼容单文件调试与测试入口
+    from event_compat import is_cron_event
     from observability.guard_request_trace import emit
     from reply.guard_reply_fallback import find_current_runner
 
 CACHE_KEY = "_livinghello_tool_result_cache"
 STATS_KEY = "_livinghello_tool_loop_stats"
+SEGMENT_KEY = "_livinghello_cron_segment_progress"
 
 DEFAULT_ATTEMPTS = 3
 CACHE_LIMIT = 64
@@ -151,6 +154,38 @@ def _with_notice(items: list[Any], text: str) -> list[Any]:
     return out
 
 
+def _plain_texts(messages) -> list[str] | None:
+    """纯文本参数返回文本列表；夹带附件返回 None，整条保持原样。"""
+    if not isinstance(messages, list) or not messages:
+        return None
+    texts = []
+    for message in messages:
+        if not isinstance(message, dict):
+            return None
+        if str(message.get("type", "")).lower() != "plain":
+            return None
+        texts.append(str(message.get("text", "")))
+    return texts
+
+
+def _segment_digest(tool_args: dict[str, Any]) -> str:
+    payload = json.dumps(
+        [str(tool_args.get("session") or ""), tool_args.get("messages")],
+        ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _item_text(items: list[Any]) -> str:
+    parts = []
+    for item in items:
+        if isinstance(item, mcp.types.CallToolResult):
+            parts.extend(str(getattr(content, "text", "") or "")
+                         for content in item.content)
+        elif item is not None:
+            parts.append(str(item))
+    return "\n".join(part for part in parts if part)
+
+
 def _remember(cache: dict[str, Any], key: str, items: list[Any], failed: bool) -> None:
     if len(cache) >= CACHE_LIMIT and key not in cache:
         cache.pop(next(iter(cache)), None)
@@ -178,6 +213,58 @@ class GuardedToolExecutor:
         if type(value) is int and 1 <= value <= 5:
             return value
         return DEFAULT_ATTEMPTS
+
+    async def _cron_segments(self, tool, run_context, event, tool_args):
+        """cron 纯文本按回复分段口径逐段发送；None 表示不接管。"""
+        if _tool_name(tool) != "send_message_to_user" or not is_cron_event(event):
+            return None
+        texts = _plain_texts(tool_args.get("messages"))
+        if texts is None:
+            return None
+        splitter = getattr(getattr(self.plugin, "segments", None), "text_parts", None)
+        segments = splitter(event, texts) if callable(splitter) else None
+        if not segments or len(segments) < 2:
+            return None
+        digest = _segment_digest(tool_args)
+        progress = event.get_extra(SEGMENT_KEY)
+        if not isinstance(progress, dict):
+            progress = {}
+            event.set_extra(SEGMENT_KEY, progress)
+        row = progress.get(digest)
+        if not isinstance(row, dict) or row.get("total") != len(segments):
+            row = progress[digest] = {"total": len(segments), "sent": set()}
+        sent, delivered, failures = row["sent"], [], []
+        for index, text in enumerate(segments):
+            if index in sent:
+                continue
+            args = dict(tool_args)
+            args["messages"] = [{"type": "plain", "text": text}]
+            try:
+                items = [item async for item in self.original.execute(
+                    tool=tool, run_context=run_context, **args)]
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                failures.append(f"segment {index + 1}: {exc!s}")
+                continue
+            body = _item_text(items)
+            if not items or _is_error(items):
+                failures.append(f"segment {index + 1}: {body or 'empty result'}")
+                continue
+            sent.add(index)
+            if body:
+                delivered.append(body)
+        if len(sent) >= len(segments):
+            progress.pop(digest, None)
+            if not progress:
+                event.set_extra(SEGMENT_KEY, None)
+        emit(event, "cron_segments", "failed" if failures else "success",
+             count=len(segments), reason="; ".join(failures)[:120])
+        ok = list(dict.fromkeys(delivered))
+        if failures:
+            return [_text_notice("\n".join(ok + ["error: " + "；".join(failures)]),
+                                 is_error=True)]
+        return [_text_notice(ok[-1] if ok else "Message sent", is_error=False)]
 
     async def execute(self, tool, run_context, **tool_args):
         event = _event_of(run_context)
@@ -210,6 +297,15 @@ class GuardedToolExecutor:
                         "\n\n[duplicate suppressed] 同一工具和参数在本轮已执行过，"
                         "以上为上次结果，不要再次调用该工具。"):
                     yield item
+            return
+
+        # cron 纯文本逐段发送；部分失败只补未发段，不整轮重发。
+        segmented = await self._cron_segments(tool, run_context, event, tool_args)
+        if segmented is not None:
+            if not _is_error(segmented):
+                _remember(cache, key, segmented, False)
+            for item in segmented:
+                yield item
             return
 
         attempts = self._attempts()

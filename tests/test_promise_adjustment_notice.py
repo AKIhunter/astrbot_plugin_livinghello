@@ -35,8 +35,9 @@ class AdjustmentNoticeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen["handoff_version"], 2)
         self.assertEqual(event.extra["_livinghello_image_failure"]["handoff_state"], "accepted")
         self.assertFalse(event.extra["_livinghello_image_failure"]["adjustment_asked"])
-        self.assertEqual(seen["prompt_retry_count"], 5)
-        self.assertEqual(self.service._request.await_count, 6)
+        self.assertEqual(seen["prompt_retry_count"], 0)
+        # 内容拒绝且没有可用改写：只发首次原文请求，不再重复收费。
+        self.assertEqual(self.service._request.await_count, 1)
         self.assertEqual(self.service.used(), 0)
 
     async def test_question_still_exists_when_le_unavailable(self):

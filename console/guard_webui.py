@@ -975,8 +975,14 @@ async def _state(plugin: Any) -> dict[str, Any]:
     decisions = await _decision_rows(plugin, engine.log.recent(10))
     mark("最近判定")
 
+    image_service = plugin._image_generation()
     data = {
-        "version": "2.11.30",
+        "version": "2.11.33",
+        "image_tool": {
+            "retry_limit": image_service.retry_limit(),
+            "attempts": image_service.image_attempts(),
+            "execution_timeout": image_service.image_tool_timeout(),
+        },
         "mode": engine.mode(),
         "modeLabels": MODE_LABELS,
         "config": config,

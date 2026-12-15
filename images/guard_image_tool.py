@@ -37,6 +37,13 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
         "required": ["prompt"],
         "additionalProperties": False,
     })
+    execution_timeout: float | None = None
+
+    def __post_init__(self):
+        if self.execution_timeout is None and self.service is not None:
+            getter = getattr(self.service, "image_tool_timeout", None)
+            if callable(getter):
+                self.execution_timeout = getter()
 
     async def call(self, context, **kwargs):
         node = context

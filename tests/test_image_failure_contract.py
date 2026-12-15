@@ -89,20 +89,20 @@ class ImageFailureFlowTests(unittest.IsolatedAsyncioTestCase):
         result = await Main.generate_deferred_image(self.plugin, event, "猫")
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["failure"]["kind"], "content_rejected")
-        # 明确拒绝沿用原描述最多请求六次（初次 + 5 次重试），最后只交接一次失败。
-        self.assertEqual(self.service._request.await_count, 6)
+        # 明确拒绝且没有可用改写时不重复请求，只交接一次失败。
+        self.assertEqual(self.service._request.await_count, 1)
         event.send.assert_not_awaited()
 
-    async def test_deferred_timeout_stays_unknown(self):
+    async def test_deferred_timeout_is_explicit_timeout(self):
         self.plugin.get_deferred_image_contract = lambda: Main.get_deferred_image_contract(self.plugin)
         self.service._request.side_effect = asyncio.TimeoutError()
         result = await Main.generate_deferred_image(self.plugin, fixtures.Event(), "猫")
-        self.assertEqual(result["status"], "unknown")
-        # 未知结果也必须携带诊断，供 LE 停止自动重试并提示核对上游。
-        self.assertEqual(result["failure"]["kind"], "result_unknown")
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["failure"]["kind"], "timeout")
+        self.assertEqual(result["failure"]["failure_class"], "timeout")
         self.assertTrue(result["failure"]["requested"])
-        self.assertEqual(result["failure"]["exception_type"], "TimeoutError")
-        # 超时在本地按原描述重试 3 次；仍失败才进入未知结果。
+        self.assertEqual(result["failure"]["exception_type"], "ImageTimeoutError")
+        # 配置的 2 次重试全部用满后返回明确 timeout，而不是 result_unknown。
         self.assertEqual(self.service._request.await_count, 3)
 
     async def test_synchronous_failure_notice_only_hands_off_once(self):
@@ -127,7 +127,7 @@ class ImageFailureFlowTests(unittest.IsolatedAsyncioTestCase):
             await self.service._run_image_job(event, job)
             await self.service._notify_image_failure(
                 event, job, event.get_extra("_livinghello_image_failure"))
-        # 502 属于可重试失败：同一任务内共请求 3 次；交接成功后 LH 不再发说明。
+        # 502 属于可重试失败：首次 + 配置的 2 次重试，共三次请求；交接成功后 LH 不再发说明。
         self.assertEqual(self.service._request.await_count, 3)
         event.send.assert_not_awaited()
         handoff.assert_awaited_once()
@@ -231,7 +231,7 @@ class ImageFailureHttpTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("failed", api_states)
                     self.assertNotIn("success", api_states)
                     self.assertNotIn("untrusted-upstream-body", response)
-        # 两个协议×三个回合，明确内容拒绝每回合最多请求六次（初次 + 5 次重试）。
-        self.assertEqual(len(self.received), 36)
+        # 两个协议×三个回合，明确内容拒绝每回合只请求一次（没有可用改写）。
+        self.assertEqual(len(self.received), 6)
         # 每个任务只预占一次本地额度。
         self.assertEqual(self.service.used(), 0)

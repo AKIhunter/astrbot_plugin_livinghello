@@ -30,6 +30,16 @@ except ImportError:
 _SENTENCE_TAIL = "。．.！!？?~…，,、；;：:"
 
 
+class _TextResult:
+    """cron 工具纯文本的临时结果，只用来复用 ReplySegments 的分段口径。"""
+
+    def __init__(self, texts):
+        self.chain = [Plain(str(text)) for text in texts]
+
+    def is_llm_result(self):
+        return True
+
+
 class ReplySegments:
     def __init__(self, plugin):
         self.plugin = plugin
@@ -54,6 +64,17 @@ class ReplySegments:
 
     def active(self, event):
         return managed_options(self.config(event)) is not None
+
+    def text_parts(self, event, texts):
+        """把工具纯文本按本轮回复口径拆分；None 表示不分段、保持原样。"""
+        values = [str(text) for text in texts if str(text or "").strip()]
+        if not values:
+            return None
+        result = _TextResult(values)
+        if not self.prepare(event, result):
+            return None
+        return [part.text for part in result.chain
+                if isinstance(part, Plain) and part.text.strip()]
 
     def deduplicate(self, event, result):
         if (not self.active(event) or result is None

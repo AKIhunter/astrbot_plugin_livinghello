@@ -86,18 +86,19 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {"status": "unavailable"})
         self.service._request.assert_not_awaited()
 
-    async def test_deferred_unknown_never_claims_delivery(self):
+    async def test_deferred_timeout_never_claims_delivery(self):
         self.plugin.get_deferred_image_contract = lambda: Main.get_deferred_image_contract(self.plugin)
         self.service._request.side_effect = TimeoutError()
         event = Event()
-        event.set_extra("livingemotion:promise_id", "deferred-unknown")
+        event.set_extra("livingemotion:promise_id", "deferred-timeout")
         result = await Main.generate_deferred_image(self.plugin, event, "猫")
-        self.assertEqual(result["status"], "unknown")
-        self.assertEqual(result["failure"]["kind"], "result_unknown")
-        self.assertEqual(result["failure"]["exception_type"], "TimeoutError")
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["failure"]["kind"], "timeout")
+        self.assertEqual(result["failure"]["failure_class"], "timeout")
+        self.assertEqual(result["failure"]["exception_type"], "ImageTimeoutError")
         self.assertTrue(result["failure"]["requested"])
-        # 延迟图片结果未知只记录原请求，不在内部重新收费。
-        self.assertEqual(self.service._request.await_count, 1)
+        # 配置的 2 次重试全部用满后返回明确 timeout，不自动领取投递。
+        self.assertEqual(self.service._request.await_count, 3)
 
     async def test_deferred_fixed_id_keeps_paid_call_idempotent(self):
         self.plugin.get_deferred_image_contract = lambda: Main.get_deferred_image_contract(self.plugin)
@@ -241,11 +242,11 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
                          ["橙色猫的自拍", "橙色猫的自拍"])
         model.assert_awaited_once()
 
-    async def test_promise_replay_does_not_redraft_or_request_after_unknown(self):
+    async def test_promise_replay_does_not_redraft_or_request_after_timeout(self):
         self.service._request.side_effect = TimeoutError()
         model = AsyncMock(return_value="橙色猫的自拍")
         outcome = await self.generate_promise(self.promise_event(), model)
-        self.assertEqual((outcome["status"], outcome["failure"]["kind"]), ("unknown", "result_unknown"))
+        self.assertEqual((outcome["status"], outcome["failure"]["kind"]), ("waiting", "timeout"))
         restored = ImageSettings(self.plugin)
         restored.values.update(self.service.values)
         self.plugin._image_generation = lambda: restored
@@ -254,7 +255,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((replay["status"], replay["reason"]), ("unknown", "attempt_already_claimed"))
         model.assert_awaited_once()
         replay_model.assert_not_awaited()
-        self.service._request.assert_awaited_once()
+        self.assertEqual(self.service._request.await_count, 3)
         self.context.send_message.assert_not_awaited()
 
     async def test_promise_delivery_and_receipt_reject_other_bindings(self):
@@ -860,7 +861,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("secret-marker",result)
         self.assertEqual(self.service.used(),0)
         self.assertIsNone(self.service.quota_reason())
-        # 超时在同一个请求号内按原描述重试，最多 3 次。
+        # 首次按原文请求失败后，校验不改词，按配置的 2 次重试共三次请求。
         self.assertEqual(self.service._request.await_count,3)
 
     async def test_missing_reference_never_requests_or_consumes(self):
@@ -1043,7 +1044,7 @@ class ImageHttpTests(unittest.IsolatedAsyncioTestCase):
             await self.service.generate(first, "API失败")
             row = await trace.get(first.get_extra(ID_KEY))
             self.assertEqual(row["features"]["image_api"]["status"], "failed")
-            # 503 属于可重试失败：同一任务内共请求 3 次。
+            # 503 属于可重试失败：首次 + 配置的 2 次重试，共三次请求。
             self.assertEqual(row["summary"]["image_api_calls"], 3)
             self.http_status = 200
             self.response_payload = {"data": [{"url": self.base.removesuffix("/v1") + "/image.png"}]}

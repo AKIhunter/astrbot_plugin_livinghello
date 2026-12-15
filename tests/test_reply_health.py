@@ -106,12 +106,20 @@ class ReplyHealthTests(unittest.IsolatedAsyncioTestCase):
             except ImportError as exc:
                 self.skipTest(str(exc))
         scheduler = object.__new__(native.PipelineScheduler)
+        # 4.30.4 的 execute() 会从 ctx 取消息级配置快照；测试只跑任务生命周期，
+        # 用最小替身满足契约，不引入真实插件管理器。
+        scheduler.ctx = SimpleNamespace(
+            plugin_manager=SimpleNamespace(
+                context=SimpleNamespace(
+                    astrbot_config_mgr=SimpleNamespace(
+                        _create_message_config=lambda _umo: ({}, frozenset())))))
         async def flow(_):
             self.health.watch(self.event, expected=True)
         scheduler._process_stages = flow
         self.event.get_platform_name = lambda: "aiocqhttp"
         self.event.trace = SimpleNamespace()
         self.event.cleanup_temporary_local_files = lambda: None
+        self.event.get_ui_interaction = lambda: None
         with patch.object(native, "log_context", lambda *_: nullcontext()), \
              patch.object(native, "event_context", lambda *_: nullcontext(), create=True), \
              patch.object(native, "trace_execution", lambda *_: nullcontext(), create=True), \

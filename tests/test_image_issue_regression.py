@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from gate.guard_message_policy import MessagePolicy
-from images.guard_image_failure import http_failure, payload_failure
+from images.guard_image_failure import ImageRequestError, http_failure, payload_failure
 from images.guard_image_settings import IMAGE_EVENT
 import test_image_generation as fixtures
 
@@ -15,13 +15,15 @@ class ImageIssueTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failure_matrix_keeps_request_and_quota_bounds(self):
         self.service.values["prompt_guard_retry_limit"] = 5
+        # 总尝试次数 = 1 + prompt_guard_retry_limit；内容拒绝无改写、
+        # 鉴权/参数错误和无证据未知结果不重试。
         cases = (
-            (http_failure(400, '{"error":{"code":"content_policy_violation"}}'), 6),
-            (http_failure(429, "{}"), 3),
+            (http_failure(400, '{"error":{"code":"content_policy_violation"}}'), 1),
+            (http_failure(429, "{}"), 6),
             (http_failure(401, "{}"), 1),
-            (payload_failure(200, {"error": {"type": "upstream_error"}}), 3),
+            (payload_failure(200, {"error": {"type": "upstream_error"}}), 6),
             (payload_failure(200, {"error": {"message": "unknown"}}), 1),
-            (asyncio.TimeoutError(), 3),
+            (asyncio.TimeoutError(), 6),
         )
         for index, (failure, attempts) in enumerate(cases):
             with self.subTest(failure=type(failure).__name__, attempts=attempts):
@@ -37,16 +39,14 @@ class ImageIssueTests(unittest.IsolatedAsyncioTestCase):
                 event.send.assert_not_awaited()
                 self.assertIsNone(event.get_extra("_livinghello_pending_image"))
 
-    async def test_mixed_retry_stops_at_five_and_succeeds_without_new_task(self):
-        rejection = http_failure(400, '{"error":{"code":"content_policy_violation"}}')
-        self.service._request.side_effect = [
-            rejection, asyncio.TimeoutError(), rejection, asyncio.TimeoutError(),
-            (self.output, "cat"),
-        ]
+    async def test_first_failure_retries_once_and_succeeds_without_new_task(self):
+        # 首次按原文请求超时；校验不改词，只按原描述再请求一次并走同一投递流程。
+        self.service._request.side_effect = [asyncio.TimeoutError(), (self.output, "cat")]
         event = fixtures.Event()
         with patch("images.guard_image_settings.asyncio.sleep", new=AsyncMock()):
-            await self.service.generate(event, "cat", _execute=True)
-        self.assertEqual(self.service._request.await_count, 5)
+            result = await self.service.generate(event, "cat", _execute=True)
+        self.assertIn("图片已生成", result)
+        self.assertEqual(self.service._request.await_count, 2)
         self.assertEqual(self.service.used(), 0)
         self.assertIsNotNone(event.get_extra("_livinghello_pending_image"))
         self.assertIsNone(event.get_extra("_livinghello_image_failure"))
@@ -110,13 +110,16 @@ class ImageIssueTests(unittest.IsolatedAsyncioTestCase):
         token = IMAGE_EVENT.set(event)
         try:
             with patch("images.guard_image_settings.asyncio.sleep", new=AsyncMock()):
-                await self.service._request_with_retry(
-                    self.service.values, self.service.connection(self.service.values), prompt, None)
+                with self.assertRaises(ImageRequestError):
+                    await self.service._request_with_retry(
+                        self.service.values, self.service.connection(self.service.values), prompt, None)
         finally:
             IMAGE_EVENT.reset(token)
-        second = self.service._request.await_args_list[1].args[2]
-        self.assertIn("仰躺", second)
-        self.assertNotIn("侧躺", second)
+        # 会改变姿势的改写不采用，也不为同句重复发收费请求。
+        self.service._request.assert_awaited_once()
+        first = self.service._request.await_args_list[0].args[2]
+        self.assertIn("仰躺", first)
+        self.assertNotIn("侧躺", event.get_extra("_livinghello_prompt_guard")["styled_prompt"])
 
     async def test_gray_group_failure_guard_keeps_silent(self):
         policy = MessagePolicy({"message_graylist_groups": ["123"]})

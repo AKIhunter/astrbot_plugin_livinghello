@@ -4,8 +4,8 @@
 
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
-[![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.30.2-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.30-3a8060)](CHANGELOG.md)
+[![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
+[![Version](https://img.shields.io/badge/version-2.11.33-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -36,7 +36,7 @@
 
 ## 🚀 第一次使用
 
-1. 在AstrBot≥4.29.1插件管理中通过本仓库地址安装（已验证 4.29.1 与 4.30.2），打开插件页面 `guard`。
+1. 在AstrBot 4.29.1–4.31.x插件管理中通过本仓库地址安装，打开插件页面 `guard`。
 2. 点顶部「快速开始」，依次核对闸门模式、判定模型、回复范围和 AstrBot 主模型。
 3. 按需调整回复方式、分段、视觉、语音、生图、配套插件和故障提醒。人格在 AstrBot 面板设置。
 4. 点「保存更新」，在测试会话发一条消息，到「运行概览 → 最近判定」确认判断、生成和发送结果。
@@ -104,7 +104,7 @@ LH改词次数支持0–10，实际受LE剩余自动重试预算限制；挂起�
 
 ## 🧩 兼容性
 
-需要AstrBot≥4.29.1；LivingEmotion、LivingMemory均为可选接入。生图承诺修复配套LE≥0.6.1。
+需要AstrBot 4.29.1–4.31.x；LivingEmotion、LivingMemory均为可选接入。生图承诺修复配套LE≥0.6.1。
 装多个主动发送、记忆或回复闸门插件前，先看[功能边界与插件重叠](docs/feature-boundaries.md)。
 
 | 平台 | AstrBot适配器 | 支持范围 |
@@ -129,6 +129,12 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.33** 生图首次直接使用模型原文请求，失败后才走现有校验/改写重试；单次上游请求固定 45 秒；重试次数取 `image_generation.json → prompt_guard_retry_limit`（生产 5，共 6 次尝试）；生图工具的 `execution_timeout` 按该配置计算，只作用于生图工具；重试耗尽后的最终回执为 `timeout`，不再落成 `result_unknown`。详见[更新日志](CHANGELOG.md)。
+
+**2.11.32** 其他插件直发私聊后可通过 `note_outbound_message` 登记正文，LH 下一轮以临时块注入并消费；按 umo 隔离，最多 8 条、30 分钟过期，支持 message_id 或来源+正文去重，日志不打印正文。同时把 `astrbot_version` 放宽为 `>=4.29.1,<4.32`，支持 4.31.x。详见[更新日志](CHANGELOG.md)。
+
+**2.11.31** 合并转发图片补进回复闸门，判定模型请求看图时不再误报 `image_unavailable`；steering 收紧为同 owner 且在碎片窗口内才允许打断，其他发送者或窗口外消息改为独立轮次；cron 的 `send_message_to_user` 纯文本按回复分段口径逐条发送，附件不拆，部分失败只补未发段。详见[更新日志](CHANGELOG.md)。
 
 **2.11.30** 修复回复重试阶段被窗口外新消息误判为 `context_changed` 而取消的问题：retry 现在只走 `_stale_reason`，仅撤回、过期或同 owner 水位窗口内顶替会取消，窗口外继续重试。同步修复同一条入站消息把 `context_revision` 加两次的问题。生产只读日志确认原请求为 `CancelledError`/`aborted`，全量离线 1449 项新增失败 0。详见[更新日志](CHANGELOG.md)。
 

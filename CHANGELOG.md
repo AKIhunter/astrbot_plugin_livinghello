@@ -1,5 +1,53 @@
 # 更新日志
 
+## 2.11.33 - 2026-12-15
+
+### 🐛 修复
+
+- **生图首次原文直发**：普通聊天、cron 定时与 LE 承诺图统一走同一条 `generate` / `_request_with_retry` 链路。首次请求直接使用模型原文，不再先过本地提示词校验；失败后才复用现有校验与改写逻辑，按改写后的描述重试。
+- **单次请求固定 45 秒**：生图上游每次请求固定等待 45 秒，不再使用 `timeout_seconds` 的 240 秒作为单次等待上限；`timeout_seconds` 保留用于参考图下载和底层 HTTP 会话。
+- **重试次数取现有配置**：重试次数直接取 `image_generation.json → prompt_guard_retry_limit`（范围 0–10，默认 2）；总尝试次数 = `1 + prompt_guard_retry_limit`。生产当前配置为 5，即首次 + 5 次重试，共 6 次尝试。未新造固定上限，也未写死 3 次。
+- **生图工具级超时**：只给 `GenerateImageTool` 设置按配置计算的 `execution_timeout`，不改宿主全局 `tool_call_timeout=120`，也不影响其他工具。公式为 `45 × 总尝试次数 + 重试次数 × (30 秒改写超时 + 1.5 秒重试等待) + 15 秒参考图预检 + 10 秒宿主收尾余量`；配置变化后工具时限随之变化。
+- **最终超时回执**：重试耗尽后仍为超时，返回明确的 `kind=timeout`、`failure_class=timeout`、`status=failed`，不再落成 `result_unknown`；用户文案沿用现有失败提示，未新增固定兜底句。普通聊天、cron、LE 承诺图三条路径均生效；LE 的内容拒绝/限流仍按现有规则交回 LE。
+
+### ✅ 验证
+
+- 新增 `tests/test_image_tool_timeout.py`，覆盖配置 0/1/2/5 下尝试次数与工具时限、单次 45 秒、全部失败返回 timeout、第 3 次成功、首次原文与失败改写重试、cron/LE 路径超时、缓存工具时限随配置更新。
+- 相关生图回归 195 项通过、1 项跳过。
+- 全量离线回归 1520 项，1 failure / 42 skipped；唯一失败为既有日期敏感的 `test_outbound_notes.test_time_uses_hh_mm_ss`，与本次生图改动无关。
+
+## 2.11.32 - 2026-12-11
+
+### ✨ 新增
+
+- **其他插件私聊代发登记**：新增 `note_outbound_message(umo, text, source, message_id="", at=None)` 公共方法。其他插件直发私聊后登记正文，LH 在下一轮 `attach_reply_contract` 中以 `mark_as_temp()` 临时块注入一次并消费，主模型不再丢上下文。
+- **缓存边界**：按 umo 隔离，每个会话最多 8 条、30 分钟过期；有 `message_id` 按编号去重，没有则按 `(source, text)` 去重；同步方法用锁保护，可由其他插件线程/协程调用。只登记 `FriendMessage`，群聊直接返回 False。
+- **提示词安全**：正文按 HTML 转义、单条最多 800 字（超出标注省略）、续行缩进，并替换内部块标题，避免伪造下一段登记或把内部标记带进提示词。日志只记来源、条数和长度。
+
+### 🔧 兼容
+
+- `metadata.yaml` 的 `astrbot_version` 放宽为 `>=4.29.1,<4.32`，支持 4.31.x 并挡住 4.32+；README 支持范围同步。未改 `guard_llm_request` 私聊旁路，未动底座。
+
+### ✅ 验证
+
+- 新增 12 项回归，覆盖成功登记、群聊/空正文拒绝、message_id 去重、来源+正文去重、30 分钟过期、8 条上限、跨 umo 隔离、临时块注入与消费、截断/转义、时间格式、日志不含正文和版本/支持范围断言。
+- 全量离线回归（`ASTRBOT_NATIVE_SOURCE` 指向 AstrBot 4.29.4 源码）：1501 项通过、42 skipped、0 failure、0 error；新增失败 0。
+
+## 2.11.31 - 2026-12-11
+
+### 🐛 修复
+
+- **合并转发图片进入闸门**：`_gate_images()` 在顶层 `Image` 之外，补入理解阶段展开的 `observation.images` 中 `source=current` 的图片，按 URL 去重、最多 3 张，并同时收集同批较早分片的 understanding。合并转发里的图片此前只有理解阶段能看到，闸门判定模型一旦请求看图就会被误报成 `image_unavailable`。
+- **steering 按发送者与碎片窗口收紧**：底座 `try_capture_follow_up()` 是会话级、不看发送者，新消息会直接置 `_steering_signal` 让主模型抛 `_ModelInterruptedBySteering`，LH 事后 `stop_reason()` 只能收尾。LH 侧包住当前轮次的 `turn.steer`：只有新消息发送者等于当前轮次 owner，且距该轮最后一条消息不超过 `fragment_wait_seconds`（默认 3 秒）时才放行打断；其他发送者、窗口外、窗口关闭或缺少时间锚点一律返回 `None`，由宿主排成独立轮次。普通碎片批不按发送者分，owner 以封批的最后一条发送者为准；明确呼叫批同样以 `_livinghello_fragment_owner_sender` 为准。
+- **cron 定时消息分段**：`GuardedToolExecutor.execute()` 对 cron 触发的 `send_message_to_user` 纯文本按 LH `ReplySegments` 口径逐条发送；夹带图片/语音/文件等附件时整条保持原样。某一段失败时保留已发内容，按内容指纹记录已发段，后续同一轮只补未发段，不整轮重发，也不注入固定失败文案。
+
+### ✅ 验证
+
+- 合并转发图片：新增 4 项回归，覆盖补入 current 图片、只收 current、3 张上限与无来源元数据、同批较早分片。
+- steering：新增 10 项回归，覆盖同 owner 窗口内放行、其他发送者拒绝、窗口外拒绝、窗口关闭/缺少锚点、owner 取自分批 extra、子代理不绑定、重复绑定幂等、宿主拒绝。
+- cron 分段：新增 6 项回归，覆盖逐段发送、附件不拆、非 cron 不接管、分段关闭/宿主管理模式保持原样、部分失败只补未发段。
+- 全量离线：1469 项，失败集合与 2.11.30 干净基线一致（1 failure / 4 errors / 83 skipped，均为既有环境或夹具问题），新增失败 0。
+
 ## 2.11.30 - 2026-12-11
 
 ### 🐛 修复

@@ -20,6 +20,19 @@ class ImageRequestError(NativeReplyError):
         self.failure_class = failure_class or kind
 
 
+class EmptyImageError(NativeReplyError):
+    """上游返回成功却没有可用图片：属于首次失败，可按校验后的描述再试一次。"""
+
+
+class ImageTimeoutError(NativeReplyError):
+    """按配置重试耗尽后仍然超时：明确失败，不再发起下一次请求。"""
+
+    def __init__(self):
+        super().__init__("生图整轮超时", 0)
+        self.kind = "timeout"
+        self.failure_class = "timeout"
+
+
 def _error_identifier(value):
     """仅保留短错误标识；正文、地址及凭据形态不能进入日志。"""
     if (not isinstance(value, str) or re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", value) is None
@@ -86,6 +99,8 @@ REASONS = {
     "quota_exhausted": "今天的图片数量已经到上限了，这张得等一等。",
     "quota_busy": "这会儿暂时接不了新图，这张还没开始。",
 }
+# 重试耗尽后的超时只换失败类型与回执分类；给用户的说明沿用现有“这次没能开始”。
+REASONS["timeout"] = REASONS["provider_error"]
 
 
 def describe_failure(exc, *, requested):
@@ -113,4 +128,5 @@ def failure_class_of(exc, kind, *, requested):
         "quota_exhausted": "quota_exhausted",
         "prompt_too_long": "prompt_too_long",
         "prompt_adjustment_required": "prompt_adjustment_required",
+        "timeout": "timeout",
     }.get(kind, "result_unknown" if requested else "provider_error")
