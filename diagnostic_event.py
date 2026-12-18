@@ -1,12 +1,15 @@
 """Safe event metadata shared by contract, without importing the peer plugin."""
 from collections.abc import Mapping
 from functools import lru_cache
-import logging
 from pathlib import Path
 import re
 import uuid
 
 
+INFO_LEVEL = 20
+"""Standard INFO level; host loggers filter records against ``handler.level``."""
+WARNING_LEVEL = 30
+"""Standard WARNING level used to keep only actionable host pipeline logs."""
 FLOW_KEY = "_living_diagnostics_flow_v1"
 HEX_ID = re.compile(r"[0-9a-f]{32}\Z")
 FLOW_ID = re.compile(r"flow-[0-9a-f]{32}\Z")
@@ -89,13 +92,33 @@ def exception_metadata(exc):
     return {"exception_type": type(exc).__name__, "frames": frames[-8:]}
 
 
-class DiagnosticLogHandler(logging.Handler):
-    """Capture only source metadata; the one parsed host message is a fixed stop marker."""
+class DiagnosticLogHandler:
+    """Capture only source metadata; the one parsed host message is a fixed stop marker.
+
+    Host loggers attach handler-like objects that expose ``level``, ``filters``,
+    ``handle(record)`` and ``close()``. Duck-typing that interface keeps the
+    collector usable without importing the built-in logging module.
+    """
+
+    level = INFO_LEVEL
 
     def __init__(self, recorder, host_pipeline=None):
-        super().__init__(logging.INFO)
+        self.filters = []
         self.recorder = recorder
         self.host_pipeline = Path(host_pipeline).resolve() if host_pipeline else None
+
+    def filter(self, record):
+        return all(filter_(record) for filter_ in self.filters)
+
+    def handle(self, record):
+        if self.filter(record):
+            self.emit(record)
+
+    def setLevel(self, level):
+        self.level = level
+
+    def close(self):
+        pass
 
     def emit(self, record):
         try:
@@ -119,7 +142,7 @@ class DiagnosticLogHandler(logging.Handler):
                 if match and (flow or match[1].lower() in PEERS):
                     operation = "host_stop"
                     fields.update(stopping_plugin=match[1], handler=match[2])
-                elif flow and record.levelno >= logging.WARNING:
+                elif flow and record.levelno >= WARNING_LEVEL:
                     operation = "host_pipeline_log"
                 else:
                     return
