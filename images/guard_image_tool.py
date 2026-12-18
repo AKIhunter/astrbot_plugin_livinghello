@@ -31,8 +31,9 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
                 "本轮兑现当前会话已经接受、尚未执行的图片事项时填写原ID。"
                 "发送成功才完成该项；暂停项须先按followup_id规则恢复，不绕过未知结果。")},
             "followup_id": {"type": "string", "description": (
-                "用户已明确调整此前被内容规则拒绝的画面时，填当前会话待办ID，恢复原待办。"
-                "仅限文生图；结果未知、发送未知和接口设置问题不能用它强行重试。")},
+                "用户给出新画面或具体修改后，填当前会话待办ID，恢复原待办并重新调度。"
+                "仅限文生图；内容拒绝、接口失败、限流或额度不足等明确未开始的失败可以恢复；"
+                "结果未知、发送未知和无法确认是否已开始的失败不能用它强行重试。")},
         },
         "required": ["prompt"],
         "additionalProperties": False,

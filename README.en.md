@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.34-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.35-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -114,6 +114,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.35** aligns the image tool's `followup_id` description with LE rules: after the user provides a new image or a specific change, failures clearly known not to have started (content rejection, interface error, rate limit, quota exhaustion) can resume the same item with a fresh schedule and budget; unknown outcomes and delivery-unknown results still require verification and cannot be force-resumed. See the [changelog](CHANGELOG.md).
 
 **2.11.34** fixes image handoff for forwarded chat bundles. Replies reuse downloaded images, retain recognized text from failed images, and keep failed links out of the reply request. See the [changelog](CHANGELOG.md).
 
