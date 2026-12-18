@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.36-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.37-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -114,6 +114,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.37** adds pose variety guidance to the image prompt templates and tool parameter description: when the user does not specify a pose, action, camera angle, or composition, the model should actively choose one different from the latest 1–2 images in this conversation instead of repeating the previous image; use the user's specified pose or action when given. First-attempt raw prompts, the 45-second per-request timeout, and the existing retry policy remain unchanged. See the [changelog](CHANGELOG.md).
 
 **2.11.36** removes the built-in `logging` module dependency from the diagnostic log collector and attaches it through the host logger's handler protocol instead; captured plugin runtime logs, host stop-propagation markers, and pipeline warnings keep the same scope and output. See the [changelog](CHANGELOG.md).
 

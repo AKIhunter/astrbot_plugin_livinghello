@@ -282,6 +282,20 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("用户角色卡或当前会话人格", prompt.IMAGE_DESCRIPTION)
         self.assertIn("不要重复人物外貌", prompt.IMAGE_DESCRIPTION)
 
+    def test_image_prompts_require_pose_diversity_when_unspecified(self):
+        from images.guard_image_tool import GenerateImageTool
+        for text in (prompt.IMAGE_CONTRACT, prompt.IMAGE_DESCRIPTION):
+            self.assertIn("用户没指定姿势、动作、视角或构图时", text)
+            self.assertIn("最近 1～2 张", text)
+            self.assertIn("不要复述上一张", text)
+            self.assertIn("用户明确指定姿势或动作时才沿用", text)
+        tool = GenerateImageTool(service=None)
+        description = tool.parameters["properties"]["prompt"]["description"]
+        self.assertIn("用户没指定姿势、动作、视角或构图时", description)
+        self.assertIn("最近 1～2 张", description)
+        self.assertIn("不要复述上一张", description)
+        self.assertIn("用户明确指定姿势或动作时才沿用", description)
+
     def test_previous_image_order_default_migrates_without_count_cap(self):
         import hashlib
         old = (

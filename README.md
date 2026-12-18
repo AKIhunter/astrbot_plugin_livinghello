@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.36-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.37-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,6 +129,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.37** 生图提示词模板与工具参数说明补充画面多样化要求：用户没指定姿势、动作、视角或构图时，主动换一个和本会话最近 1～2 张不同的姿势、动作、视角或画面重点，不要复述上一张；用户明确指定姿势或动作时才沿用。首次原文直发、45 秒单次超时与重试机制保持不变。详见[更新日志](CHANGELOG.md)。
 
 **2.11.36** 诊断日志采集器移除对 Python 内置 `logging` 模块的依赖，改为按宿主 logger 的处理器协议挂载；插件运行日志、宿主停止传播标记和流水线警告的采集范围与输出保持不变。详见[更新日志](CHANGELOG.md)。
 

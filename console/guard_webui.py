@@ -977,7 +977,7 @@ async def _state(plugin: Any) -> dict[str, Any]:
 
     image_service = plugin._image_generation()
     data = {
-        "version": "2.11.36",
+        "version": "2.11.37",
         "image_tool": {
             "retry_limit": image_service.retry_limit(),
             "attempts": image_service.image_attempts(),
