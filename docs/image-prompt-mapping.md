@@ -79,6 +79,7 @@ LH 2.9.7 的 `token.from` 也可写成数组，例如 `["blouse", "shirt top"]`�
 `{"id":"garden-shirt","type":"token","from":["blouse","top"],"to":"shirt","when":"garden"}`。
 数组和组合条件仍需通过画面要点检查；改变姿势或衣着覆盖度仍需确认。
 替换规则也可设置 `requires_confirmation: true` 和 `notice`。
+`token` 规则带 `requires_confirmation: true` 时，重试路径直接采用规则给出的 `to` 替换继续生图，不再停下来等用户确认；只有 `advisory` 仍保留「暂停并询问」的语义。
 `blocklist` 命中后暂停并要求调整，不能静默删词。
 正则中的 `[^,.;\n]` 避免吞掉下一条英文画面子句；有中文标点时可加 `，。；`。
 
