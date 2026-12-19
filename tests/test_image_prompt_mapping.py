@@ -89,12 +89,12 @@ class MappingTests(unittest.TestCase):
             self.apply("cat forbidden garden")
         self.assertEqual(error.exception.kind, "prompt_adjustment_required")
 
-    def test_pose_rule_waits_for_confirmation(self):
+    def test_confirmed_token_rule_applies_replacement_without_blocking(self):
         self.table([{"id": "pose", "type": "token", "from": "symmetrical", "to": "asymmetrical",
                      "requires_confirmation": True, "notice": "建议换成非对称站姿，需要确认。"}])
-        with self.assertRaisesRegex(PromptReviewError, "调整") as error:
-            self.apply("symmetrical standing cat")
-        self.assertIn("非对称", error.exception.notice)
+        result = self.apply("symmetrical standing cat")
+        self.assertEqual(result["prompt"], "asymmetrical standing cat")
+        self.assertIn("pose", result["hits"])
         self.table([{"id": "pose", "type": "token", "from": "symmetrical", "to": "asymmetrical"}])
         with self.assertRaises(PromptReviewError):
             self.apply("symmetrical standing cat")

@@ -378,7 +378,10 @@ class ImagePromptMapping:
                 continue
             pattern = rule_token_pattern(rule["from"]) if kind == "token" else simple_pattern(rule["pattern"])
             found = pattern.search(prompt)
-            if (kind == "advisory" or rule.get("requires_confirmation")) and found:
+            # token 规则的 requires_confirmation 视为规则给出的推荐改法：重试时直接采用，
+            # 不再停下来等用户确认；advisory 与非 token 的确认规则仍会暂停询问。
+            if (kind == "advisory" or (
+                    rule.get("requires_confirmation") and kind != "token")) and found:
                 raise PromptReviewError("prompt_adjustment_required", rule["notice"])
             if kind == "token":
                 # 只登记候选，统一在循环后同时替换：避免 A→B 的产物被 B→C 再吃一次
@@ -410,14 +413,29 @@ class ImagePromptMapping:
                     continue
                 pieces.extend((prompt[cursor:start], rule["to"]))
                 cursor = end
-                applied.append(rule)
+                applied.append((start, end, rule))
             pieces.append(prompt[cursor:])
             candidate = "".join(pieces)
             if candidate != prompt:
-                if not equivalent_scene(prompt, candidate):
+                confirmed = [span for span in applied
+                             if span[2].get("requires_confirmation")]
+                if confirmed:
+                    # 规则自带的推荐改法（如坐姿→侧躺）当作已确认直接采用；
+                    # 同批其它未标确认的替换仍须通过画面要点检查。
+                    rest, cur2 = [], 0
+                    for start, end, rule in applied:
+                        if rule.get("requires_confirmation"):
+                            continue
+                        rest.extend((prompt[cur2:start], rule["to"]))
+                        cur2 = end
+                    rest.append(prompt[cur2:])
+                    rest_prompt = "".join(rest)
+                    if rest_prompt != prompt and not equivalent_scene(prompt, rest_prompt):
+                        raise PromptReviewError("prompt_adjustment_required", REVIEW_NOTICE)
+                elif not equivalent_scene(prompt, candidate):
                     raise PromptReviewError("prompt_adjustment_required", REVIEW_NOTICE)
                 prompt = candidate
-                result["hits"].extend(rule["id"] for rule in applied)
+                result["hits"].extend(rule["id"] for _, _, rule in applied)
         if values.get("prompt_guard_learn_enabled", True):
             try:
                 learned = self.learned(scope)
