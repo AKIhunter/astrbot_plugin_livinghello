@@ -425,6 +425,25 @@ class MappingGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.service._revise_after_reject(
             event, self.service.values, connection, prompt, 1))
 
+    async def test_revise_after_reject_reasks_once_on_invalid_json(self):
+        event = SimpleNamespace(message_str="画我")
+        prompt = "窗边的猫，微微抬头看镜头，眼神撩。"
+        good = json.dumps({"changes_scene": False,
+                           "substitutions": [{"from": "眼神撩", "to": "眼神柔媚"}]},
+                          ensure_ascii=False)
+        complete = AsyncMock(side_effect=[
+            "{\"changes_scene\": false, \"substitutions\": [{\"from\": \"眼神撩\",", good])
+        self.service.prompt_text.complete = complete
+        connection = self.service.connection(self.service.values)
+        result = await self.service._revise_after_reject(
+            event, self.service.values, connection, prompt, 1)
+        self.assertEqual(result, "窗边的猫，微微抬头看镜头，眼神柔媚。")
+        self.assertEqual(complete.await_count, 2)
+        first_key = complete.await_args_list[0].args[1]
+        second_key = complete.await_args_list[1].args[1]
+        self.assertTrue(first_key.startswith("img-revise:"))
+        self.assertEqual(second_key, first_key + ":r1")
+
     async def test_retry_config_has_same_save_and_load_limits(self):
         for value in (-1, 11, True, 1.5):
             with self.subTest(value=value), self.assertRaises(NativeReplyError):
