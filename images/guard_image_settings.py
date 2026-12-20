@@ -2321,29 +2321,43 @@ class ImageSettings:
         async def _allow():
             return True
 
-        try:
-            answer = await self.prompt_text.complete(
-                event,
-                "img-revise:%s:%d" % (hashlib.sha256(prompt.encode()).hexdigest()[:16], attempt),
-                instruction, data, authorize=_allow, read_legacy=None)
-        except Exception as exc:
-            self.plugin.logger.warning("[LH-img] 描述重写不可用 %s", type(exc).__name__)
-            return None
-        if not isinstance(answer, str):
-            return None
-        raw = answer.strip().strip('"').strip()
-        lowered = raw.casefold()
-        if any(marker.casefold() in lowered for marker in REVISE_REFUSAL_MARKERS):
-            self.plugin.logger.warning("[LH-img] 描述重写返回拒绝说明，忽略")
-            return None
-        try:
-            proposal = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw))
-        except ValueError:
-            self.plugin.logger.warning("[LH-img] 描述重写不是有效 JSON，忽略")
-            return None
-        if (not isinstance(proposal, dict) or proposal.get("changes_scene") is not False
-                or not isinstance(proposal.get("substitutions"), list)):
-            self.plugin.logger.warning("[LH-img] 描述重写改了画面或格式无效，忽略")
+        sha = hashlib.sha256(prompt.encode()).hexdigest()[:16]
+        keys = ("img-revise:%s:%d" % (sha, attempt),
+                "img-revise:%s:%d:r1" % (sha, attempt))
+        proposal = None
+        for index, key in enumerate(keys, 1):
+            try:
+                answer = await self.prompt_text.complete(
+                    event, key, instruction, data, authorize=_allow, read_legacy=None)
+            except Exception as exc:
+                self.plugin.logger.warning("[LH-img] 描述重写不可用 %s", type(exc).__name__)
+                return None
+            if not isinstance(answer, str):
+                return None
+            raw = answer.strip().strip('"').strip()
+            lowered = raw.casefold()
+            if any(marker.casefold() in lowered for marker in REVISE_REFUSAL_MARKERS):
+                self.plugin.logger.warning("[LH-img] 描述重写返回拒绝说明，忽略")
+                return None
+            try:
+                proposal = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw))
+            except ValueError:
+                proposal = None
+                if index == 1:
+                    self.plugin.logger.warning("[LH-img] 描述重写不是有效 JSON，换新 key 重问一次")
+                    continue
+                self.plugin.logger.warning("[LH-img] 描述重写不是有效 JSON，忽略")
+                return None
+            if (not isinstance(proposal, dict) or proposal.get("changes_scene") is not False
+                    or not isinstance(proposal.get("substitutions"), list)):
+                proposal = None
+                if index == 1:
+                    self.plugin.logger.warning("[LH-img] 描述重写改了画面或格式无效，换新 key 重问一次")
+                    continue
+                self.plugin.logger.warning("[LH-img] 描述重写改了画面或格式无效，忽略")
+                return None
+            break
+        if proposal is None:
             return None
         try:
             policy = self.prompt_policy()
