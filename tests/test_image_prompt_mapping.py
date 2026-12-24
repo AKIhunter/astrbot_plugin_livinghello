@@ -383,7 +383,8 @@ class MappingGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recipe["status"], "noop")
 
     async def test_revise_after_reject_contract(self):
-        event = SimpleNamespace(message_str="画我")
+        event = Event()
+        event.message_str = "画我"
         prompt = "窗边的猫，微微抬头看镜头，眼神撩。"
         revised = "窗边的猫，微微抬头看镜头，眼神柔媚。"
         complete = AsyncMock(return_value=json.dumps({

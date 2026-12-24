@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager
 import copy
 import inspect
 import json
+import logging
 import sqlite3
 import time
 
@@ -19,14 +20,70 @@ except ImportError:
 LEGACY = "@legacy"
 DEFAULT_LIMIT = 48
 MAX_DAILY_LIMIT = 1000
-MAX_OUTPUT_TOKENS = 500
+# 推理模型（deepseek-v4.x 等）的思考 token 同样计入 max_tokens。实测旧值 500 下
+# 思考可吃掉 338~485 token，正文被 finish_reason=length 截断，甚至空回复触发
+# prompt_text_result_unknown。运维已要求按“生成诉求优先、token 管够”放开输出预算；
+# 多 API 路由代码把可配置上限硬夹在 131072，因此 LH 侧也取到该天花板。max_tokens
+# 是单次输出天花板，不是上下文窗口；正常改词稿只有几百 token，真正的耗时刹车仍是
+# TIMEOUT。_binding 继续取 min(本值, 路由/服务商配置上限)，不越过运维设置。
+MAX_OUTPUT_TOKENS = 131072
 MAX_INPUT_BYTES = 32768
 TIMEOUT = 30
 ANSWER_RETENTION = 8 * 86400
 
+module_logger = logging.getLogger("LivingHello.image_text")
+
 
 class PromptTextUnavailable(Exception):
     pass
+
+
+def _finish_reason(response):
+    """Best-effort extraction of the wire finish_reason (dict or SDK object)."""
+    raw = getattr(response, "raw_completion", None)
+    try:
+        choices = raw.get("choices") if isinstance(raw, dict) else getattr(raw, "choices", None)
+        if choices:
+            first = choices[0]
+            return first.get("finish_reason") if isinstance(first, dict) \
+                else getattr(first, "finish_reason", None)
+    except Exception:
+        return None
+    return None
+
+
+def _response_diagnostics(response):
+    """Best-effort wire evidence for a reply that failed LH validation."""
+    bits = ["role=%r" % getattr(response, "role", None),
+            "text_len=%d" % len(getattr(response, "completion_text", None) or "")]
+    usage = getattr(response, "usage", None)
+    if usage is not None:
+        bits.append("usage=%r" % (usage,))
+    finish = _finish_reason(response)
+    if finish:
+        bits.insert(0, "finish_reason=%s" % finish)
+    return " ".join(bits)
+
+
+def _log_failure(settings, exc, response=None):
+    """Record the real cause without changing the stable reason code callers match on."""
+    detail = getattr(exc, "detail", None)
+    if detail:
+        message = "改词请求失败：%s" % detail
+    else:
+        message = "改词请求异常：%s.%s: %s" % (
+            type(exc).__module__, type(exc).__name__, exc)
+    if response is not None:
+        message += " | " + _response_diagnostics(response)
+    plugin = getattr(settings, "plugin", None)
+    plugin_logger = getattr(plugin, "logger", None)
+    if plugin_logger is not None:
+        try:
+            plugin_logger.warning("[LivingHello] " + message)
+            return
+        except Exception:
+            pass
+    module_logger.warning("%s", message, exc_info=True)
 
 
 def _binding(provider):
@@ -80,8 +137,12 @@ def _request(binding):
     provider.client = live.client.with_options(max_retries=0, timeout=TIMEOUT)
     provider.api_keys = live.api_keys[:1]
 
-    async def no_retry(*args, **kwargs):
-        raise PromptTextUnavailable("prompt_text_result_unknown") from None
+    async def no_retry(error, *args, **kwargs):
+        failure = PromptTextUnavailable("prompt_text_result_unknown")
+        failure.detail = "上游模型调用失败且不重试：%s.%s: %s" % (
+            type(error).__module__, type(error).__name__, error) if error is not None \
+            else "上游模型调用失败且不重试"
+        raise failure from None
 
     provider._handle_api_error = no_retry
     return provider
@@ -247,6 +308,7 @@ class ImagePromptText:
         except (sqlite3.Error, OSError, ValueError) as exc:
             raise PromptTextUnavailable("prompt_text_ledger_unavailable") from exc
 
+        response = None
         try:
             response = await asyncio.wait_for(provider.text_chat(
                 prompt=payload, system_prompt=instruction, contexts=[], func_tool=None,
@@ -255,9 +317,18 @@ class ImagePromptText:
             if (getattr(response, "role", None) != "assistant" or not isinstance(answer, str)
                     or not answer.strip() or len(answer.encode("utf-8")) > MAX_INPUT_BYTES):
                 raise PromptTextUnavailable("prompt_text_result_unknown")
+            if _finish_reason(response) == "length":
+                # 正文被输出预算截断：即使非空也只是残稿，不能当完整 prompt 送出图，
+                # 走既有等待/调整通道；真实 finish_reason 由 _log_failure 落日志。
+                truncated = PromptTextUnavailable("prompt_text_result_unknown")
+                truncated.detail = "改词正文被输出预算截断（finish_reason=length），残稿不送出图"
+                raise truncated
             with self._connect() as db:
                 db.execute("UPDATE prompt_text_calls SET answer=? WHERE request_id=?", (answer, key))
             return answer
-        except Exception:
+        except Exception as exc:
             # The claim is durable even if the SDK, provider or answer checkpoint fails.
+            # Keep the stable reason code (callers match it exactly), but log the real
+            # cause so timeout / upstream error / length truncation stay distinguishable.
+            _log_failure(self.settings, exc, response)
             raise PromptTextUnavailable("prompt_text_result_unknown") from None

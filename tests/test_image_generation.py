@@ -187,6 +187,31 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.message_obj.message_id, "promise:fixed:0")
         self.context.send_message.assert_not_awaited()
 
+    async def test_promise_can_simplify_unrequested_lighting_without_losing_card(self):
+        from images.guard_image_settings import IMAGE_EVENT
+
+        prompts = []
+
+        async def request(*_):
+            prompts.append(IMAGE_EVENT.get().get_extra("_livinghello_prompt_guard")["styled_prompt"])
+            if len(prompts) == 1:
+                raise ImageRequestError(400, "content_rejected")
+            return self.output, ""
+
+        self.service.values.update(character_card=TEST_CARD, style_prompt="")
+        self.service._request.side_effect = request
+        model = AsyncMock(side_effect=[
+            "蓝衣自拍，窗边站立，全身入画，珍珠般的散射光",
+            '{"changes_scene":false,"substitutions":[{"from":"珍珠般的散射光","to":"柔和自然光"}]}',
+        ])
+        outcome = await self.generate_promise(self.promise_event(), model)
+        self.assertEqual(outcome["status"], "generated")
+        self.assertEqual(prompts, [
+            TEST_CARD + "\n蓝衣自拍，窗边站立，全身入画，珍珠般的散射光",
+            TEST_CARD + "\n蓝衣自拍，窗边站立，全身入画，柔和自然光",
+        ])
+        self.assertEqual(model.await_args_list[1].args[2]["user_intent"]["description"], "蓝衣猫自拍")
+
     async def test_promise_candidate_that_maps_back_to_refused_prompt_never_requests(self):
         self.service._request.side_effect = ImageRequestError(451, "content_rejected")
         model = AsyncMock(side_effect=[
@@ -212,6 +237,16 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome["failure"]["reason_code"], "prompt_text_result_unknown")
         self.assertEqual(outcome["failure"]["prompt_retry_count"], 2)
         self.assertEqual(model.await_count, 2)
+
+    async def test_promise_refusal_draft_is_not_sent_to_image_model(self):
+        refusal = ("抱歉，我不能按这个要求写画面描述，因为其中包含性暗示和情趣化的表达。"
+                   "如果你需要，我可以改成中性、非性化的足部展示构图。")
+        model = AsyncMock(return_value=refusal)
+        outcome = await self.generate_promise(self.promise_event(), model, retry_budget=2)
+        self.assertEqual(outcome["status"], "waiting")
+        self.assertEqual(outcome["failure"]["kind"], "prompt_adjustment_required")
+        self.assertEqual(outcome["failure"]["reason_code"], "prompt_text_invalid_draft")
+        self.service._request.assert_not_awaited()
 
     async def test_promise_new_adjustment_round_resets_prompt_budget(self):
         self.service._request.side_effect = [ImageRequestError(451, "content_rejected"),

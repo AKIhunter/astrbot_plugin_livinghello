@@ -5,7 +5,9 @@ from copy import copy
 from dataclasses import dataclass, replace
 import json
 import re
+import unicodedata
 
+from astrbot.api.event import MessageChain
 from astrbot.api.message_components import At, Plain, Reply
 from astrbot.api.provider import LLMResponse
 from astrbot.core.platform.message_type import MessageType
@@ -23,8 +25,14 @@ except ImportError:
 
 BOUNDARY = "_iter_llm_responses_with_fallback"
 IMAGE_TOOL = "livinghello_generate_image"
+# 2.11.39 起 subject 是工具必填参数；它在工具执行阶段才把 "previous" 解析成
+# 真实主体并写入 IMAGE_SUBJECT，因此承接匹配只放行该键、不比较原始取值。
+TOOL_BUSINESS_KEYS = {"prompt", "use_reference", "subject"}
 IMAGE_JOB = "_livinghello_image_job"
 LOCAL_REPLY = "_livinghello_local_tool_reply"
+# 图片回合主模型第二步偶尔只回纯标点（实测 grok-4.7 仅输出 1 个 token 的“……”）。
+# TurnOutput 边界（yield 前）与 on_agent_done 后置钩子共用同一条文案与判定。
+IMAGE_PUNCTUATION_FALLBACK_TEXT = "好，这就给你画，稍等一下。"
 REPAIR_ATTEMPTS = 2  # Shared by the two fields after the initial successful model result.
 REPAIR_TIMEOUT = 15
 PROMPT_REPAIR = (
@@ -71,6 +79,72 @@ def reply_text(value, prompt=None, *, question=False):
                  r"(?:拍好|画好|做好|出图|生成完|发出|发给你|发过去|送达)了", text):
         return None
     return text
+
+
+def punctuation_only(value):
+    """整段是否仅由标点/空白构成（如 ``……``、``...``、``。。。``）。
+
+    含任意文字/数字即不算；纯 emoji（Unicode So 符号）也保留，避免把角色的
+    情绪表达误判成空回复。仅用于图片回合的退化输出兜底，不做全局静默。
+    """
+    if not isinstance(value, str):
+        return False
+    chars = [c for c in value if not c.isspace()]
+    return bool(chars) and all(unicodedata.category(c).startswith("P") for c in chars)
+
+
+def apply_image_punctuation_fallback(event, response, *, is_blocked=None, logger=None):
+    """图片回合最终正文退化为纯标点时，就地替换为短承接，返回是否改写。
+
+    首选调用点是 TurnOutput 边界、``yield output`` 之前：AstrBot 4.30 的新运行时
+    在拿到最终 LLMResponse 后立刻用其 result_chain/completion_text 构建并下发
+    MessageChain，之后 on_agent_done 钩子里的事后改写不会重建已 yield 的链，气泡
+    仍会是“……”。本函数同时供 on_agent_done 钩子做幂等兜底（改写后不再命中
+    punctuation_only，自然跳过）。
+
+    窄条件：本回合确有图片任务、LH 专用承接/即时路由均未接管、未被撤回/策略/顶替
+    阻断、链上只有 Plain 文本且正文仅由标点构成。普通聊天里的“……”是角色表达，
+    不在此处理。替换后保留一条可投递文本气泡，after_message_sent 才会放行后台生图，
+    避免静默饿死图片。
+    """
+    if response is None or str(getattr(response, "role", "") or "") == "err":
+        return False
+    if (getattr(response, "tools_call_name", None)
+            or getattr(response, "tools_call_ids", None)):
+        return False
+    if event.get_extra(LOCAL_REPLY) or event.get_extra(IMAGE_INTENT):
+        return False
+    if not event.get_extra(IMAGE_JOB):
+        return False
+    if is_blocked is not None and is_blocked():
+        return False
+    chain = getattr(getattr(response, "result_chain", None), "chain", None)
+    if chain and any(not isinstance(component, Plain) for component in chain):
+        return False
+    text = str(getattr(response, "completion_text", "") or "").strip()
+    if not text and chain:
+        text = "".join(
+            str(getattr(component, "text", "") or "")
+            for component in chain if isinstance(component, Plain)).strip()
+    if not punctuation_only(text):
+        return False
+    response.role = "assistant"
+    response.completion_text = IMAGE_PUNCTUATION_FALLBACK_TEXT
+    for name in ("tools_call_name", "tools_call_ids",
+                 "tools_call_args", "tools_call_extra_content"):
+        value = getattr(response, name, None)
+        if isinstance(value, (list, dict)):
+            value.clear()
+    try:
+        response.result_chain = MessageChain().message(IMAGE_PUNCTUATION_FALLBACK_TEXT)
+    except Exception:
+        pass
+    event.set_extra("_livinghello_punctuation_fallback", "image_turn_punctuation_only")
+    emit(event, "turn_output", "success", reason="image_punctuation_only_replaced")
+    if logger is not None:
+        logger.info(
+            "[LivingHello] 图片回合主模型仅返回纯标点（%r），已替换为受控短承接。", text)
+    return True
 
 
 def declined_reply(value, args, reason):
@@ -158,7 +232,7 @@ def detach_tool_replies(response, offered):
         text = reply_text(business.pop("reply", None), business.get("prompt"))
         args[index] = business
         if (name in offered and (immediate is True or ("immediate" not in values and text))
-                and not business.keys() - {"prompt", "use_reference"}
+                and not business.keys() - TOOL_BUSINESS_KEYS
                 and len(names) == len(ids) == len(calls) == 1
                 and isinstance(ids[0], str) and ids[0].strip()
                 and all(isinstance(c, Plain) for c in
@@ -193,7 +267,7 @@ class ImageTurnReply:
     @staticmethod
     def match_job(plugin, event, draft, tool_result):
         args = draft.args
-        if args.keys() - {"prompt", "use_reference"}:
+        if args.keys() - TOOL_BUSINESS_KEYS:
             return None
         prompt, reference = args.get("prompt"), args.get("use_reference", False)
         job = event.get_extra(IMAGE_JOB) or {}
@@ -450,12 +524,23 @@ class TurnOutput:
                     yield self.finish_without_image(event, "image_turn_cancelled", output.usage)
                     return
                 if not valid_image_parameters(draft.args.get("prompt"), draft.args.get("use_reference", False)):
-                    args = await repair("prompt", draft.args)
-                    if args is None:
+                    repaired = await repair("prompt", draft.args)
+                    if repaired is None:
                         yield self.finish_without_image(event, "image_prompt_unavailable", output.usage)
                         return
+                    # PROMPT_REPAIR 只回 prompt/use_reference；subject 是工具必填业务键，
+                    # 必须从原草稿原样保留，否则改写后的调用会丢主体、错挂/漏挂人物卡。
+                    subject = draft.args.get("subject")
+                    args = {**repaired, **({"subject": subject} if isinstance(subject, str) else {})}
                     draft = replace(draft, args=args, text=reply_text(draft.text, args["prompt"]))
                     output.tools_call_args = [args]
+            # 纯标点退化兜底必须在 yield 前改好 response 与 result_chain：4.30 新运行时
+            # 在 yield 返回后立即据此构建并下发气泡，事后 on_agent_done 改写已来不及。
+            apply_image_punctuation_fallback(
+                event, output,
+                is_blocked=lambda: self.plugin._forced_reply_blocked(event),
+                logger=getattr(self.plugin, "logger", None),
+            )
             # The host breaks on its first final response; restore tools before yielding it.
             yield output
 

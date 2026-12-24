@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.39-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.40-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,6 +129,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.40** 修复改词模型思考 token 挤占输出预算导致正文截断或空回复（上限放宽到路由允许的 131072 token），截断残稿与拒写说明不再送图；默认全身完整构图、用户指定的丝袜颜色（如黑丝）优先保留，并修复续图改写丢失人物主体、图片回合纯标点空回复等问题。详见[更新日志](CHANGELOG.md)。
 
 **2.11.39** 修复 LH 续图丢失人物卡的问题：接着上一张只改穿搭、动作或镜头时保留同一角色；明确换人或换题时不套用 LH 外貌。详见[更新日志](CHANGELOG.md)。
 
