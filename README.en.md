@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.38-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.39-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -115,7 +115,7 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 
 ## 📜 Release notes
 
-**2.11.38** adds wording rules to the image prompt templates: for compositions with the soles of both feet facing each other, arched, or pressed together, write tights in light colors (such as mint green, light purple, or white) instead of black or dark colors; describe expressions and drool as concrete static visuals (such as sticking out the tongue, smiling with narrowed eyes, or a trace of drool at the corner of the mouth) instead of words like "dreamy", "drooling", or "dripping". First-attempt raw prompts, the 45-second per-request timeout, and the existing retry policy remain unchanged. See the [changelog](CHANGELOG.md).
+**2.11.39** keeps the LivingHello character card when a follow-up image changes only clothing, pose, or framing. New subjects do not inherit the LivingHello appearance. See the [changelog](CHANGELOG.md).
 
 **2.11.37** adds pose variety guidance to the image prompt templates and tool parameter description: when the user does not specify a pose, action, camera angle, or composition, the model should actively choose one different from the latest 1–2 images in this conversation instead of repeating the previous image; use the user's specified pose or action when given. First-attempt raw prompts, the 45-second per-request timeout, and the existing retry policy remain unchanged. See the [changelog](CHANGELOG.md).
 
