@@ -5,7 +5,14 @@ from typing import Any
 from pydantic.dataclasses import dataclass
 from astrbot.core.agent.tool import FunctionTool
 from astrbot.core.astr_agent_context import AstrAgentContext
-from .guard_image_contract import IMAGE_SUBJECT, IMAGE_SUBJECTS
+from .guard_image_contract import (
+    IMAGE_COLOR_PRECEDENCE_RULE,
+    IMAGE_FOOT_FRAMING_RULE,
+    IMAGE_FRAMING_RULE,
+    IMAGE_PRESENTATION_RULE,
+    IMAGE_SUBJECT,
+    IMAGE_SUBJECTS,
+)
 
 try:
     from ..reply.guard_prompt_injection import IMAGE_DESCRIPTION
@@ -24,15 +31,18 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
         "properties": {
             "prompt": {"type": "string", "description": (
                 "内部画面描述。以用户最终想看到的画面为准：把当前请求和关联上文中已明确的主体、穿搭、"
-                "场景、姿势、视角、光线写清楚；用户明确要求的细节要延续，不要丢掉。"
+                "场景、姿势、视角、光线写清楚。"
+                + IMAGE_PRESENTATION_RULE +
                 "用户没指定姿势、动作、视角或构图时，要主动换一个和本会话最近 1～2 张不同的姿势、动作、"
                 "视角或画面重点，不要复述上一张；用户明确指定姿势或动作时才沿用。"
                 "每张图只写一个主姿势，最多再写一个手部动作；不要同时叠加跪、趴、撑床、回头、另一只手做事等多个动作，"
                 "不写「没撑稳」这类不稳定支撑。"
                 "景别必须与入画范围一致：特写只写脸或局部；半身写腰部以上，不写膝盖、双腿、双脚；"
                 "全身写从头顶到脚完整入画；不写「半身加脚入画」这类混合景别。"
+                + IMAGE_FRAMING_RULE +
                 "手不要遮住脸、眼睛或嘴，写清手放在哪里，并写「五指自然清晰」。"
-                "脚部特写只写一只脚，另一只脚不入画时明确写「另一只脚不入画」；用户明确要求两只脚时再写清两只脚的位置和前后关系。"
+                + IMAGE_FOOT_FRAMING_RULE
+                + IMAGE_COLOR_PRECEDENCE_RULE +
                 "写清可见四肢的位置、遮挡关系和放松状态，用「手指自然清晰」「四肢比例自然」这类正向描述。"
                 "LH 出镜时，人物外貌由系统固定人物卡补充，不要重复发色、瞳色、耳朵、角、翼、尾等设定。"
                 "画其他人物时，保留用户对该人物的描述，不要套用 LH 外貌。"

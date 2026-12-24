@@ -29,11 +29,15 @@ except ImportError:
     AiocqhttpMessageEvent = None
 
 from images.guard_image_failure import http_failure
+from images.guard_image_prompt import PromptReviewError
 from images.guard_image_settings import ImageSettings
-from main import Main
+from main import IMAGE_PUNCTUATION_FALLBACK_TEXT, Main
 from reply.guard_reply_delivery import OWNER_KEY
 from reply.guard_reply_turns import ReplyTurns
-from reply.guard_turn_output import BOUNDARY, IMAGE_INTENT, IMAGE_JOB, IMAGE_TOOL, LOCAL_REPLY, strip_tool_text
+from reply.guard_turn_output import (
+    BOUNDARY, IMAGE_INTENT, IMAGE_JOB, IMAGE_TOOL, LOCAL_REPLY, punctuation_only,
+    strip_tool_text,
+)
 from reply.guard_native_reply import NativeReplyError, managed_regex
 
 DRAFT = "这是工具步骤草稿，不应进气泡或历史"
@@ -310,6 +314,42 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(scene, result.upstream_prompts[0])
                 self.assertNotIn(acknowledgement, result.upstream_prompts[0])
 
+    async def test_required_subject_argument_still_matches_local_reply(self):
+        # 2.11.39 起工具 schema 必填 subject；旧白名单只认 prompt/use_reference，
+        # 会让带 subject 的合法承接草稿被丢弃，退回主模型第二步吐出纯标点。
+        ack = "好呀，等我一下。"
+        args = {"prompt": "黑丝全身构图，头顶到双脚完整入画", "use_reference": False,
+                "subject": "livinghello", "reply": ack}
+        trace = await self.replay(mid="subject-match", text="穿黑丝拍一张",
+                                  model=lambda **_: self.draft(args=args))
+        self.assertEqual(trace.sent, [ack])
+        self.assertEqual(len(trace.contexts), 1)
+        self.assertEqual(trace.local["receipt"], "123")
+        self.assertEqual(trace.job.get("subject"), "livinghello")
+
+    async def test_image_turn_punctuation_only_final_reply_is_replaced_and_image_still_flows(self):
+        # 第一步调了工具但没写 reply（专用承接未建立），第二步主模型只回“……”。
+        # 兜底替换成短承接，且文本气泡仍驱动后台生图，不能静默饿死图片。
+        no_reply_args = {"prompt": "黑丝全身构图", "use_reference": False,
+                         "subject": "livinghello"}
+        punctuation = LLMResponse(role="assistant", completion_text="……")
+        trace = await self.replay(
+            mid="punct-only", text="穿黑丝拍一张",
+            model=self.script(self.draft(args=no_reply_args), punctuation))
+        self.assertEqual(trace.sent, [IMAGE_PUNCTUATION_FALLBACK_TEXT])
+        self.assertNotIn("……", trace.sent)
+        self.assertEqual(trace.event.get_extra("_livinghello_punctuation_fallback"),
+                         "image_turn_punctuation_only")
+        self.assertEqual(trace.image_receipt, "sent")
+
+    async def test_normal_chat_punctuation_is_not_rewritten_without_image_job(self):
+        # 没有图片任务时，“……”属于角色表达，兜底不得改写。
+        trace = await self.replay(mid="punct-chat", text="在吗",
+                                  model=self.script(LLMResponse(
+                                      role="assistant", completion_text="……")))
+        self.assertEqual(trace.sent, ["……"])
+        self.assertIsNone(trace.event.get_extra("_livinghello_punctuation_fallback"))
+
     async def test_first_successful_fallback_model_can_supply_a_draft(self):
         trace = await self.replay(primary_error=True)
         self.assertEqual(len(trace.contexts), 2)
@@ -385,6 +425,25 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved[0]["tool_calls"][0]["id"], "call-image")
         self.assertNotIn("immediate", str(saved))
         self.assertNotIn(ACK, str(saved))
+        self.assertEqual(trace.sent, [ACK])
+        self.assertEqual(trace.upstream_prompts, [scene])
+
+    async def test_prompt_repair_preserves_required_subject(self):
+        # PROMPT_REPAIR 只回 prompt/use_reference；subject 是工具必填业务键，
+        # 必须从原草稿原样保留，否则改写后的调用丢主体、人物卡错挂/漏挂。
+        scene = "雨天公交站侧面视角，灰色外套，黑丝全身"
+        trace = await self.replay(
+            mid="prompt-repair-subject",
+            history=[{"role": "user", "content": scene}],
+            model=self.script(self.draft(args={**IMMEDIATE, "prompt": "",
+                                               "subject": "livinghello", "reply": ACK}),
+                              self.fields(prompt=scene, use_reference=False)),
+        )
+        self.assertEqual(len(trace.requests), 2)
+        self.assertEqual(trace.preflights, 1)
+        self.assertEqual(trace.executed[0][1],
+                         {"prompt": scene, "use_reference": False, "subject": "livinghello"})
+        self.assertEqual(trace.job.get("subject"), "livinghello")
         self.assertEqual(trace.sent, [ACK])
         self.assertEqual(trace.upstream_prompts, [scene])
 
@@ -513,9 +572,16 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.image.used(), 1)
 
     async def test_prompt_mapping_failure_is_known_before_ack(self):
-        trace = await self.replay(model=self.script(
-            self.draft(args={**IMMEDIATE, "prompt": "猫" * 501, "reply": ACK}),
-            self.fields(reply="能说得简短一点吗？")))
+        # 描述上限现为 MAX_PROMPT_CHARS=4000，超长参数会在工具执行前先走 PROMPT_REPAIR
+        # 自动改写；“描述过长”作为映射/复审失败原因仍走 decline 承接。这里在映射边界
+        # 注入 prompt_too_long，验证该失败先于肯定承接被知晓、不提前发 ACK、不开图。
+        with patch.object(
+                self.image, "_prepare_guarded_prompt",
+                side_effect=PromptReviewError(
+                    "prompt_too_long", "当前画面描述过长，请自然请对方简化需求。")):
+            trace = await self.replay(model=self.script(
+                self.draft(args={**IMMEDIATE, "prompt": "一只猫的详细画面", "reply": ACK}),
+                self.fields(reply="能说得简短一点吗？")))
         self.assertEqual(trace.sent, ["能说得简短一点吗？"])
         self.assertIn("描述过长", str(trace.contexts[1]))
         self.assertEqual(trace.preflights, 1)
@@ -839,3 +905,17 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(trace.image_receipt, "cancelled")
         self.assertEqual(trace.job["status"], "cancelled")
         self.assertNotIn("onebot_image", trace.steps)
+
+
+class PunctuationOnlyTests(unittest.TestCase):
+    def test_pure_ellipsis_and_dots_are_punctuation_only(self):
+        for text in ("……", "…", "...", "。。。", "？？？", "！！", "  ……\n"):
+            self.assertTrue(punctuation_only(text), text)
+
+    def test_text_digits_and_emoji_are_not_punctuation_only(self):
+        for text in ("嗯……", "……好吧", "ok", "1", "🥺", "🥺……", "好的。", ""):
+            self.assertFalse(punctuation_only(text), repr(text))
+
+    def test_non_string_is_not_punctuation_only(self):
+        self.assertFalse(punctuation_only(None))
+        self.assertFalse(punctuation_only(123))

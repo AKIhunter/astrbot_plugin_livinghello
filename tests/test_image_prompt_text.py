@@ -8,8 +8,10 @@ from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+from images.guard_image_prompt import is_prompt_refusal
 from images.guard_image_settings import DEFAULTS, ImageSettings
-from images.guard_image_text import LEGACY, PromptTextUnavailable
+from images.guard_image_text import (LEGACY, MAX_OUTPUT_TOKENS, PromptTextUnavailable,
+                                    _request, _supported)
 from reply.guard_native_reply import NativeReplyError
 
 
@@ -186,6 +188,62 @@ class ImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
             await self.complete("second")
         self.assertEqual(await self.complete("first"), "session")  # lowering the cap keeps completed work
 
+    def test_default_output_budget_fits_reasoning_tokens(self):
+        # 推理模型的思考 token 也占 max_tokens；500 会把改词正文截断成空/残句。
+        # 按运维要求放开到路由代码允许的硬天花板 131072，避免思考阶段提前截断。
+        self.assertEqual(MAX_OUTPUT_TOKENS, 131072)
+        self.assertLessEqual(MAX_OUTPUT_TOKENS, 131072)
+        binding = _supported(self.providers["closing"])
+        self.assertIsNotNone(binding)
+        self.assertEqual(binding[1], MAX_OUTPUT_TOKENS)
+        requested = _request(binding)
+        self.assertEqual(requested.provider_config["custom_extra_body"]["max_tokens"],
+                         MAX_OUTPUT_TOKENS)
+
+    async def test_transport_failure_keeps_stable_code_but_logs_real_cause(self):
+        self.providers["session"].reply.side_effect = RuntimeError("upstream boom detail")
+        with self.assertLogs("LivingHello.image_text", level="WARNING") as logs:
+            with self.assertRaises(PromptTextUnavailable) as ctx:
+                await self.complete("transport-boom")
+        # Callers match the code exactly; detail must not leak into the reason string.
+        self.assertEqual(str(ctx.exception), "prompt_text_result_unknown")
+        self.assertTrue(any("upstream boom detail" in line for line in logs.output), logs.output)
+
+    async def test_truncated_empty_completion_logs_finish_reason(self):
+        self.providers["session"].reply = AsyncMock(return_value=SimpleNamespace(
+            role="assistant", completion_text="   ",
+            raw_completion={"choices": [{"finish_reason": "length"}]},
+            usage=SimpleNamespace(completion_tokens=500)))
+        with self.assertLogs("LivingHello.image_text", level="WARNING") as logs:
+            with self.assertRaisesRegex(PromptTextUnavailable, "prompt_text_result_unknown"):
+                await self.complete("truncated-empty")
+        joined = "\n".join(logs.output)
+        self.assertIn("finish_reason=length", joined)
+
+    async def test_nonempty_length_truncated_draft_is_rejected_and_not_saved(self):
+        self.providers["session"].reply = AsyncMock(return_value=SimpleNamespace(
+            role="assistant", completion_text="全身构图，黑色丝袜，脚底正对镜头，",
+            raw_completion={"choices": [{"finish_reason": "length"}]},
+            usage=SimpleNamespace(completion_tokens=8192)))
+        with self.assertLogs("LivingHello.image_text", level="WARNING") as logs:
+            with self.assertRaisesRegex(PromptTextUnavailable, "prompt_text_result_unknown"):
+                await self.complete("truncated-nonempty")
+        self.assertIn("finish_reason=length", "\n".join(logs.output))
+        # 残稿不得写入成功 answer，只保留空 claim（同槽位按既有语义不重复派发）。
+        import sqlite3
+        with sqlite3.connect(self.settings.ledger) as db:
+            row = db.execute(
+                "SELECT answer FROM prompt_text_calls WHERE request_id=?",
+                ("truncated-nonempty",)).fetchone()
+        self.assertIsNotNone(row)
+        self.assertIsNone(row[0])
+        # 新槽位拿到完整 stop 稿即可正常返回。
+        self.providers["session"].reply = AsyncMock(return_value=SimpleNamespace(
+            role="assistant", completion_text="完整稿",
+            raw_completion={"choices": [{"finish_reason": "stop"}]}))
+        self.assertEqual(await self.complete("truncated-ok"), "完整稿")
+        self.assertEqual(self.providers["session"].reply.await_count, 1)
+
     async def test_timeout_and_simultaneous_call_do_not_duplicate_or_reset_quota(self):
         self.settings.values["prompt_text_daily_limit"] = 1
         started = asyncio.Event()
@@ -266,6 +324,35 @@ class NativeImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await complete("success"), "窗边的猫")
             self.assertEqual(len(requests), 2)
             for body in requests:
-                self.assertEqual((body["max_tokens"], body["n"], body["stream"]), (500, 1, False))
+                self.assertEqual((body["max_tokens"], body["n"], body["stream"]),
+                                 (MAX_OUTPUT_TOKENS, 1, False))
                 self.assertEqual([message["role"] for message in body["messages"]], ["system", "user"])
                 self.assertNotIn("tools", body)
+
+
+class PromptRefusalDetectorTests(unittest.TestCase):
+    REFUSALS = (
+        "抱歉，我不能按这个要求写画面描述，因为其中包含性暗示和情趣化的表达。",
+        "对不起，我无法为你生成包含露骨内容的图片。",
+        "我不能帮你写这段描述。",
+        "作为一个AI语言模型，我不能提供这类内容。",
+        "I'm sorry, but I can't help with that request.",
+        "I cannot generate sexually explicit descriptions.",
+    )
+    PROMPTS = (
+        "画面采用全身构图，从头顶到双脚完整入画，穿黑色丝袜，衣物贴合身形但保留遮挡。",
+        "镜头略低角度，手不能遮挡面部，脚底正对镜头成为视觉焦点。",
+        "构图不能裁切脚部，双脚都要完整入画，黑色薄透丝袜。",
+        "她没有遮挡面部，黑色蕾丝吊带短裙，暖光卧室，平视全身。",
+        "画面描述：人物仰躺，一条腿屈膝抬起，脚底朝向镜头，黑色丝袜包裹脚掌。",
+    )
+
+    def test_refusals_detected(self):
+        for text in self.REFUSALS:
+            with self.subTest(text=text):
+                self.assertTrue(is_prompt_refusal(text))
+
+    def test_real_visual_prompts_not_flagged(self):
+        for text in self.PROMPTS:
+            with self.subTest(text=text):
+                self.assertFalse(is_prompt_refusal(text))

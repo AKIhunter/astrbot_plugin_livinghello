@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.39-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.40-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -114,6 +114,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.40** fixes prompt drafting truncation and empty replies when reasoning tokens consume the output budget (the cap is raised to the router ceiling of 131072); truncated drafts and refusal text no longer reach the image model. It also adds default full-body framing, preserves user-specified stocking colors such as black, and fixes the missing subject after repair and punctuation-only image replies. See the [changelog](CHANGELOG.md).
 
 **2.11.39** keeps the LivingHello character card when a follow-up image changes only clothing, pose, or framing. New subjects do not inherit the LivingHello appearance. See the [changelog](CHANGELOG.md).
 
