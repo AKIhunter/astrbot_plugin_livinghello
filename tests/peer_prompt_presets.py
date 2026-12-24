@@ -264,23 +264,38 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(schema["prompt_image_description_text"]["default"], prompt.IMAGE_DESCRIPTION)
         self.assertEqual(schema["prompt_image_prepared_text"]["default"], prompt.IMAGE_PREPARED)
 
-    def test_character_card_comes_from_user_sources(self):
-        from images.guard_image_contract import extract_character_card
-        card = extract_character_card(
-            "你是「阿岚」，22岁大学生。你说话简洁，不主动加班。"
-            "外貌：黑色短发、绿色眼睛，常穿白衬衫。喜欢雨天。")
-        self.assertIn("黑色短发", card)
-        self.assertIn("绿色眼睛", card)
-        self.assertIn("白衬衫", card)
-        self.assertNotIn("不主动加班", card)
-        self.assertNotIn("喜欢雨天", card)
-        self.assertEqual(extract_character_card(""), "")
+    def test_character_card_is_fixed_builtin_and_prompts_use_it(self):
+        from images.guard_image_settings import DEFAULTS
+        self.assertIn("22岁", DEFAULTS["character_card"])
+        self.assertIn("龙翼", DEFAULTS["character_card"])
+        self.assertIn("龙尾", DEFAULTS["character_card"])
+        self.assertNotIn("不喜欢黑色", DEFAULTS["character_card"])
+        self.assertTrue(DEFAULTS["style_prompt"])
+        self.assertNotIn("lazy", DEFAULTS["style_prompt"])
         self.assertIn("只写本轮的动作、穿搭、场景和镜头", prompt.IMAGE_CONTRACT)
         self.assertIn("角色/自拍类", prompt.IMAGE_CONTRACT)
-        self.assertIn("用户角色卡或当前会话人格", prompt.IMAGE_CONTRACT)
-        self.assertIn("没有配置时不补充", prompt.IMAGE_CONTRACT)
-        self.assertIn("用户角色卡或当前会话人格", prompt.IMAGE_DESCRIPTION)
+        self.assertIn("系统固定人物卡", prompt.IMAGE_CONTRACT)
+        self.assertIn("系统固定人物卡", prompt.IMAGE_DESCRIPTION)
         self.assertIn("不要重复人物外貌", prompt.IMAGE_DESCRIPTION)
+
+    def test_image_prompts_add_composition_and_limb_constraints(self):
+        from images.guard_image_tool import GenerateImageTool
+        from images.guard_promise_image import DRAFT_INSTRUCTION
+        texts = (prompt.IMAGE_CONTRACT, prompt.IMAGE_DESCRIPTION,
+                 GenerateImageTool(service=None).parameters["properties"]["prompt"]["description"],
+                 DRAFT_INSTRUCTION)
+        for text in texts:
+            with self.subTest(text=text[:20]):
+                self.assertIn("一个主姿势", text)
+                self.assertIn("手部动作", text)
+                self.assertIn("景别", text)
+                self.assertIn("手不要遮住脸", text)
+                self.assertIn("脚部特写只写一只脚", text)
+                self.assertIn("固定人物卡", text)
+        self.assertIn("半身写腰部以上", prompt.IMAGE_CONTRACT)
+        self.assertIn("不写膝盖、双腿、双脚", prompt.IMAGE_DESCRIPTION)
+        self.assertIn("另一只脚不入画", prompt.IMAGE_CONTRACT)
+        self.assertIn("五指自然清晰", prompt.IMAGE_DESCRIPTION)
 
     def test_image_prompts_require_pose_diversity_when_unspecified(self):
         from images.guard_image_tool import GenerateImageTool
