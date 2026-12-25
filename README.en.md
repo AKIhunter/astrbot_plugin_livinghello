@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.43-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.44-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -58,6 +58,9 @@ the actual provider, model and protocol; unknown generation or delivery is not b
 `sent` records sending-interface acceptance, not user read confirmation.
 Prompt adjustments allow 0–10 attempts, constrained by LE's remaining retry budget.
 LE can close or cancel suspended tasks without repeating unknown image requests.
+Use scene rules for framing and camera position, and prompt mappings for individual words. Each editor saves separately.
+Saying “the camera is too close” records feedback. Ask for another picture to redraw it, then confirm whether the change worked.
+If several pictures arrived together, reply to the one you want to change.
 The console automatically shows active rule counts, their source and validation failures.
 Manual rules, LE proposals and historical substitutions share the same scene checks.
 See the [logic diagrams](docs/image-prompt-mapping.md#加载与校验逻辑) and
@@ -114,6 +117,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.44** adds scene rules, feedback on delivered images and redraws on request. The image call order and tool description now use fixed instructions. Their switches still work and saved text is retained. Edit scene rules to change the picture instead.
 
 **2.11.43** makes each image-promise reschedule re-draft the prompt from the original request with the fixed character card, stops retry receipts already owned by a promise from being handed off again as new failures, and extends the post-image review to promise deliveries. See the [changelog](CHANGELOG.md).
 

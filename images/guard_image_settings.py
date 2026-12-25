@@ -20,6 +20,8 @@ from urllib.parse import urlsplit
 from types import SimpleNamespace
 
 from astrbot.api import logger
+from .guard_image_direction import ImageDirection, STYLE, digest
+from .guard_image_feedback import ImageFeedback
 
 try:
     from ..reply.guard_native_reply import NativeReplyError, revision
@@ -60,6 +62,12 @@ IMAGE_CONVERSATION = "_livinghello_image_conversation"
 PREVIOUS_IMAGE_SUBJECT = "_livinghello_previous_image_subject"
 PREVIOUS_IMAGE_MAX_AGE = 15 * 60
 QUOTA_MARKER = "<!--livinghello:image-availability-->"
+SCENE_VIEW_HINT = (
+    "本轮消息有展示用语和具体画面。对方省略主体、也没指他人或自己时，"
+    "按让你展示这个画面理解，先调用生图工具核对许可；保留用户实际要求的动作和画面重点。"
+    "用户说拍照时，镜子、手机和机位是待生成的画面设定，不要求你有现实设备。"
+    "只有上下文明确在问方法、评价旧图或描述自己动作时，才按普通文字接话。"
+)
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 
@@ -158,7 +166,7 @@ FIELDS = {
     "prompt_guard_enabled": ("启用提示词映射", "bool", "开启后只在首次失败的重试前应用等义替换与成功用词；首次请求始终直接用模型原文。关闭则重试也沿用原文。开启后在本页设置映射表路径，修改JSON即可热生效。只做等义替换，不按长度拒绝或压缩画面；姿势、场景变化需用户确认。"),
     "prompt_guard_rules_path": ("提示词映射表路径", "string", "在插件数据目录放置image_prompt_rules.json；相对路径从该目录解析，也支持绝对路径。缺失使用内置规则，写坏保留有效规则。支持词语、简单正则、去重补充及调整提醒。"),
     "prompt_guard_retry_limit": ("提示词自动调整次数", "int", "本页→AI生图设置0~10次，默认2；普通生图、cron、LE承诺图共用：首次直接用模型原文，之后每次失败复用现有校验/改写再试，总尝试次数=1+本值。0只请求一次；用尽后停止。每次上游请求固定45秒；生图工具的宿主超时按本值计算，只作用于生图工具，不改宿主全局工具超时。只对明确内容拒绝做同义重排：只替换可能触发过滤的词，不改变用户想要的画面，并非绕过审核；改写模型返回拒绝说明时不采用。每日额度只计确认发送的图片，上游计费以实际账单为准。"),
-    "prompt_text_provider_id": ("提示词调整模型", "image_text_provider", "用于承诺生图起稿与改词。可指定兼容聊天模型；留空使用目标会话所属配置的主对话模型。只有未设置主对话模型才使用 AstrBot 当前会话聊天模型；已配置但不可用时保留承诺，等待用户补充。迁移模式只读取一次 LE 的旧模型设置。"),
+    "prompt_text_provider_id": ("提示词调整模型", "image_text_provider", "用于匹配到场景规则的普通生图、明确反馈重画、承诺图起稿与失败改词。留空使用目标会话的主对话模型，未设置主对话模型才跟随 AstrBot 当前会话。普通出图的起稿异常时沿用原描述。"),
     "prompt_text_daily_limit": ("每日提示词模型调用上限", "int", "0~1000 次。留空使用迁移时的上限，未迁移默认 48；0 停止新起稿与改词调用。按服务器自然日统计已预留的请求，与发图额度和 LE 模型额度分别计算。"),
     "prompt_guard_learn_enabled": ("记录并复用成功用词", "bool", "开启后按实际生图连接、模型及协议记录成功请求中使用的局部替换，后续自动复用；关闭停止记录与复用，保留已有数据。需开启提示词映射，记录保存在插件数据目录image_prompt_mappings.sqlite3。"),
     "timeout_seconds": ("生图超时（秒）", "int", "10~500秒；保留用于参考图下载和底层HTTP会话上限。普通生图、cron、LE承诺图的每次上游请求固定45秒，不再由本项决定；重试次数取提示词自动调整次数。超时未确认发送不扣本地额度，上游仍可能收费；原自主回复时效仍生效。"),
@@ -208,6 +216,8 @@ class ImageSettings:
         self._inflight_images = set()
         self.prompt_text = ImagePromptText(self)
         self.prompt_mapping = ImagePromptMapping(self.directory, logger=logger)
+        self.direction = ImageDirection(self.directory, logger)
+        self.feedback = ImageFeedback(self.directory)
 
     @staticmethod
     def _mtime(path):
@@ -545,6 +555,7 @@ class ImageSettings:
         private = (getattr(event, "get_platform_name", lambda: "")() == "aiocqhttp"
                    and not event.get_group_id() and not event.get_extra("cron_job")
                    and not event.get_extra("livingemotion:promise_id"))
+        feedback_only = False
         if private:
             prompt = getattr(req, "system_prompt", "") or ""
             if QUOTA_MARKER in prompt:
@@ -561,12 +572,16 @@ class ImageSettings:
                 if any(t.name == TOOL_NAME for t in getattr(tools, "tools", ())):
                     req.func_tool = ToolSet([t for t in tools.tools if t.name != TOOL_NAME])
                 req.system_prompt = prompt + "\n" + QUOTA_MARKER + "\n" + image_unavailable_instruction(reason)
-                event.set_extra("_livinghello_image_tool_attached", False)
-                emit(event, "image_tool_attachment", "skipped", reason=reason)
-                return
+                feedback_only = self.has_feedback_receipt(event)
+                if not feedback_only:
+                    event.set_extra("_livinghello_image_tool_attached", False)
+                    emit(event, "image_tool_attachment", "skipped", reason=reason)
+                    return
         elif self.values["daily_limit"] == 0:
-            emit(event, "image_tool_attachment", "disabled", reason="quota_exhausted")
-            return
+            feedback_only = self.has_feedback_receipt(event)
+            if not feedback_only:
+                emit(event, "image_tool_attachment", "disabled", reason="quota_exhausted")
+                return
         tool = self.ensure_tool()
         if tool is None:
             emit(event, "image_tool_attachment", "failed", reason="tool_import_failed")
@@ -577,6 +592,9 @@ class ImageSettings:
         # Descriptor edits are request-local; the cached tool's callable/schema stay intact.
         tool = copy.copy(tool)
         tool.description = preset_text(prompt_config, "prompt_image_description")
+        tool.feedback_only = feedback_only
+        if feedback_only:
+            tool.description = "当前只可处理已发图片的明确反馈：record 只记问题，confirm 确认修好。不能生成、编辑或重画。"
         # 复制工具集，避免在共享人格工具集中污染其他请求。
         tools = ToolSet()
         for existing in getattr(getattr(req, "func_tool", None), "tools", []):
@@ -584,10 +602,18 @@ class ImageSettings:
                 tools.add_tool(existing)
         tools.add_tool(tool)
         req.func_tool = tools
-        if getattr(self.plugin, "_livinghello_detached_enabled", False):
+        scene_view = not feedback_only and not event.get_extra("cron_job") and self.direction.view_request(
+            str(getattr(event, "message_str", "") or "")[:4000])
+        if scene_view and tool.description:
+            tool.description += "\n" + SCENE_VIEW_HINT
+        if not feedback_only and getattr(self.plugin, "_livinghello_detached_enabled", False):
             instruction = preset_text(prompt_config, "prompt_image_order")
             if instruction and instruction not in (getattr(req, "system_prompt", "") or ""):
                 req.system_prompt = (getattr(req, "system_prompt", "") or "") + "\n" + instruction
+            if scene_view and instruction and SCENE_VIEW_HINT not in req.system_prompt:
+                req.system_prompt += "\n" + SCENE_VIEW_HINT
+        if scene_view:
+            emit(event, "image_scene_intent", "matched", reason="scene_view_request")
         # 标记本次请求挂过生图工具，供最晚钩子复核它是否被后续插件覆盖。
         event.set_extra("_livinghello_image_tool_attached", True)
         emit(event, "image_tool_attachment", "success", tool=TOOL_NAME,
@@ -650,7 +676,8 @@ class ImageSettings:
         """
         retries = self.retry_limit(values)
         return (IMAGE_REQUEST_TIMEOUT_SECONDS * (retries + 1)
-                + retries * (PROMPT_TEXT_TIMEOUT_SECONDS + IMAGE_RETRY_BASE_SECONDS)
+                + (retries + 1) * PROMPT_TEXT_TIMEOUT_SECONDS
+                + retries * IMAGE_RETRY_BASE_SECONDS
                 + REFERENCE_PREFLIGHT_TIMEOUT
                 + IMAGE_TOOL_TIMEOUT_MARGIN_SECONDS)
 
@@ -758,9 +785,12 @@ class ImageSettings:
             "failure_class", "provider_status", "provider_code", "error_type",
             "handoff_version", "handoff_state", "handoff_attempts", "handoff_next_at",
             "handoff_promise_id", "handoff_error", "uses_character_card",
+            "effective_prompt", "feedback_model",
             *PROGRESS_KEYS) if k in data}
         if conversation_id := event.get_extra(IMAGE_CONVERSATION):
             payload["conversation_id"] = conversation_id
+        if status == "sent" and (mid := event.get_extra("_livinghello_sent_image_message_id")):
+            payload["platform_message_id"] = mid
         progress = event.get_extra("_livinghello_image_progress") or {}
         if isinstance(progress, dict):
             for key in PROGRESS_KEYS:
@@ -957,6 +987,89 @@ class ImageSettings:
         except (sqlite3.Error, OSError, ValueError):
             return []
 
+    def has_feedback_receipt(self, event):
+        cid = event.get_extra(IMAGE_CONVERSATION)
+        return bool(cid and any(row.get("status") == "sent" and row.get("conversation_id") == cid
+                                for row in self.receipts(event)))
+
+    def feedback_target(self, event, image_id):
+        from astrbot.api.message_components import Reply
+
+        scope = self.receipt_scope(event)
+        conversation = event.get_extra(IMAGE_CONVERSATION)
+        if not scope or not conversation or not self.ledger:
+            return None
+        quoted = {str(part.id) for part in getattr(event, "get_messages", lambda: [])() or []
+                  if isinstance(part, Reply) and part.id}
+        if len(quoted) > 1:
+            return None
+        quote = next(iter(quoted), None)
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT payload FROM image_receipts WHERE scope=? AND status='sent' AND updated>? "
+                "AND (? IS NULL OR request_id=?) ORDER BY updated DESC",
+                (scope, time.time() - (7 * 86400 if image_id or quote else PREVIOUS_IMAGE_MAX_AGE),
+                 image_id, image_id)).fetchall()
+        candidates = [row for (payload,) in rows if
+                      (row := json.loads(payload)).get("conversation_id") == conversation
+                      and (not quote or row.get("platform_message_id") == quote)]
+        return candidates[0] if len(candidates) == 1 else None
+
+    def feedback_scope(self, event, subject):
+        identity = self.receipt_scope(event)
+        conversation = event.get_extra(IMAGE_CONVERSATION)
+        return digest([identity, conversation, subject]) if identity and conversation else ""
+
+    async def apply_feedback(self, event, action, image_id, prompt, subject):
+        if (not valid_image_parameters(prompt, False) or
+                (image_id is not None and (not isinstance(image_id, str) or not 1 <= len(image_id) <= 128))):
+            return "图片反馈参数无效，本次未生图。"
+        message = str(getattr(getattr(event, "message_obj", None), "message_id", "") or "")
+        raw = str(getattr(event, "message_str", "") or "").strip()
+        if not message or not raw or self.blocked(event):
+            return "无法确认当前反馈来源，本次未生图。"
+        if not self.receipt_scope(event):
+            await self.prepare_receipt_context(event)
+        try:
+            target = self.feedback_target(event, image_id)
+            uses_card = target.get("uses_character_card") if target else None
+            if type(uses_card) is not bool:
+                return "请确认你说的是哪张已发图片，本次未生图。"
+            actual_subject = "livinghello" if uses_card else "other"
+            if subject not in {actual_subject, "previous"}:
+                return "反馈指向的图片主体不一致，请确认是哪张，本次未生图。"
+            scope = self.feedback_scope(event, actual_subject)
+            source_id = target["request_id"]
+            version, tags, _ = self.direction.select(target.get("prompt", ""), actual_subject)
+            model = target.get("feedback_model", "")
+            if action == "confirm":
+                if self.feedback.confirm(scope, source_id, version):
+                    return "已确认这次修正有效，本次不出图。"
+                return "这张图没有可确认的修正记录，本次未生图。"
+            if action == "redraw" and (event.get_extra("_livinghello_image_job")
+                                       or event.get_extra("_livinghello_pending_image")):
+                return "本轮已有一张图片决定，本次不重复出图。"
+            key = digest([scope, message, source_id])
+            defect = ("anatomy" if re.search(r"腿|手|脚|肢体|膝盖|anatomy|limb", prompt, re.I)
+                      else "composition" if re.search(r"镜头|角度|摆拍|光|风格|构图|framing|lighting", prompt, re.I)
+                      else "other")
+            if not self.feedback.add(key, scope, source_id, defect, model, ",".join(tags), version):
+                return "这条反馈已登记，请勿重复处理或重画。"
+        except (sqlite3.Error, OSError, ValueError):
+            self.plugin.logger.warning("[LH-img] 图片反馈记录不可用")
+            return "暂时无法记录图片反馈，本次未生图。"
+        if action == "record":
+            return "已记下这张图的问题；没有重画。"
+        if target.get("use_reference"):
+            return "已记下这张图的问题。原图使用了参考图，请重新提供参考图并说明修改要求。"
+        event.set_extra(IMAGE_SUBJECT, actual_subject)
+        event.set_extra("_livinghello_image_feedback", dict(
+            key=key, original=str(target.get("prompt") or "")[:4000],
+            actual=str(target.get("revised") or target.get("effective_prompt")
+                       or target.get("prompt") or "")[:4000],
+            change=prompt.strip(), user_text=raw))
+        return await self.generate(event, target["prompt"], False)
+
     def attach_receipts(self, event, req):
         from astrbot.core.agent.message import TextPart
         marker = "<!--livinghello:image-receipts:v1-->"
@@ -995,6 +1108,7 @@ class ImageSettings:
                 "sent=平台发送调用已成功受理；generating=执行中；generated=已生成未确认发送；"
                 "unknown=结果待核对；failed=失败；cancelled=已取消未发送。历史 sent 优先于旧报错或 prepared；"
                 "用户追问对应图片时承认已经发出，不要再说不能发送或自动重画。"
+                "用户明确反馈、要求修正后重画或确认修好时，能确认对应回执才填写 feedback_image_id。"
                 "requested 和 provider_revised_prompt 是需求/上游画法，未经视觉检查不能冒充看过图片。"
                 "upstream_requested/generated/sending_started 是中断时的事实；needs_notice=true 时"
                 "才需要结合当前对话说明，不要自动重画或重发。\n"
@@ -1756,6 +1870,12 @@ class ImageSettings:
                     await self.finish_image(event, {**pending, **failure}, "unknown")
                     await self._notify_image_failure(event, job, failure)
             else:
+                if (event.get_extra("_livinghello_deferred_preflight") or {}).get("reason_code") == "feedback_draft_unavailable":
+                    from astrbot.api.message_components import Plain
+                    job["status"] = "failed"
+                    await event.send(event.chain_result([Plain(
+                        "已记下这个问题，但这次没能整理出可用的修正描述，原图没有重发。")]))
+                    return
                 failure = event.get_extra("_livinghello_image_failure")
                 if not isinstance(failure, dict):
                     failure = self._image_failure(event, job, "result_unknown")
@@ -1898,13 +2018,56 @@ class ImageSettings:
             emit(event, "image_preflight", "success")
             self._inflight_images.add(request_id)
             self.image_progress(event, request_id=request_id)
+            original = prompt.strip()
+            effective_prompt = original
+            correction = ""
+            feedback = event.get_extra("_livinghello_image_feedback")
+            subject = "livinghello" if guarded["uses_character_card"] else "other"
+            model_scope = self.prompt_mapping.scope(values, connection)["key"]
+            if not event.get_extra("_livinghello_promise_image_owned"):
+                user_text = guarded.get("request_text", "")
+                version, tags, rules = self.direction.select(
+                    original, subject, user_text=user_text)
+                try:
+                    learned = self.feedback.learned(
+                        self.feedback_scope(event, subject), model_scope, ",".join(tags), version)
+                except (sqlite3.Error, OSError):
+                    learned = []
+                    self.plugin.logger.warning("[LH-img] 修正经验暂不可读")
+                if rules or learned or feedback:
+                    async def allow_draft():
+                        self.refresh()
+                        return (not self.blocked(event) and self.values == values
+                                and not self.drain_requested()
+                                and (_authorize is None or await _authorize()))
+
+                    effective_prompt, correction = await self.direction.draft(
+                        self, event, original, subject, version, rules, learned,
+                        feedback, allow_draft, None, user_text=user_text)
+                    if not await allow_draft() or not self.renew_reservation(request_id):
+                        terminal_status, terminal_reason = "cancelled", "reply_or_config_changed"
+                        self.mark(request_id, "cancelled", only_reserved=True)
+                        self._inflight_images.discard(request_id)
+                        return "回复或生图配置已变化，未请求生图。"
+                    if feedback and (not effective_prompt or effective_prompt == original):
+                        terminal_reason = "feedback_draft_unavailable"
+                        self.mark(request_id, "cancelled", only_reserved=True)
+                        self._inflight_images.discard(request_id)
+                        return "已记下问题，但没能整理出可用的修正描述，原图没有重发。"
+                    effective_prompt = effective_prompt or original
+                    if effective_prompt != original:
+                        guarded = self._prepare_guarded_prompt(
+                            event, values, connection, effective_prompt,
+                            await self.resolve_character_card(event, values),
+                            review=False, uses_character_card=guarded["uses_character_card"])
+                        event.set_extra("_livinghello_prompt_guard", guarded)
             self.save_receipt(event, dict(request_id=request_id, prompt=prompt.strip(),
                                          use_reference=use_reference,
                                          promise_id=event.get_extra("_livinghello_requested_promise")),
                               "generating")
             self.image_progress(event, request_id=request_id, upstream_requested=True)
             image, revised = await self._request_with_retry(
-                values, connection, prompt.strip(), reference)
+                values, connection, effective_prompt, reference)
             self.image_progress(event, generated=True, path=str(image))
             try:
                 await self.plugin._reply_health().model_recovered(
@@ -1948,7 +2111,15 @@ class ImageSettings:
                 "effective_prompt": effective["prompt"],
                 "prompt_scope": effective["scope"],
                 "uses_character_card": effective["uses_character_card"],
+                "feedback_model": model_scope,
             })
+            if feedback and correction:
+                try:
+                    self.feedback.link(
+                        feedback["key"], request_id, correction,
+                        model_scope, ",".join(tags), version)
+                except (sqlite3.Error, OSError):
+                    self.plugin.logger.warning("[LH-img] 修正候选关联失败")
             if event.get_extra("_livinghello_promise_image_owned"):
                 event.get_extra("_livinghello_pending_image")["deferred_promise_id"] = (
                     event.get_extra("livingemotion:promise_id"))
@@ -2489,7 +2660,8 @@ class ImageSettings:
             card = ""
         core = (card + "\n" if card else "") + guarded["prompt"]
         timed = self.timed_prompt(core, values.get("follow_server_time", False))
-        body = self.styled_prompt(timed, values.get("style_prompt", ""))
+        requested = str(guarded.get("original") or "") + " " + str(guarded.get("request_text") or "")
+        body = self.styled_prompt(timed, "" if STYLE.search(requested) else values.get("style_prompt", ""))
         # 长度口径取实际发送文本；不截断、不压缩。
         guarded["time_len"] = len(timed) - len(core)
         guarded["card_len"] = len(card)

@@ -3,10 +3,10 @@ display_name: LivingHello
 short_desc: 让机器人少打扰、会接话，合并碎片消息，减少重复回复和无效调用。
 desc: >-
   先判断该不该接话，再结合上下文与图片按人格回复，减少抢话、误回和重复回答。
-  支持碎片合并、回复兜底与可视化追踪，兼顾聊天自然度、调用成本和故障排查。
+  支持碎片合并、回复兜底与可视化追踪。独立生图可按场景调整构图，收到反馈后按需重画。
 author: AKIhunter
 repo: https://github.com/AKIhunter/astrbot_plugin_livinghello
-version: 2.11.43
+version: 2.11.44
 astrbot_version: ">=4.29.1,<4.32"
 # 核心消息链路支持；平台专属功能与验证范围见 README「支持平台」。
 support_platforms:

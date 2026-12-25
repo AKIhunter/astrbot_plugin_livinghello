@@ -14,6 +14,7 @@
 | 独立、记忆、情绪、双接入 | [集成组合](integrations-and-flow.md) | 各方公开契约 |
 | 功能归属、依赖与插件重叠 | [功能边界](feature-boundaries.md) | 各开关职责、主动/记忆/情绪插件取舍 |
 | 生图映射、改词模型与额度、成功用词 | [提示词映射](image-prompt-mapping.md) | LH 生图执行、LE 承诺契约 |
+| 调整镜头与构图、指出图片问题或重画 | [场景规则与发图反馈](image-prompt-mapping.md#场景规则与发图反馈) | 规则编辑、反馈确认与本地保存 |
 | 映射加载、校验与生效状态交互示例 | [映射HTML](image-mapping-flow/index.html) | 离线夹具；六种加载状态与六种替换案例 |
 | QQ 私聊即时单图 | [工具回复与生图](tool-turn-output.md) | 预检、承接语补写、先发文字再发图 |
 | 生图回执与原事项结算 | [发送回执](image-delivery-receipts.md) | SQLite回执、image-result.v1 |

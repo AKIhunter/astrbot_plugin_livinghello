@@ -36,6 +36,7 @@ try:
     from ..reply.guard_prompt_injection import catalog as prompt_catalog, validate as validate_prompts, TEXT_KEYS as PROMPT_TEXT_KEYS, BOOL_KEYS as PROMPT_BOOL_KEYS
     from ..integrations.guard_native_settings import NativeSettings
     from ..images.guard_image_settings import ImageSettings
+    from ..images import guard_image_rule_editor
     from .guard_flow import build_flow
     from .guard_onboarding import complete as complete_onboarding, snapshot as onboarding_snapshot
     from ..integrations.guard_coupling import snapshot as coupling_snapshot, SPECS as COUPLING_SPECS
@@ -59,6 +60,7 @@ except ImportError:
     from reply.guard_prompt_injection import catalog as prompt_catalog, validate as validate_prompts, TEXT_KEYS as PROMPT_TEXT_KEYS, BOOL_KEYS as PROMPT_BOOL_KEYS
     from integrations.guard_native_settings import NativeSettings
     from images.guard_image_settings import ImageSettings
+    from images import guard_image_rule_editor
     from console.guard_flow import build_flow
     from console.guard_onboarding import complete as complete_onboarding, snapshot as onboarding_snapshot
     from integrations.guard_coupling import snapshot as coupling_snapshot, SPECS as COUPLING_SPECS
@@ -977,7 +979,7 @@ async def _state(plugin: Any) -> dict[str, Any]:
 
     image_service = plugin._image_generation()
     data = {
-        "version": "2.11.43",
+        "version": "2.11.44",
         "image_tool": {
             "retry_limit": image_service.retry_limit(),
             "attempts": image_service.image_attempts(),
@@ -1434,6 +1436,20 @@ async def handle_image_settings(plugin):
     return _response(_image_settings(plugin).read())
 
 
+async def handle_image_rules(plugin):
+    try:
+        return _response(guard_image_rule_editor.get(_image_settings(plugin), request.query.get("kind")))
+    except NativeReplyError as exc:
+        return _failure(str(exc), exc.status)
+
+
+async def handle_save_image_rules(plugin):
+    try:
+        return _response(guard_image_rule_editor.save(_image_settings(plugin), await request.json(default={})))
+    except NativeReplyError as exc:
+        return _failure(str(exc), exc.status)
+
+
 async def handle_save_image_settings(plugin):
     try:
         saved = await _image_settings(plugin).save(await request.json(default={}))
@@ -1628,6 +1644,8 @@ def register_webui(plugin: Any, context: Context) -> None:
         ("console/native-settings", "POST", handle_save_native_settings, "保存原生模型、固定人格与语音配置"),
         ("console/image-settings", "GET", handle_image_settings, "读取独立AI生图配置与每日额度"),
         ("console/image-settings", "POST", handle_save_image_settings, "保存独立AI生图设置"),
+        ("console/image-rules", "GET", handle_image_rules, "读取生图规则 JSON"),
+        ("console/image-rules", "POST", handle_save_image_rules, "校验并保存生图规则 JSON"),
         ("console/flow", "GET", handle_flow, "读取判定与生成流程"),
         ("console/reset", "POST", handle_reset, "清零 LivingHello 统计"),
         ("console/probe", "POST", handle_probe, "试跑一次参与判定"),

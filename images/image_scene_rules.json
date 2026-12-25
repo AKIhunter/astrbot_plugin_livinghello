@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "matchers": {
+    "person_terms": ["人物", "成人", "女士", "先生", "男子", "女子", "女孩", "男孩", "女生", "男生", "人像", "女人", "男人", "女性", "男性", "模特", "她", "他", "person", "woman", "man", "girl", "boy", "people"],
+    "negation_prefixes": ["不要", "别", "不想要", "避免", "不要刻意", "别刻意", "避免刻意"],
+    "prefer_user_tags": ["camera_front", "camera_mirror", "camera_rear"],
+    "view_request": {
+      "terms": ["看看", "看一下", "瞅瞅", "给我看", "看一眼", "拍给我", "拍张", "拍一张", "发张", "发一张", "生成一张", "生成图片", "生成照片", "画一张"],
+      "exclude": ["我自己", "我跪", "我先跪", "怎么看", "怎么拍", "为什么", "能看见吗", "拍了吗", "进度", "不用拍", "别拍", "不要拍"],
+      "tags": ["figure", "kneeling_soles", "snapshot", "closeup", "ground_pose", "camera_front", "camera_mirror", "camera_rear"]
+    },
+    "tags": {
+      "figure": {
+        "person_only": true,
+        "all_of": [["全身", "抬腿", "抬起腿", "抬高腿", "抬起一条腿", "翘腿", "跷腿", "盘腿", "交叠", "双腿", "双脚", "单脚", "蹲着", "蹲下", "蹲姿", "坐姿", "坐在", "跪", "双膝着地", "full body", "full-body", "crossed legs", "raised leg", "kneel", "kneels", "kneeled", "kneeling", "on both knees", "on her knees", "on his knees"]]
+      },
+      "kneeling_soles": {
+        "person_only": true,
+        "all_of": [
+          ["跪", "双膝着地", "kneel", "kneels", "kneeled", "kneeling", "on both knees", "on her knees", "on his knees"],
+          ["脚底", "脚心", "足底", "脚掌", "鞋底", "sole", "soles"]
+        ]
+      },
+      "ground_pose": {
+        "person_only": true,
+        "all_of": [["趴着", "趴下", "趴在", "趴平", "俯卧", "前俯", "俯身撑地", "lying prone", "on her stomach"]]
+      },
+      "kneel_and_lean": {
+        "person_only": true,
+        "all_of": [["跪", "双膝着地", "kneeling"], ["趴着", "趴下", "趴在", "趴平", "俯卧", "前俯", "leaning forward"]]
+      },
+      "full_frame": {
+        "person_only": true,
+        "all_of": [["全身", "从头到脚", "完整入画", "从头顶到双脚", "full body", "full-body", "head to toe"]]
+      },
+      "camera_front": {
+        "person_only": true,
+        "all_of": [["前置", "前摄", "前镜头", "front camera", "front-facing camera"]]
+      },
+      "camera_mirror": {
+        "person_only": true,
+        "all_of": [["对镜拍", "对镜全身", "对镜照", "镜自拍", "对着镜子", "镜子自拍", "镜子前自拍", "镜面反射", "mirror selfie"]]
+      },
+      "camera_rear": {
+        "person_only": true,
+        "all_of": [["后置", "后摄", "主摄", "固定机位", "三脚架", "定时拍", "别人拍", "他拍", "rear camera", "tripod", "timer shot"]]
+      },
+      "selfie_unspecified": {
+        "person_only": true,
+        "all_of": [["自拍", "selfie"]]
+      },
+      "snapshot": {
+        "person_only": true,
+        "all_of": [["随手拍", "自拍", "对镜", "抓拍", "生活照", "selfie", "snapshot", "candid"]]
+      },
+      "closeup": {
+        "person_only": false,
+        "all_of": [["特写", "只拍", "局部", "closeup", "close-up", "close up"]]
+      },
+      "staged": {
+        "person_only": false,
+        "all_of": [["棚拍", "影棚", "摆拍", "studio portrait"]]
+      },
+      "explicit": {
+        "person_only": false,
+        "all_of": [["半身", "全身", "黑丝", "红色", "黑色", "白色", "绿色", "紫色", "蓝色", "黄色", "粉色", "橙色", "棕色", "灰色", "水彩", "油画", "插画", "动漫", "胶片", "像素风", "watercolor", "portrait", "monochrome"]]
+      }
+    }
+  },
+  "rules": [
+    {
+      "id": "figure-position",
+      "scenes": ["figure"],
+      "unless": ["closeup"],
+      "guidance": "全身或复杂动作只保留一个主要姿势。需要双腿入画时，分别交代哪条腿承重、膝盖方向、脚的位置和前后层次，让两条腿的轮廓能分开辨认；避免让膝盖或大腿在同一点重叠。手部可见时交代支撑点和自然手势。服从用户指定景别。"
+    },
+    {
+      "id": "kneeling-sole-angle",
+      "scenes": ["kneeling_soles"],
+      "unless": [],
+      "guidance": "跪姿拍脚底时，用户没指定单膝或抬脚，就让双膝和小腿自然落在地面或软垫上，双脚留在身后，各自接在对应小腿末端，不为展示脚底临时加抬腿。斜后方略向下拍，让脚底与小腿自然衔接。只有用户要求回头时才从近侧肩膀回头看镜头，不扭转整个身体；明确只要脚底特写就不强行拍脸。"
+    },
+    {
+      "id": "kneel-lean-compatible",
+      "scenes": ["kneel_and_lean"],
+      "unless": [],
+      "guidance": "用户同时随口说跪着和趴着时，如果是在描述同一张图，可合成一个动作：双膝和小腿落在垫上，上身自然前俯，双手或前臂撑住，脚留在身后；不用另外抬腿或做两个姿势。明确说全身趴平、单膝或以其中一个姿势为准时，遵循明确要求。"
+    },
+    {
+      "id": "front-camera-selfie",
+      "scenes": ["camera_front"],
+      "unless": [],
+      "guidance": "前置自拍的成图是前摄看到的直接画面。手持近处一般拍到脸、肩或半身，照片里通常看不到正在拍摄的手机；不加镜面边框和第二部手机。用户明确用前置拍全身，或动作需要腾出手，就让手机架远一点用定时拍，保留前摄和原动作。"
+    },
+    {
+      "id": "rear-camera-mirror",
+      "scenes": ["camera_mirror"],
+      "unless": ["camera_front"],
+      "guidance": "明确对镜拍时，默认用手机后摄朝向镜子，成图是镜中人物和手机背面的反射。只用一套一致的镜面方向，镜框、房间与反射相符；手机不挡用户要求的画面重点。全身镜自拍要让全身镜及拍摄距离足够；动作需要双手支撑时，把手机架稳定时拍，不凭空再加一只手持机。"
+    },
+    {
+      "id": "rear-camera-fixed",
+      "scenes": ["camera_rear"],
+      "unless": ["camera_front", "camera_mirror"],
+      "guidance": "后置直拍从镜头所在的真实位置取景。独自完成或动作需要双手时，把手机放在稳定支架上用定时拍；明确是他拍则由拍摄者持机。画面按要求留出完整景别和脚部空间；没有明确镜拍时不添加镜面或画中的拍摄手机。"
+    },
+    {
+      "id": "wide-or-supported-camera-default",
+      "scenes": ["full_frame", "kneeling_soles", "ground_pose"],
+      "unless": ["camera_front", "camera_mirror", "camera_rear"],
+      "guidance": "全身或跪、趴等手持不便的场景，只有在用户没指定拍法时才默认后置固定机位、定时直拍。给机位留出足够距离，脚底是重点时从能看到脚底的位置取景，手机不入镜，不擅自添镜子。景别仍按用户要求；明确特写时不要扩成全身。"
+    },
+    {
+      "id": "everyday-front-camera-default",
+      "scenes": ["selfie_unspecified"],
+      "unless": ["camera_front", "camera_mirror", "camera_rear", "full_frame", "kneeling_soles", "ground_pose"],
+      "guidance": "普通自拍没指定镜头或全身时，可用前置手持、脸或半身近景，保持机位在手臂能达到的范围；把画面写成相机直接拍到的照片，不写镜自拍或让手机出现在照片里。"
+    },
+    {
+      "id": "everyday-snapshot",
+      "scenes": ["snapshot"],
+      "unless": ["staged"],
+      "guidance": "把随手拍写成一个正在发生的日常动作，交代谁拍、镜头在哪；持机或用支架要符合动作和其他机位规则。用现场可见光源和普通背景，允许轻微偏心构图和自然表情。未指定时不摆复杂姿势，也不默认全身或棚拍。"
+    },
+    {
+      "id": "explicit-precedence",
+      "scenes": ["explicit", "closeup", "staged"],
+      "unless": [],
+      "guidance": "保留明确指定的入画范围、主体、颜色和画风。特写只交代指定部位；半身只写实际能入画的范围；服装用明确的实际颜色。用户给出的风格优先于默认外观，不补冲突的构图与配色。"
+    }
+  ]
+}

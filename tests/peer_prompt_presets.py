@@ -213,7 +213,8 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(prompt.preset_text(config, stem), prompt.preset_default(stem))
                 self.assertEqual(config[stem + "_text"], old)
                 config[stem + "_text"] += " "
-                self.assertEqual(prompt.preset_text(config, stem), old + " ")
+                expected = prompt.preset_default(stem) if stem in prompt.MANAGED_IMAGE_PRESETS else old + " "
+                self.assertEqual(prompt.preset_text(config, stem), expected)
                 config.update({stem + "_text": old, stem + "_enabled": False})
                 self.assertEqual(prompt.preset_text(config, stem), "")
                 self.assertEqual(config[stem + "_text"], old)
@@ -272,48 +273,18 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("不喜欢黑色", DEFAULTS["character_card"])
         self.assertTrue(DEFAULTS["style_prompt"])
         self.assertNotIn("lazy", DEFAULTS["style_prompt"])
-        self.assertIn("只写本轮的动作、穿搭、场景和镜头", prompt.IMAGE_CONTRACT)
-        self.assertIn("角色/自拍类", prompt.IMAGE_CONTRACT)
-        self.assertIn("系统固定人物卡", prompt.IMAGE_CONTRACT)
-        self.assertIn("系统固定人物卡", prompt.IMAGE_DESCRIPTION)
-        self.assertIn("不要重复人物外貌", prompt.IMAGE_DESCRIPTION)
 
-    def test_image_prompts_add_composition_and_limb_constraints(self):
-        from images.guard_image_tool import GenerateImageTool
-        from images.guard_promise_image import DRAFT_INSTRUCTION
-        texts = (prompt.IMAGE_CONTRACT, prompt.IMAGE_DESCRIPTION,
-                 GenerateImageTool(service=None).parameters["properties"]["prompt"]["description"],
-                 DRAFT_INSTRUCTION)
-        for text in texts:
-            with self.subTest(text=text[:20]):
-                self.assertIn("一个主姿势", text)
-                self.assertIn("手部动作", text)
-                self.assertIn("景别", text)
-                self.assertIn("手不要遮住脸", text)
-                self.assertIn("默认全身构图", text)
-                self.assertIn("明确要求脚部特写时才只写一只脚", text)
-                self.assertIn("穿搭颜色以用户明确指定为准", text)
-                self.assertIn("脚底特写同时带湿漉漉、水珠或热气时，若穿丝袜且用户未指定颜色，优先写白色丝袜", text)
-                self.assertIn("上方飘着白色的热气，周围水汽朦胧", text)
-                self.assertIn("固定人物卡", text)
-        self.assertIn("半身写腰部以上", prompt.IMAGE_CONTRACT)
-        self.assertIn("不写膝盖、双腿、双脚", prompt.IMAGE_DESCRIPTION)
-        self.assertIn("另一只脚不入画", prompt.IMAGE_CONTRACT)
-        self.assertIn("五指自然清晰", prompt.IMAGE_DESCRIPTION)
-
-    def test_image_prompts_require_pose_diversity_when_unspecified(self):
-        from images.guard_image_tool import GenerateImageTool
-        for text in (prompt.IMAGE_CONTRACT, prompt.IMAGE_DESCRIPTION):
-            self.assertIn("用户没指定姿势、动作、视角或构图时", text)
-            self.assertIn("最近 1～2 张", text)
-            self.assertIn("不要复述上一张", text)
-            self.assertIn("用户明确指定姿势或动作时才沿用", text)
-        tool = GenerateImageTool(service=None)
-        description = tool.parameters["properties"]["prompt"]["description"]
-        self.assertIn("用户没指定姿势、动作、视角或构图时", description)
-        self.assertIn("最近 1～2 张", description)
-        self.assertIn("不要复述上一张", description)
-        self.assertIn("用户明确指定姿势或动作时才沿用", description)
+    def test_managed_tool_catalog_never_displays_saved_scene_instructions(self):
+        old = "五指自然清晰、双腿位置和构图、配色。" * 30
+        plugin = self.guard({stem + "_text": old for stem in prompt.MANAGED_IMAGE_PRESETS})
+        for entry in prompt.catalog(plugin)["core"]:
+            if entry["stem"] not in prompt.MANAGED_IMAGE_PRESETS:
+                continue
+            self.assertTrue(entry["managed"])
+            self.assertEqual(entry["value"], entry["default"])
+            self.assertLess(len(entry["value"]), 220)
+            self.assertNotIn("五指", entry["value"])
+            self.assertEqual(plugin.config[entry["stem"] + "_text"], old)
 
     def test_previous_image_order_default_migrates_without_count_cap(self):
         import hashlib
@@ -537,18 +508,18 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
             event, req = Event(), request(memory=False)
             service.attach(event, req)
             first_tool = req.func_tool.tools[0]
-            self.assertEqual(first_tool.description, "第一份说明")
+            self.assertEqual(first_tool.description, prompt.IMAGE_DESCRIPTION)
             self.assertEqual(first_tool.parameters, cached.parameters)
             self.assertIs(first_tool.service, service)
-            self.assertEqual(req.system_prompt, "personality\n先检查")
+            self.assertEqual(req.system_prompt, "personality\n" + prompt.IMAGE_CONTRACT)
             config.update(prompt_image_description_text="新说明", prompt_image_order_text="新顺序")
             service.attach(event, req)
-            self.assertEqual(req.func_tool.tools[0].description, "第一份说明")
-            self.assertEqual(req.system_prompt.count("先检查"), 1)
+            self.assertEqual(req.func_tool.tools[0].description, prompt.IMAGE_DESCRIPTION)
+            self.assertEqual(req.system_prompt.count(prompt.IMAGE_CONTRACT), 1)
             req2 = request(memory=False)
             service.attach(Event(), req2)
-            self.assertEqual(req2.func_tool.tools[0].description, "新说明")
-            self.assertEqual(first_tool.description, "第一份说明")
+            self.assertEqual(req2.func_tool.tools[0].description, prompt.IMAGE_DESCRIPTION)
+            self.assertEqual(first_tool.description, prompt.IMAGE_DESCRIPTION)
             self.assertEqual(cached.description, prompt.IMAGE_DESCRIPTION)
             config.update(prompt_image_description_enabled=False, prompt_image_order_enabled=False)
             req3 = request(memory=False)
@@ -577,6 +548,7 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
 
 
 def add_stem_tests(stem):
+    managed = stem in prompt.MANAGED_IMAGE_PRESETS
     def default_on(self):
         self.assertEqual(prompt.preset_text({}, stem), prompt.preset_default(stem))
     def off_retains(self):
@@ -587,7 +559,8 @@ def add_stem_tests(stem):
         prompt.validate(config)
     def custom_and_restore(self):
         config = {stem + "_enabled": True, stem + "_text": "手写  二次\n<tag> 😀"}
-        self.assertEqual(prompt.preset_text(config, stem), config[stem + "_text"])
+        self.assertEqual(prompt.preset_text(config, stem),
+                         prompt.preset_default(stem) if managed else config[stem + "_text"])
         config[stem + "_text"] = prompt.preset_default(stem)
         self.assertEqual(prompt.preset_text(config, stem), prompt.preset_default(stem))
     def invalid_runtime_and_validation(self):
@@ -597,8 +570,10 @@ def add_stem_tests(stem):
             config = {key: value}
             with self.assertRaises(ValueError):
                 prompt.validate(config)
-            self.assertEqual(prompt.preset_text(config, stem), "")
-        self.assertEqual(len(prompt.preset_text({stem + "_text": "😀" * 10000}, stem)), 10000)
+            expected = prompt.preset_default(stem) if managed and key.endswith("_text") else ""
+            self.assertEqual(prompt.preset_text(config, stem), expected)
+        if not managed:
+            self.assertEqual(len(prompt.preset_text({stem + "_text": "😀" * 10000}, stem)), 10000)
     async def save_edit_again_off_restore(self):
         with tempfile.TemporaryDirectory() as folder:
             config = DiskConfig(Path(folder) / "config.json", **gate_config())
@@ -611,7 +586,8 @@ def add_stem_tests(stem):
                 persisted = json.loads(config.path.read_text("utf-8-sig"))
                 self.assertEqual(persisted[stem + "_text"], text)
                 self.assertIs(persisted[stem + "_enabled"], enabled)
-                self.assertEqual(prompt.preset_text(persisted, stem), text if enabled else "")
+                expected = prompt.preset_default(stem) if managed else text
+                self.assertEqual(prompt.preset_text(persisted, stem), expected if enabled else "")
     for name, method in locals().copy().items():
         if callable(method):
             setattr(PromptTests, "test_" + stem + "_" + name, method)
