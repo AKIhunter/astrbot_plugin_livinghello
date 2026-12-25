@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.40-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.41-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,6 +129,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.41** 新增生图送达后的看图点评（按情况补一句，私聊群聊均生效，模型判断无需补充时跳过）；生图工具 `subject=previous` 无法确认上一张主体时提示改用 `livinghello` 重试。详见[更新日志](CHANGELOG.md)。
 
 **2.11.40** 修复改词模型思考 token 挤占输出预算导致正文截断或空回复（上限放宽到路由允许的 131072 token），截断残稿与拒写说明不再送图；默认全身完整构图、用户指定的丝袜颜色（如黑丝）优先保留，并修复续图改写丢失人物主体、图片回合纯标点空回复等问题。详见[更新日志](CHANGELOG.md)。
 

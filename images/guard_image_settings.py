@@ -1726,6 +1726,14 @@ class ImageSettings:
                 if await self._deliver_image(event, pending):
                     job["status"] = "sent"
                     await self.finish_image(event, pending, "sent", confirmed=True)
+                    try:
+                        try:
+                            from .guard_image_review import maybe_review
+                        except ImportError:
+                            from images.guard_image_review import maybe_review
+                        await maybe_review(self, event, pending)
+                    except Exception:
+                        pass
                 else:
                     self.mark(request_id, "unknown")
                     job["status"] = "unknown"

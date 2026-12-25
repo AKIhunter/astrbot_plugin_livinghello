@@ -114,7 +114,7 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
         if subject == "previous":
             subject = self.service.previous_image_subject(node)
             if subject is None:
-                return "没能确认上一张的主体，本次未生图。请自然确认要画谁，不要重试或承诺。"
+                return "没能确认上一张的主体，本次未生图。若用户是在让你自己出镜（你/宝贝/你穿什么），请改用 subject=livinghello 重新调用一次；其他情况自然确认要画谁，不要承诺。"
         if cached and cached.get("subject") != subject:
             return "本轮已有一张图片决定；新主体未执行，不要声称已完成。"
         node.set_extra("_livinghello_requested_promise", pid)
