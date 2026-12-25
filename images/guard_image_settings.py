@@ -1455,14 +1455,23 @@ class ImageSettings:
             stage="failure",
             last_progress_at=time.time(),
         )
-        if binding.get("promise_id"):
-            failure["promise_id"] = binding["promise_id"]
+        owned_promise = (binding.get("promise_id")
+                         or event.get_extra("livingemotion:promise_id")
+                         or event.get_extra("_livinghello_requested_promise"))
+        if owned_promise:
+            # 已被承诺接管的内部重试失败：回执标 owned，重启后 reconcile 不得再建重复承诺。
+            failure.update(promise_id=str(owned_promise), handoff_state="owned")
         guard = event.get_extra("_livinghello_prompt_guard") or {}
         failure.update(original_prompt=event.get_extra("_livinghello_image_original_prompt") or job["prompt"],
                        attempted_prompt=guard.get("prompt", job["prompt"]),
                        prompt_retry_count=int(event.get_extra("_livinghello_prompt_retry_count") or 0))
         if guard.get("notice"):
             failure["notice"] = guard["notice"]
+        # 把“这张图是否用固定人物卡”带给 LE 承诺，承诺重调度时据此拼人物卡。
+        failure.setdefault("uses_character_card", bool(
+            guard.get("uses_character_card") or job.get("subject") == "livinghello"))
+        if job.get("subject") in ("livinghello", "other"):
+            failure.setdefault("subject", job["subject"])
         event.set_extra("_livinghello_image_failure", failure)
         return failure
 
@@ -1603,6 +1612,12 @@ class ImageSettings:
         """启动/定时扫描 pending 交接；成功则 LH 静默，失败留给下次。"""
         for failure in self.pending_handoffs(limit=limit):
             if not isinstance(failure, dict) or not failure.get("request_id"):
+                continue
+            if failure.get("promise_id"):
+                # 旧记录：已归属承诺的失败回执（promise_id 非空）不是新的待交接失败。
+                failure["handoff_state"] = "owned"
+                self.update_receipt_handoff(
+                    failure["request_id"], "owned", **failure)
                 continue
             if failure.get("handoff_attempts", 0) >= HANDOFF_MAX_ATTEMPTS:
                 # 有 LE 上下文却始终交不出去：补一条本地说明；独立模式保持原静默。
