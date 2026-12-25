@@ -200,6 +200,24 @@ class ImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requested.provider_config["custom_extra_body"]["max_tokens"],
                          MAX_OUTPUT_TOKENS)
 
+    async def test_standalone_draft_carries_effective_node_prompt_once_and_has_no_fallback(self):
+        pinned = MultiApiRouterProvider(self.providers["session"], slot=0)
+        pinned.router_mode = "standalone"
+        pinned.upstreams[0].system_prompt = "离线节点提示：NO-RAW-OUTPUT"
+        self.providers["router:api_upstream_3"] = pinned
+        self.settings.values["prompt_text_provider_id"] = "router:api_upstream_3"
+        self.assertEqual(await self.complete("standalone"), "session")
+        live = self.providers["session"]
+        wire = live.reply.await_args.kwargs
+        self.assertEqual(wire["system_prompt"].count("离线节点提示：NO-RAW-OUTPUT"), 1)
+        self.assertTrue(wire["system_prompt"].endswith("\n\n离线节点提示：NO-RAW-OUTPUT"))
+        self.assertIsNone(wire["func_tool"])
+        pinned.upstreams[0].system_prompt = "汉" * 11000
+        with self.assertRaisesRegex(PromptTextUnavailable, "prompt_text_input_limit"):
+            await self.complete("standalone-over-budget")
+        live.reply.assert_awaited_once()
+        self.assertEqual(self.settings.prompt_text.usage()["used"], 1)
+
     async def test_transport_failure_keeps_stable_code_but_logs_real_cause(self):
         self.providers["session"].reply.side_effect = RuntimeError("upstream boom detail")
         with self.assertLogs("LivingHello.image_text", level="WARNING") as logs:

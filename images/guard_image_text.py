@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import closing, contextmanager
 import copy
+import hashlib
 import inspect
 import json
 import logging
@@ -91,12 +92,21 @@ def _binding(provider):
     from astrbot.core.provider.sources.openai_source import ProviderOpenAIOfficial
 
     output, input_chars = MAX_OUTPUT_TOKENS, MAX_INPUT_BYTES
+    node_prompt = ""
     config = getattr(provider, "provider_config", {}) or {}
     if config.get("enable") is False or config.get("api_type", "chat") not in CHAT_TYPES:
         return None
     if type(provider).__name__ == "MultiApiRouterProvider":
         slot = getattr(provider, "pinned_slot", 0)
-        upstream = next((u for u in provider.upstreams if u.slot == slot), None) if slot else None
+        if getattr(provider, "router_mode", "") == "standalone":
+            # 新版散节点不使用 pinned_slot；它本身只有一个固定上游。
+            upstream = provider.upstreams[0] if len(provider.upstreams) == 1 else None
+            if upstream is not None:
+                node_prompt = getattr(upstream, "system_prompt", "") or ""
+                if not isinstance(node_prompt, str):
+                    return None
+        else:
+            upstream = next((u for u in provider.upstreams if u.slot == slot), None) if slot else None
         if upstream is None or upstream.api_type not in CHAT_TYPES:
             return None
         ceiling = getattr(provider, "max_output_tokens", output)
@@ -110,7 +120,7 @@ def _binding(provider):
     if (not isinstance(model, str) or not model.strip() or not provider.api_keys
             or not callable(getattr(provider.client, "with_options", None))):
         return None
-    return provider, output, input_chars
+    return provider, output, input_chars, node_prompt
 
 
 def _supported(provider):
@@ -121,7 +131,7 @@ def _supported(provider):
 
 
 def _request(binding):
-    live, output, _ = binding
+    live, output, _, _ = binding
     provider = copy.copy(live)
     provider.provider_config = dict(live.provider_config)
     # extra_body takes precedence at the wire: do not inherit messages, tools or n.
@@ -284,7 +294,12 @@ class ImagePromptText:
             if selector == LEGACY and legacy is None:
                 raise PromptTextUnavailable("prompt_text_model_unavailable")
             binding = await self._candidate(str(event.unified_msg_origin), selector, legacy)
-            if len(instruction) + len(payload) > binding[2]:
+            node_prompt = binding[3]
+            # 与 Router 散节点顺序一致；底层 SDK 仅发一次，不再经过路由装配。
+            if node_prompt:
+                instruction = f"{instruction}\n\n{node_prompt}" if instruction else node_prompt
+            if (len(instruction) + len(payload) > binding[2]
+                    or len((instruction + payload).encode("utf-8")) + 256 > MAX_INPUT_BYTES):
                 raise PromptTextUnavailable("prompt_text_input_limit")
             try:
                 provider = _request(binding)
@@ -310,6 +325,10 @@ class ImagePromptText:
 
         response = None
         try:
+            if node_prompt:
+                log = getattr(self.settings.plugin, "logger", module_logger)
+                log.info("[LH-img] 起稿散节点系统提示 chars=%d sha256=%s",
+                         len(node_prompt), hashlib.sha256(node_prompt.encode()).hexdigest()[:12])
             response = await asyncio.wait_for(provider.text_chat(
                 prompt=payload, system_prompt=instruction, contexts=[], func_tool=None,
                 request_max_retries=1), TIMEOUT)

@@ -516,6 +516,17 @@
   }
   .modal-help { width: min(760px, 100%); }
   .modal-field-help { width: min(560px, 100%); }
+  .image-rules-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  #imageRulesDialog { width: min(720px, calc(100% - 24px)); padding: 0; max-height: 90dvh; color: var(--text); }
+  #imageRulesDialog:not([open]) { display: none; }
+  #imageRulesDialog::backdrop { background: rgb(0 0 0 / .48); }
+  #imageRulesDialog .modal-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  #imageRulesDialog textarea {
+    box-sizing: border-box; width: 100%; height: min(42dvh, 360px); min-height: 110px;
+    font: 13px/1.55 monospace; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto;
+  }
+  #imageRulesDialog [aria-selected="true"] { border-color: var(--accent); font-weight: 650; }
+  .image-rules-footer { display: flex; gap: 8px; justify-content: flex-end; }
   .field-help-key {
     display: inline-block; margin-bottom: 10px; color: var(--muted);
     font: 11px/1.4 ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
@@ -1244,6 +1255,23 @@
 
 </main>
 
+<dialog class="modal" id="imageRulesDialog" aria-label="生图规则">
+  <div class="modal-body">
+    <div class="image-rules-actions" role="tablist" aria-label="规则文件">
+      <button type="button" class="btn" role="tab" id="imageRulesMapping" data-kind="mapping" aria-controls="imageRulesPanel">image_prompt_rules.json</button>
+      <button type="button" class="btn" role="tab" id="imageRulesScene" data-kind="scene" aria-controls="imageRulesPanel">image_scene_rules.json</button>
+    </div>
+    <div id="imageRulesPanel" role="tabpanel">
+      <textarea id="imageRulesText" aria-label="规则 JSON" wrap="soft" spellcheck="false"></textarea>
+    </div>
+    <p class="msg" id="imageRulesStatus" role="status"></p>
+    <div class="image-rules-footer">
+      <button type="button" class="btn primary" id="imageRulesSave">保存</button>
+      <button type="button" class="btn" id="imageRulesClose">关闭</button>
+    </div>
+  </div>
+</dialog>
+
 <div class="modal-mask" id="rawModal">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="rawModalTitle" tabindex="-1">
     <div class="modal-head">
@@ -1455,7 +1483,6 @@
     prompt_guard_learn_enabled: {on:"记录成功请求中的局部替换，后续同一连接和模型自动复用。",
       off:"停止记录与复用，保留历史。",setup:"本页 → AI生图；同时开启提示词映射。数据在插件数据目录image_prompt_mappings.sqlite3。"},
     prompt_guard_retry_limit: {setup:"本页 → AI生图，填0~10；总尝试次数=1+本值；普通生图/cron/LE承诺图共用；每次请求45秒，生图工具宿主超时按本值计算。"},
-    prompt_guard_rules_path: {setup:"在插件数据目录放置image_prompt_rules.json；格式见docs/image-prompt-mapping.md。"},
     prompt_text_provider_id: {setup:"本页 → AI生图。主对话模型在本页 → 模型中设置，请选目标会话所属的 AstrBot 配置。"},
     prompt_text_daily_limit: {setup:"本页 → AI生图。保存后立即生效。"},
   };
@@ -1476,6 +1503,18 @@
     const value = Object.hasOwn(draft, key) ? draft[key] : data.values[key];
     const row = document.createElement("div"); row.className = "row";
     const title = document.createElement("div"); title.className = "field-title";
+    if (prefix === "image-" && key === "prompt_guard_rules_path") {
+      title.textContent = "生图规则";
+      const actions = document.createElement("div"); actions.className = "field-control image-rules-actions";
+      for (const [ruleKind, labelText] of [["mapping", "查看提示词映射"], ["scene", "查看场景规则"]]) {
+        const button = document.createElement("button");
+        button.type = "button"; button.className = "btn"; button.textContent = labelText;
+        button.addEventListener("click", () => openImageRules(ruleKind));
+        actions.append(button);
+      }
+      row.append(title, actions);
+      return row;
+    }
     const label = document.createElement("label"); label.htmlFor = prefix + key; label.textContent = field.title;
     title.append(label, helpButton(field.title, nativeFieldHelp(field, prefix)));
     const changed = next => {
@@ -1573,7 +1612,6 @@
     }
     if (key==="timeout_seconds") {input.min="10";input.max="500";}
     if (key==="prompt_guard_retry_limit") {input.min="0";input.max="10";}
-    if (key==="prompt_guard_rules_path") input.maxLength=200;
     input.disabled = nativeSaving || nativeLoading || state.saving;
     const cell = document.createElement("div"); cell.className = kind === "bool" ? "native-toggle" : "field-control";
     cell.append(kind === "bool" ? switchLabel(input) : input);
@@ -2034,6 +2072,85 @@
   }
   const apiGet = async (path, params) => unwrap(await resolveBridge().apiGet(path, params || {}));
   const apiPost = async (path, body) => unwrap(await resolveBridge().apiPost(path, body || {}));
+  let rulesKind = "mapping", rulesDrafts = {}, rulesWindow = 0, rulesSaving = false;
+  function paintImageRules() {
+    const item = rulesDrafts[rulesKind];
+    const current = rulesKind === "mapping" ? "imageRulesMapping" : "imageRulesScene";
+    for (const id of ["imageRulesMapping", "imageRulesScene"]) {
+      el(id).setAttribute("aria-selected", String(id === current));
+      el(id).tabIndex = id === current ? 0 : -1;
+    }
+    el("imageRulesPanel").setAttribute("aria-labelledby", current);
+    const area = el("imageRulesText");
+    if (area.value !== (item?.draft ?? "")) area.value = item?.draft ?? "";
+    area.readOnly = !item?.data || rulesSaving;
+    const status = el("imageRulesStatus");
+    status.textContent = item?.error || item?.status || item?.data?.warning ||
+      (item?.data?.source === "builtin" ? "内置规则。保存后会创建自定义文件。" : item?.data ? "" : "正在读取…");
+    status.className = "msg" + (item?.error ? " err" : "");
+    el("imageRulesSave").disabled = rulesSaving || !item?.data ||
+      (item.data.source !== "builtin" && item.draft === item.data.text);
+    el("imageRulesClose").disabled = rulesSaving;
+  }
+  async function selectImageRules(kind) {
+    rulesKind = kind;
+    const generation = rulesWindow;
+    if (rulesDrafts[kind]?.data || rulesDrafts[kind]?.loading) { paintImageRules(); return; }
+    const item = rulesDrafts[kind] = {loading: true};
+    paintImageRules();
+    try {
+      item.data = await apiGet("console/image-rules", {kind});
+      item.draft = item.data.text;
+    } catch (err) {
+      item.error = err.message || "读取失败。";
+    } finally {
+      item.loading = false;
+      if (generation === rulesWindow) paintImageRules();
+    }
+  }
+  function openImageRules(kind) {
+    const dialog = el("imageRulesDialog");
+    if (!dialog.open) { rulesDrafts = {}; rulesWindow++; dialog.showModal(); }
+    selectImageRules(kind);
+    (kind === "mapping" ? el("imageRulesMapping") : el("imageRulesScene")).focus();
+  }
+  function closeImageRules() {
+    if (rulesSaving) return;
+    const changed = Object.values(rulesDrafts).some(item => item.data && item.draft !== item.data.text);
+    if (changed && !window.confirm("有未保存的规则修改，确定关闭？")) return;
+    rulesWindow++; el("imageRulesDialog").close();
+  }
+  for (const id of ["imageRulesMapping", "imageRulesScene"]) {
+    el(id).addEventListener("click", () => selectImageRules(el(id).dataset.kind));
+    el(id).addEventListener("keydown", event => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const kind = event.key === "Home" ? "mapping" : event.key === "End" ? "scene" :
+        rulesKind === "mapping" ? "scene" : "mapping";
+      selectImageRules(kind);
+      el(kind === "mapping" ? "imageRulesMapping" : "imageRulesScene").focus();
+    });
+  }
+  el("imageRulesText").addEventListener("input", () => {
+    const item = rulesDrafts[rulesKind];
+    if (!item?.data) return;
+    item.draft = el("imageRulesText").value; item.error = ""; item.status = ""; paintImageRules();
+  });
+  el("imageRulesSave").addEventListener("click", async () => {
+    const kind = rulesKind, item = rulesDrafts[kind];
+    if (!item?.data || rulesSaving) return;
+    rulesSaving = true; item.error = ""; item.status = "正在保存…"; paintImageRules();
+    try {
+      item.data = await apiPost("console/image-rules", {kind, text: item.draft, version: item.data.version});
+      item.draft = item.data.text; item.status = "已保存";
+    } catch (err) {
+      item.error = err.message || "保存失败。"; item.status = "";
+    } finally {
+      rulesSaving = false; paintImageRules();
+    }
+  });
+  el("imageRulesClose").addEventListener("click", closeImageRules);
+  el("imageRulesDialog").addEventListener("cancel", event => { event.preventDefault(); closeImageRules(); });
   const MESSAGE_POLICY_FIELDS = ["black","white","gray"].flatMap(color =>
     ["qq","groups"].map(kind => `message_${color}list_${kind}`));
   let messagePolicyRevision = "";
@@ -2976,8 +3093,8 @@
       const area = article.querySelector("textarea");
       const reset = article.querySelector("button.btn");
       const scope = article.querySelector("p.sub");
-      if (area) area.readOnly = locked;
-      if (reset) reset.disabled = locked;
+      if (area) area.readOnly = locked || article.dataset.managed === "true";
+      if (reset) reset.disabled = locked || article.dataset.managed === "true";
       if (scope) scope.textContent = locked
         ? "由「" + lock.reason + "」托管，开关与文本已锁定，仅供查看。"
         : (article.dataset.scopeText || "在本页编辑并保存；关闭保留文本并停止本项注入。");
@@ -2995,6 +3112,7 @@
       if (item.stem === "prompt_paragraph") continue;
       const enabledKey = item.stem + "_enabled", textKey = item.stem + "_text";
       const article = document.createElement("article"); article.className = "prompt-entry"; article.dataset.promptStem = item.stem;
+      article.dataset.managed = String(!!item.managed);
       const label = document.createElement("div"); label.className = "prompt-switch";
       const title = document.createElement("label"); title.textContent=item.title;
       const toggle = document.createElement("input"); toggle.type = "checkbox"; toggle.id = "field-" + enabledKey;
@@ -3005,17 +3123,20 @@
         desc:"控制「"+item.title+"」是否提供给本轮请求。",
         on:"在「"+item.scope+"」的适用条件下提供本项提示词；仍需对应功能可用。",
         off:"只停止本项注入，保留编辑文本；其他提示词与功能开关仍独立。",
-        setup:"提示词注入 → "+item.title+"，编辑下方文本并保存；最多 10000 字，开启时不能为空。",
+        setup:item.managed ? "本项为固定说明；画面规则在 AI 生图 → 查看场景规则中维护。"
+          : "提示词注入 → "+item.title+"，编辑下方文本并保存；最多 10000 字，开启时不能为空。",
       }),switchLabel(toggle));
       const scope = document.createElement("p"); scope.className = "sub";
-      const defaultScope = "在本页编辑并保存；开启后" + item.scope + "提供本项，关闭保留文本并停止本项注入。";
+      const defaultScope = item.managed ? "以下是实际使用的固定说明。画面规则可在 AI 生图中编辑。"
+        : "在本页编辑并保存；开启后" + item.scope + "提供本项，关闭保留文本并停止本项注入。";
       article.dataset.scopeText = defaultScope;
       scope.textContent = lock.locked && toggle.checked
         ? "由「" + lock.reason + "」托管，开关与文本已锁定，仅供查看。"
         : defaultScope;
       const area = document.createElement("textarea"); area.id = "field-" + textKey; area.spellcheck = false;
-      area.value = currentConfig(textKey) ?? item.default; area.setAttribute("aria-label", item.title + " · 提示词");
-      area.readOnly = lock.locked && toggle.checked;
+      area.value = item.managed ? item.value : (currentConfig(textKey) ?? item.default);
+      area.setAttribute("aria-label", item.title + " · 提示词");
+      area.readOnly = item.managed || (lock.locked && toggle.checked);
       const count = document.createElement("p"); count.className = "msg"; count.id = area.id + "-count"; area.setAttribute("aria-describedby", count.id);
       const reset = document.createElement("button"); reset.type = "button"; reset.className = "btn"; reset.textContent = "恢复预置"; reset.disabled = lock.locked && toggle.checked;
       function paint() {
@@ -3023,7 +3144,8 @@
         const invalid = size > catalog.max_chars || (toggle.checked && !area.value.trim()) ||
           Array.from(area.value).some(c => c.length === 1 && c.charCodeAt(0) >= 0xD800 && c.charCodeAt(0) <= 0xDFFF);
         area.setCustomValidity(invalid ? "文本最多10000字，开启时不能为空，不能含无效字符" : "");
-        count.textContent = size + " / " + catalog.max_chars + " 字 · " + (area.value === item.default ? "预置" : "自定义") + (invalid ? " · 文本最多10000字，开启时不能为空" : "");
+        count.textContent = item.managed ? size + " 字 · 固定说明" :
+          size + " / " + catalog.max_chars + " 字 · " + (area.value === item.default ? "预置" : "自定义") + (invalid ? " · 文本最多10000字，开启时不能为空" : "");
         count.className = "msg" + (invalid ? " err" : "");
       }
       toggle.addEventListener("change", () => { setDirty(enabledKey, toggle.checked); paint(); });
@@ -3035,11 +3157,13 @@
           .find(value => value.stem === item.stem) || item;
         if (!state.dirty.has(enabledKey)) toggle.checked = (currentConfig(enabledKey) ?? item.enabled_default) === true;
         toggle.nextElementSibling.textContent = toggle.checked ? "已开启" : "已关闭";
-        if (!state.dirty.has(textKey) && area !== document.activeElement) area.value = currentConfig(textKey) ?? item.default;
+        if (!state.dirty.has(textKey) && area !== document.activeElement)
+          area.value = item.managed ? item.value : (currentConfig(textKey) ?? item.default);
         paint();
         applyPromptLocks();
       };
-      article.append(label, scope, area, count, reset);
+      article.append(label, scope, area, count);
+      if (!item.managed) article.append(reset);
       (ordinaryStems.has(item.stem) ? ordinary : core).append(article); paint();
     }
     applyPromptLocks();

@@ -512,7 +512,7 @@ class ConsolePageContractTest(unittest.TestCase):
         ]
         self.assertTrue(all(page.index(item) < page.index('id="outageRecovery"')
                             for item in old_cards))
-        self.assertEqual(page.count('role="tab"'), 4)
+        self.assertEqual(page.split('<dialog class="modal" id="imageRulesDialog"', 1)[0].count('role="tab"'), 4)
 
     def test_message_list_switch_copy_and_disable_confirmation_are_rendered(self):
         page = (Path(__file__).resolve().parents[1] / "pages/guard/index.html").read_text()

@@ -24,7 +24,8 @@ class ImageToolTimeoutTests(unittest.IsolatedAsyncioTestCase):
 
     def expected_tool_timeout(self, retries):
         return (IMAGE_REQUEST_TIMEOUT_SECONDS * (retries + 1)
-                + retries * (PROMPT_TEXT_TIMEOUT_SECONDS + IMAGE_RETRY_BASE_SECONDS)
+                + (retries + 1) * PROMPT_TEXT_TIMEOUT_SECONDS
+                + retries * IMAGE_RETRY_BASE_SECONDS
                 + REFERENCE_PREFLIGHT_TIMEOUT
                 + IMAGE_TOOL_TIMEOUT_MARGIN_SECONDS)
 

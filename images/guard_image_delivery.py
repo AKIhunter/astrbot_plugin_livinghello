@@ -54,7 +54,11 @@ async def send_event_image(event, packet, *, on_confirmed):
     native = event.send_message
     if native != AiocqhttpMessageEvent.send_message:
         return None
-    bot = ImageReceiptBot(event.bot, int(target), bool(group), on_confirmed)
+    def confirmed():
+        event.set_extra("_livinghello_sent_image_message_id", bot.message_id)
+        on_confirmed()
+
+    bot = ImageReceiptBot(event.bot, int(target), bool(group), confirmed)
     owner = asyncio.current_task()
 
     async def observe(*args, **kwargs):

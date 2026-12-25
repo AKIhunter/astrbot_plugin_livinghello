@@ -17,34 +17,11 @@ TOOL_REPLY_CONTRACT = (
     "工具返回后只收尾一次；已经用承接语或工具发过的话不要再说第二遍。失败时如实简短说明。"
     "生图仍遵循专用的简短承接规则。"
 )
-_IMAGE_PROMPT_RULES = (
-    "prompt 只写本轮的动作、穿搭、场景和镜头；角色/自拍类请求的人物外貌由系统固定人物卡补充，"
-    "不要重复人物外貌、发色、瞳色、耳朵、角、翼、尾等设定。其他画面不要添加人物设定。"
-    "用户没指定姿势、动作、视角或构图时，要主动换一个和本会话最近 1～2 张不同的姿势、动作、视角或画面重点，"
-    "不要复述上一张；用户明确指定姿势或动作时才沿用。"
-    "每张图只写一个主姿势，最多再写一个手部动作；不要同时叠加跪、趴、撑床、回头、另一只手做事等多个动作，"
-    "不写「没撑稳」这类不稳定支撑。"
-    "景别必须与入画范围一致：特写只写脸或局部；半身写腰部以上，不写膝盖、双腿、双脚；"
-    "全身写从头顶到脚完整入画；不写「半身加脚入画」这类混合景别。"
-    "用户没有明确要求特写或局部画面时，默认全身构图，从头顶到双脚完整入画，"
-    "躯干、四肢位置、遮挡关系和空间距离清楚；用户点名的局部重点（如脚底、腿部）"
-    "用姿势和镜头角度做成焦点，例如抬腿让脚底朝向镜头，但仍保留完整身体，不裁掉躯干和另一条腿。"
-    "手不要遮住脸、眼睛或嘴，写清手放在哪里，并写「五指自然清晰」；不要让手被头发、被子或脸挡住。"
-    "默认全身构图时双脚都在画面内，写清双脚位置和前后关系；只有用户明确要求脚部特写时才只写一只脚，"
-    "并明确写「另一只脚不入画」；用户明确要求两只脚时写清两只脚的位置和前后关系。"
-    "写清可见四肢的位置、遮挡关系和放松状态，用「手指自然清晰」「四肢比例自然」这类正向描述，"
-    "不写「四肢张开」「双臂张开」等易变形姿势。"
-    "穿搭颜色以用户明确指定为准（如用户说黑丝就写黑色丝袜），不得自行改成其他颜色；"
-    "用户未指定颜色时，双脚脚底相对、拱起或合拢类构图可优先用浅色系（如薄荷绿、浅紫、白丝）。"
-    "表情和口水写具体可画的静态样子（吐舌头、眯眼带笑、嘴角挂着一丝口水这类），不要写「迷离」「流口水」「流下来」这类词。"
-    "丝袜要写成整片连脚袜：整只脚被连续的一层丝袜包住，脚趾裹在同一层里；不要写「脚趾分开」，那会画成五趾袜。"
-)
+MANAGED_IMAGE_PRESETS = {"prompt_image_order", "prompt_image_description"}
 IMAGE_CONTRACT = (
-    "生图前先调用 livinghello_generate_image。若工具提供可选的 reply，可按它的说明提交候选承接语；"
-    "预检之前不输出正文或承诺。若工具结果后仍由你收尾，按结果自然回应。\n"
-    + _IMAGE_PROMPT_RULES +
-    "不要把 prompt 复述在给对方的正文里。\n"
-    "需要给承接语时，约 8～20 字，不复述 prompt 或画面细节，不报进度，不说已经拍好或发出。"
+    "明确要出图、编辑或处理已发图片的反馈时，先调用 livinghello_generate_image。"
+    "预检前不输出正文或承诺。工具提供 reply 时可填一句简短承接语；"
+    "按工具结果收尾，只有送达确认才说图片已发出。"
 )
 IMAGE_PREPARED = (
     "生图已准备，尚未请求上游。若你在本次工具调用中已经填写 reply，本轮不要再输出聊天正文；"
@@ -53,12 +30,10 @@ IMAGE_PREPARED = (
     "图片由宿主在文字回复之后处理，请勿再调用本工具。"
 )
 IMAGE_DESCRIPTION = (
-    "仅在对方明确想生成或编辑图片时调用，包括需要结合上文才能理解的「拍给我看看」；"
-    "单纯讨论画面、问进度或指代不清时先回答或确认。图生图必须使用本次消息或引用中的图片。\n"
-    + _IMAGE_PROMPT_RULES +
-    "不要把 prompt 复述在给对方的正文里。"
-    "有每日共享额度；工具内部会按原描述有限重试，模型不要重复调用。最终失败或结果未知后，遵循返回的处理决定，不得自行重画。"
-    "须遵守当前关系许可，拒绝后不能用定时任务绕过。"
+    "应明确请求生成或编辑图片；编辑使用本次消息或引用中的图片。"
+    "已发图的明确问题用 record，要求修正后再画用 redraw，确认修好用 confirm。"
+    "一般聊天或问进度不调用，图片指代不清先确认。原待办按原ID处理。"
+    "遵守关系许可与额度，按结果回应，不重复调用或自行重画。"
 )
 LEGACY_PRESETS = (
     ("expression_short_prompt", "口语短句",
@@ -192,6 +167,8 @@ def preset_text(config, stem, *, variant="v4", logger=None):
 
 
 def preset_value(config, stem, variant="v4"):
+    if stem in MANAGED_IMAGE_PRESETS:
+        return preset_default(stem, variant)
     value = config.get(stem + "_text", preset_default(stem, variant))
     if not valid_text(value):
         return value
@@ -243,7 +220,7 @@ def catalog(plugin=None):
         return [{"stem": stem, "title": title, "default": preset_default(stem, variant),
                  "value": preset_value(plugin.config, stem, variant) if plugin is not None
                           else preset_default(stem, variant),
-                 "enabled_default": True, "scope": SCOPES[stem]} for stem, title, _ in items]
+                 "enabled_default": True, "managed": stem in MANAGED_IMAGE_PRESETS, "scope": SCOPES[stem]} for stem, title, _ in items]
     return {
         "max_chars": MAX_CHARS,
         "shared": entries(SHARED_PRESETS),
