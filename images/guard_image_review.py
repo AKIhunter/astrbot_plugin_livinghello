@@ -75,7 +75,7 @@ async def _persona_prompt(service, event) -> str:
         return ""
 
 
-async def maybe_review(service, event, pending) -> None:
+async def maybe_review(service, event, pending, *, user_text=None) -> None:
     plugin = getattr(service, "plugin", None)
     if plugin is None or not review_enabled(plugin):
         return
@@ -104,7 +104,9 @@ async def maybe_review(service, event, pending) -> None:
             return
         persona = await _persona_prompt(service, event)
         instruction = review_text(plugin)
-        user_text = " ".join(str(getattr(event, "message_str", "") or "").split())[:200]
+        if user_text is None:
+            user_text = str(getattr(event, "message_str", "") or "")
+        user_text = " ".join(user_text.split())[:200]
         prompt = (
             "用户刚才说：" + (user_text or "（无文字）") + "\n"
             "刚发出的照片画面：" + summary + "\n"

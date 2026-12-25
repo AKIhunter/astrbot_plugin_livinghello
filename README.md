@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.42-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.43-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,6 +129,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.43** 承诺重调度每次重新起稿并带固定人物卡，内部重试失败不再被当成新失败重复建承诺；生图后点评也覆盖承诺送达。详见[更新日志](CHANGELOG.md)。
 
 **2.11.42** 补齐湿润特写的默认配色和水汽描写，保留用户明确指定的颜色。自定义提示词不会被覆盖。
 

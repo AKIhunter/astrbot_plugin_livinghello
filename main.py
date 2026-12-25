@@ -949,6 +949,15 @@ class Main(Star):
             service.settle_deferred_image(request_id, "sent", confirmed=True)
             await service.finish_image(event, artifact, "sent", confirmed=True)
             event._has_send_oper = True
+            # 承诺/延迟送达成功后同样按情况补一句看图点评（无实时用户原话，传空）。
+            try:
+                try:
+                    from .images.guard_image_review import maybe_review
+                except ImportError:
+                    from images.guard_image_review import maybe_review
+                await maybe_review(service, event, artifact, user_text="")
+            except Exception:
+                pass
             return receipt("sent")
         if accepted is False:
             service.settle_deferred_image(request_id, "rejected")

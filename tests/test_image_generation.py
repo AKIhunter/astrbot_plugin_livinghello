@@ -224,7 +224,9 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome["failure"]["prompt_retry_count"], 1)
         self.service._request.assert_awaited_once()
 
-    async def test_promise_prompt_text_failures_consume_budget_and_exhaust(self):
+    async def test_promise_prompt_text_failure_on_redraft_pauses(self):
+        # 内容被拒的恢复态会清掉旧稿重新起稿；起稿模型不可用时立刻交还等待说明，
+        # 不再用旧 prompt 继续消耗生图请求（由 LE 识别 prompt_text_* 后暂停告知）。
         model = AsyncMock(side_effect=[
             PromptTextUnavailable("prompt_text_result_unknown"),
             PromptTextUnavailable("prompt_text_result_unknown"),
@@ -233,10 +235,10 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
             self.promise_event(), model, retry_budget=2,
             resume={"kind": "content_rejected", "prompt": "cat",
                     "original_prompt": "cat", "use_reference": False})
-        self.assertEqual(outcome["status"], "exhausted")
+        self.assertEqual(outcome["status"], "waiting")
         self.assertEqual(outcome["failure"]["reason_code"], "prompt_text_result_unknown")
-        self.assertEqual(outcome["failure"]["prompt_retry_count"], 2)
-        self.assertEqual(model.await_count, 2)
+        self.assertEqual(outcome["failure"]["kind"], "prompt_adjustment_required")
+        self.assertEqual(model.await_count, 1)
 
     async def test_promise_refusal_draft_is_not_sent_to_image_model(self):
         refusal = ("抱歉，我不能按这个要求写画面描述，因为其中包含性暗示和情趣化的表达。"
