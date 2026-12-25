@@ -123,6 +123,8 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
             state.pop(_k, None)
         count = 0
         state["prompt_retry_count"] = 0
+        # 旧稿已弃用：kind 改回新一轮草稿，否则循环会把它当“待改词”而跳过生图。
+        state["kind"] = "adjusted_request"
 
     def claim_key():
         return _digest(["promise-image", str(event.unified_msg_origin), str(event.get_sender_id()),
