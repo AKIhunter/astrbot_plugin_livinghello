@@ -32,6 +32,26 @@ def valid_image_parameters(prompt, use_reference):
             and type(use_reference) is bool)
 
 
+# 改词模型偶发直接拒写（实测 deepseek-v4.1-flash 会回「抱歉，我不能按这个要求写画面描述…」）。
+# 这类说明不是画面提示词，不能送给出图模型。只匹配明确的第一人称/道歉式拒绝框架，
+# 避免误伤「手不能遮挡脸」「不能裁切脚部」这类正常构图约束。
+PROMPT_REFUSAL_RE = re.compile(
+    r"(?:抱歉|对不起|不好意思|恕难)[^。！？\n]{0,16}(?:我)?(?:不能|无法|没法)"
+    r"|(?:我|咱|本人)(?:不能|无法|没法)[^。！？\n]{0,24}"
+    r"|(?:不能|无法|没法)(?:帮你|为你|给你|替你|协助|按照|按你|按这个|按该)"
+    r"|作为(?:一个)?\s*(?:AI|人工智能|语言模型)"
+    r"|i(?:'m| am)?\s*(?:sorry|afraid)[^.\n]{0,24}(?:can'?t|cannot|unable)"
+    r"|i\s+(?:can'?t|cannot|am unable to)\s+(?:help|assist|create|generate|draw|write|provide)"
+    r"|can'?t\s+(?:help|assist|create|generate|draw|write)"
+    r"|cannot\s+(?:help|assist|create|generate|draw|write)",
+    re.IGNORECASE,
+)
+
+
+def is_prompt_refusal(text):
+    return isinstance(text, str) and bool(PROMPT_REFUSAL_RE.search(text))
+
+
 # 三种来源使用同一校验；词表只能识别明显变化，不能证明任意文本语义等价。
 SCENE_WORDS = re.compile(
     r"\b(?:symmetr\w*|asymmetr\w*|poses?|standing|sitting|lying|kneel(?:ing)?|reclin(?:e|ing)|"

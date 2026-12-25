@@ -187,6 +187,31 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.message_obj.message_id, "promise:fixed:0")
         self.context.send_message.assert_not_awaited()
 
+    async def test_promise_can_simplify_unrequested_lighting_without_losing_card(self):
+        from images.guard_image_settings import IMAGE_EVENT
+
+        prompts = []
+
+        async def request(*_):
+            prompts.append(IMAGE_EVENT.get().get_extra("_livinghello_prompt_guard")["styled_prompt"])
+            if len(prompts) == 1:
+                raise ImageRequestError(400, "content_rejected")
+            return self.output, ""
+
+        self.service.values.update(character_card=TEST_CARD, style_prompt="")
+        self.service._request.side_effect = request
+        model = AsyncMock(side_effect=[
+            "蓝衣自拍，窗边站立，全身入画，珍珠般的散射光",
+            '{"changes_scene":false,"substitutions":[{"from":"珍珠般的散射光","to":"柔和自然光"}]}',
+        ])
+        outcome = await self.generate_promise(self.promise_event(), model)
+        self.assertEqual(outcome["status"], "generated")
+        self.assertEqual(prompts, [
+            TEST_CARD + "\n蓝衣自拍，窗边站立，全身入画，珍珠般的散射光",
+            TEST_CARD + "\n蓝衣自拍，窗边站立，全身入画，柔和自然光",
+        ])
+        self.assertEqual(model.await_args_list[1].args[2]["user_intent"]["description"], "蓝衣猫自拍")
+
     async def test_promise_candidate_that_maps_back_to_refused_prompt_never_requests(self):
         self.service._request.side_effect = ImageRequestError(451, "content_rejected")
         model = AsyncMock(side_effect=[
@@ -212,6 +237,16 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome["failure"]["reason_code"], "prompt_text_result_unknown")
         self.assertEqual(outcome["failure"]["prompt_retry_count"], 2)
         self.assertEqual(model.await_count, 2)
+
+    async def test_promise_refusal_draft_is_not_sent_to_image_model(self):
+        refusal = ("抱歉，我不能按这个要求写画面描述，因为其中包含性暗示和情趣化的表达。"
+                   "如果你需要，我可以改成中性、非性化的足部展示构图。")
+        model = AsyncMock(return_value=refusal)
+        outcome = await self.generate_promise(self.promise_event(), model, retry_budget=2)
+        self.assertEqual(outcome["status"], "waiting")
+        self.assertEqual(outcome["failure"]["kind"], "prompt_adjustment_required")
+        self.assertEqual(outcome["failure"]["reason_code"], "prompt_text_invalid_draft")
+        self.service._request.assert_not_awaited()
 
     async def test_promise_new_adjustment_round_resets_prompt_budget(self):
         self.service._request.side_effect = [ImageRequestError(451, "content_rejected"),
@@ -528,7 +563,21 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.service.path.write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
         loaded = ImageSettings(self.plugin)
         self.assertFalse(loaded.error)
-        self.assertEqual(loaded.values["character_card"], "")
+        self.assertEqual(loaded.values["character_card"], DEFAULTS["character_card"])
+        self.assertIn("白色龙翼", loaded.values["character_card"])
+
+    def test_legacy_style_prompt_migrates_without_overwriting_custom(self):
+        old_style = "lazy,Sweet East Asian girl,snap and share,Realistic style"
+        legacy = dict(self.service.values)
+        legacy.update(enabled=True, provider_id="native-image", style_prompt=old_style)
+        self.service.path.write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+        loaded = ImageSettings(self.plugin)
+        self.assertFalse(loaded.error)
+        self.assertEqual(loaded.values["style_prompt"], DEFAULTS["style_prompt"])
+        legacy["style_prompt"] = "自定义水彩"
+        self.service.path.write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+        loaded = ImageSettings(self.plugin)
+        self.assertEqual(loaded.values["style_prompt"], "自定义水彩")
 
     async def test_save_on_legacy_disk_config_is_not_rejected(self):
         legacy = {key: value for key, value in self.service.values.items() if key != "style_prompt"}
@@ -619,49 +668,26 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(TEST_CARD, build("一只猫", request_text="画一只猫"))
         self.assertTrue(build("写实生活照", request_text="来张自拍").startswith(TEST_CARD))
 
-    async def test_character_card_prefers_explicit_then_persona_then_none(self):
+    async def test_character_card_prefers_explicit_then_builtin_not_persona(self):
         self.service.values["character_card"] = "显式角色卡"
         self.assertEqual(
             await self.service.resolve_character_card(Event(), self.service.values),
             "显式角色卡")
         self.service.values["character_card"] = ""
         persona = {"name": "persona-a",
-                   "prompt": "你说话简洁。外貌：黑色短发、绿色眼睛，常穿白衬衫。"}
+                   "prompt": "你说话简洁。外貌：黑色短发、绿色眼睛。助手：右上角设置 第二项。"}
+        def fail_resolve(*args, **kwargs):
+            raise AssertionError("角色卡不应再读取人格")
         self.context.persona_manager = SimpleNamespace(
             personas_v3=[persona],
-            get_persona_v3_by_id=lambda pid: persona if pid == "persona-a" else None,
-            resolve_selected_persona=AsyncMock(return_value=("persona-a", persona, None, False)))
+            get_persona_v3_by_id=fail_resolve,
+            resolve_selected_persona=fail_resolve)
         card = await self.service.resolve_character_card(Event(), self.service.values)
-        self.assertIn("黑色短发", card)
-        self.assertIn("白衬衫", card)
-        self.assertNotIn("说话简洁", card)
-        self.context.persona_manager = None
-        self.assertEqual(
-            await self.service.resolve_character_card(Event(), self.service.values), "")
-
-    async def test_character_card_reads_430_three_tuple_persona_result(self):
-        persona = {"name": "persona-a", "prompt": "外貌：黑色短发、绿色眼睛。"}
-        async def modern(*, umo, platform_name):
-            self.assertEqual((umo, platform_name), ("test:group:one", ""))
-            return "persona-a", persona, False
-        self.context.persona_manager = SimpleNamespace(
-            personas_v3=[persona], resolve_selected_persona=modern)
-        self.service.values["character_card"] = ""
-        card = await self.service.resolve_character_card(Event(), self.service.values)
-        self.assertIn("黑色短发", card)
-
-    async def test_character_card_keeps_legacy_four_argument_persona_call(self):
-        persona = {"name": "persona-a", "prompt": "外貌：黑色短发、绿色眼睛。"}
-        calls = []
-        async def legacy(*, umo, conversation_persona_id, platform_name, provider_settings=None):
-            calls.append(conversation_persona_id)
-            return "persona-a", persona, "persona-a", False
-        self.context.persona_manager = SimpleNamespace(
-            personas_v3=[persona], resolve_selected_persona=legacy)
-        self.service.values["character_card"] = ""
-        card = await self.service.resolve_character_card(Event(), self.service.values)
-        self.assertIn("黑色短发", card)
-        self.assertEqual(calls, [None])
+        self.assertEqual(card, DEFAULTS["character_card"])
+        self.assertIn("22岁", card)
+        self.assertIn("龙尾", card)
+        self.assertNotIn("黑色短发", card)
+        self.assertNotIn("右上角", card)
 
     def test_follow_server_time_is_always_prepended(self):
         now = datetime(2026, 11, 16, 20, 30)
@@ -999,7 +1025,7 @@ class ImageHttpTests(unittest.IsolatedAsyncioTestCase):
                          expected)
 
     async def test_follow_server_time_reaches_both_generation_protocols(self):
-        values={**self.service.values,"follow_server_time":True,
+        values={**self.service.values,"follow_server_time":True,"style_prompt":"",
                 "character_card":TEST_CARD}
         connection=(self.base,"local-fixture-key","image-model")
         await ImageSettings._request(self.service,values,connection,"自拍画猫",None)

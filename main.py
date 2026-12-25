@@ -56,7 +56,10 @@ if __package__:  # 作为插件包加载时走相对导入
         parse_structured_reply_lenient, render_structured_reply,
         structured_retry_prompt,
     )
-    from .reply.guard_turn_output import IMAGE_INTENT, LOCAL_REPLY, TurnOutput, reply_body
+    from .reply.guard_turn_output import (
+        IMAGE_INTENT, IMAGE_JOB, LOCAL_REPLY, IMAGE_PUNCTUATION_FALLBACK_TEXT,
+        TurnOutput, apply_image_punctuation_fallback, reply_body,
+    )
     from .input.guard_history_view import HistoryView
     from .reply.guard_reasoning_retry import ReasoningRetry
     from .input.guard_fragments import FragmentWait
@@ -117,7 +120,10 @@ else:  # 单文件调试兜底
         parse_structured_reply_lenient, render_structured_reply,
         structured_retry_prompt,
     )
-    from reply.guard_turn_output import IMAGE_INTENT, LOCAL_REPLY, TurnOutput, reply_body
+    from reply.guard_turn_output import (
+        IMAGE_INTENT, IMAGE_JOB, LOCAL_REPLY, IMAGE_PUNCTUATION_FALLBACK_TEXT,
+        TurnOutput, apply_image_punctuation_fallback, reply_body,
+    )
     from input.guard_history_view import HistoryView
     from reply.guard_reasoning_retry import ReasoningRetry
     from input.guard_fragments import FragmentWait
@@ -153,6 +159,8 @@ else:  # 单文件调试兜底
 
 MEANINGFUL_TEXT_RE = re.compile(r"[\w\u4e00-\u9fff]")
 FORCED_REPLY_TEXT = "这轮我这边没生成出可靠回复，先不编，稍后再聊。"
+# IMAGE_PUNCTUATION_FALLBACK_TEXT 统一在 reply.guard_turn_output 定义，
+# 供 TurnOutput 边界与 on_agent_done 钩子共用（见 _apply_image_punctuation_fallback）。
 PLUGIN_NAME = "astrbot_plugin_LivingHello"
 CONFIG_MIGRATION_VERSION_KEY = "config_migration_version"
 CONFIG_MIGRATION_VERSION = 1
@@ -1942,6 +1950,7 @@ class Main(Star):
         service = self._trace(event)
         # 只回思考不回正文时先做一次空回重试，再按重试后的响应判定送达。
         await self._reasoning_retry().recover(event, run_context, response)
+        self._apply_image_punctuation_fallback(event, response)
         if (self._must_reply(event) and not self._visible_reply(response)
                 and not self._forced_reply_blocked(event)):
             # 闸门已放行但空回重试仍拿不到正文：给出受控失败短回复，
@@ -2069,6 +2078,19 @@ class Main(Star):
         self.logger.warning(
             "[LivingHello] 闸门已放行但主模型仍无可见正文，已发送受控失败短回复。")
         return True
+
+    def _apply_image_punctuation_fallback(self, event: AstrMessageEvent, response) -> bool:
+        """on_agent_done 后置兜底；真正保证气泡被改写的是 TurnOutput 边界（yield 前）。
+
+        4.30 新运行时在边界 yield 后立即用响应构建并下发链，钩子这里的改写通常已来不及；
+        保留此调用作为旧运行时（4.29 时序）与边界未覆盖路径的幂等兜底。判定与改写逻辑
+        统一收敛在 reply.guard_turn_output.apply_image_punctuation_fallback。
+        """
+        return apply_image_punctuation_fallback(
+            event, response,
+            is_blocked=lambda: self._forced_reply_blocked(event),
+            logger=self.logger,
+        )
 
     def _early_ack_seconds(self) -> float:
         """主模型超过多久还没出结果就先垫一句；0 表示关闭。"""
