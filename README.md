@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.41-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.42-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -129,6 +129,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.42** 补齐湿润特写的默认配色和水汽描写，保留用户明确指定的颜色。自定义提示词不会被覆盖。
 
 **2.11.41** 新增生图送达后的看图点评（按情况补一句，私聊群聊均生效，模型判断无需补充时跳过）；生图工具 `subject=previous` 无法确认上一张主体时提示改用 `livinghello` 重试。详见[更新日志](CHANGELOG.md)。
 

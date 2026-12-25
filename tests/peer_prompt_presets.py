@@ -293,6 +293,8 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("默认全身构图", text)
                 self.assertIn("明确要求脚部特写时才只写一只脚", text)
                 self.assertIn("穿搭颜色以用户明确指定为准", text)
+                self.assertIn("脚底特写同时带湿漉漉、水珠或热气时，若穿丝袜且用户未指定颜色，优先写白色丝袜", text)
+                self.assertIn("上方飘着白色的热气，周围水汽朦胧", text)
                 self.assertIn("固定人物卡", text)
         self.assertIn("半身写腰部以上", prompt.IMAGE_CONTRACT)
         self.assertIn("不写膝盖、双腿、双脚", prompt.IMAGE_DESCRIPTION)
