@@ -369,6 +369,13 @@ class ReplyFallback:
                             continue
                         final = response
                         if self.missing(response, event):
+                            # 外层 TurnOutput 收到结果时，空回可能已经耗尽轮换预算。
+                            if (not has_output and event.get_extra("_livinghello_image_job")
+                                    and not self.stop_reason(event, runner, state)):
+                                from .guard_turn_output import recover_empty_image_turn
+                                if recover_empty_image_turn(self.plugin, event, response):
+                                    valid = True
+                                    break
                             category, disposition = classify(
                                 getattr(response, "completion_text", ""))
                             if (self.plugin._must_reply(event)
