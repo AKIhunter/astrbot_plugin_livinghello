@@ -1925,6 +1925,11 @@ class Main(Star):
         # 子代理结束不是主轮结束：不能收尾 cron health、释放主轮发送锁或改写主轮状态。
         if getattr(getattr(run_context, "context", None), "is_subagent", False):
             return
+        if __package__:
+            from .images.execution_audit import observe
+        else:
+            from images.execution_audit import observe
+        observe(event, "agent_done")
         # 工具调用旁的正文只是模型草稿；只取最近一条 user 之后的本轮消息，发送前统一移除。
         tool_texts = []
         for message in reversed(getattr(run_context, "messages", None) or ()):
@@ -4290,6 +4295,9 @@ class Main(Star):
             return  # The single-image route only starts after its own validated reply.
         job = event.get_extra("_livinghello_image_job")
         if job:
+            # 空正文恢复可能已启动同一任务，迟到的文字回执不得再次启动或释放其额度。
+            if event.get_extra("_livinghello_image_task") is not None:
+                return
             # 试跑异步生图：先确认最后一个文字气泡已投递，再启动后台请求。
             plan = event.get_extra("_livinghello_delivery_plan")
             if plan and plan.get("failed"):

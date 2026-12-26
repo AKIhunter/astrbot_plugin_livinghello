@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.44-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.45-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -61,12 +61,13 @@ LE can close or cancel suspended tasks without repeating unknown image requests.
 Use scene rules for framing and camera position, and prompt mappings for individual words. Each editor saves separately.
 Saying “the camera is too close” records feedback. Ask for another picture to redraw it, then confirm whether the change worked.
 If several pictures arrived together, reply to the one you want to change.
+You can also ask to change the latest delivered image directly, such as “switch to black stockings” or “move the camera back”; the latest delivered image in this conversation is used as the reference, and strict requests never fall back to text-only redraws.
 The console automatically shows active rule counts, their source and validation failures.
 Manual rules, LE proposals and historical substitutions share the same scene checks.
 See the [logic diagrams](docs/image-prompt-mapping.md#加载与校验逻辑) and
 [interactive example](https://akihunter.github.io/astrbot_plugin_livinghello/image-mapping-flow/).
 
-Open Prompt Injection to review managed presets and edit the ordinary prompts. Private image prompts, mapping files, and learned data remain local.
+Open Prompt Injection to review and edit all presets, including the image call order and tool description; saved text takes effect on the next request, with concise built-in defaults. Private image mappings, style and learned data remain local.
 
 <a id="documentation"></a>
 
@@ -117,6 +118,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.45** restores saved image call order and tool description text, removes the daily prompt-model call cap (usage is still counted), lets you edit the latest delivered image directly, keeps the original reference chain when a promised image is rescheduled, advances an already prepared image on an empty reply without double-starting, and adds a redacted image execution audit log. See the [changelog](CHANGELOG.md).
 
 **2.11.44** adds scene rules, feedback on delivered images and redraws on request. The image call order and tool description now use fixed instructions. Their switches still work and saved text is retained. Edit scene rules to change the picture instead.
 

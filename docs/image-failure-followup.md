@@ -51,7 +51,7 @@ LivingEmotion；LE 保留承诺开关开启。关闭 LE 接入时仍会说明失
 ## 交接与迁移
 
 `images/guard_image_failure.py` 提供分类，`guard_image_settings.py` 组织说明与发送；
-`guard_image_contract.py` 保存工具固定说明，不依赖可选提示词面板。
+`guard_image_contract.py` 保存旧版内置工具说明常量，供兼容与迁移；实际工具说明取「提示词注入」保存的文字，默认使用新的简短内置说明。
 `integrations/guard_livingemotion.py` 只通过版本契约调用 LE，不读取对方配置或数据库。
 
 需要用户调整内容且不能自动改词时，失败说明与调整问句只发一条，确认后把 `adjustment_asked=true` 交给

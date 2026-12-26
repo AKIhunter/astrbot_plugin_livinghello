@@ -19,8 +19,6 @@ except ImportError:
     from integrations.guard_router_connections import CHAT_TYPES
 
 LEGACY = "@legacy"
-DEFAULT_LIMIT = 48
-MAX_DAILY_LIMIT = 1000
 # 推理模型（deepseek-v4.x 等）的思考 token 同样计入 max_tokens。实测旧值 500 下
 # 思考可吃掉 338~485 token，正文被 finish_reason=length 截断，甚至空回复触发
 # prompt_text_result_unknown。运维已要求按“生成诉求优先、token 管够”放开输出预算；
@@ -207,21 +205,12 @@ class ImagePromptText:
             if not isinstance(old, dict):
                 return None
             ids = [old.get(key, "") for key in ("closing", "general", "fallback")]
-            daily = old.get("daily_limit")
-            if (any(not isinstance(pid, str) or len(pid) > 200 or pid == LEGACY for pid in ids)
-                    or type(daily) is not int or daily < 0):
+            if any(not isinstance(pid, str) or len(pid) > 200 or pid == LEGACY for pid in ids):
                 return None
-            snap = dict(zip(("closing", "general", "fallback"), ids),
-                        daily_limit=min(MAX_DAILY_LIMIT, daily))
+            snap = dict(zip(("closing", "general", "fallback"), ids))
             db.execute("INSERT OR IGNORE INTO prompt_text_migration VALUES (1,?)", (json.dumps(snap),))
             row = db.execute("SELECT payload FROM prompt_text_migration WHERE id=1").fetchone()
             return json.loads(row[0])
-
-    def _limit(self, legacy):
-        value = self.settings.values["prompt_text_daily_limit"]
-        if value is None:
-            value = (legacy or {}).get("daily_limit", DEFAULT_LIMIT)
-        return max(0, min(MAX_DAILY_LIMIT, value)) if type(value) is int else 0
 
     def usage(self):
         selector = self.settings.values["prompt_text_provider_id"]
@@ -229,7 +218,7 @@ class ImagePromptText:
         with self._connect() as db:
             used = db.execute("SELECT count(*) FROM prompt_text_calls WHERE day=?",
                               (self.settings.today(),)).fetchone()[0]
-        return dict(used=used, limit=self._limit(legacy),
+        return dict(used=used,
                     migration_pending=selector == LEGACY and legacy is None,
                     legacy_providers=[legacy[k] for k in ("closing", "general", "fallback")
                                       if legacy[k]] if selector == LEGACY and legacy else [],
@@ -313,9 +302,6 @@ class ImagePromptText:
                 if saved is not None:
                     return saved
                 now, day = time.time(), self.settings.today()
-                count = db.execute("SELECT count(*) FROM prompt_text_calls WHERE day=?", (day,)).fetchone()[0]
-                if count >= self._limit(legacy):
-                    raise PromptTextUnavailable("prompt_text_quota_exhausted")
                 # Retain the claim after purging text so an old slot can't dispatch again.
                 db.execute("UPDATE prompt_text_calls SET answer=NULL WHERE answer IS NOT NULL AND created<?",
                            (now - ANSWER_RETENTION,))

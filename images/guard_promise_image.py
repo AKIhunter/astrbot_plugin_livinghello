@@ -149,6 +149,18 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
         return result("unknown", failure=state)
     if state.get("use_reference"):
         return result("waiting", failure=state)
+    from . import continuation as cont
+    if state.get("request_id") and not cont.restore(service, event, state["request_id"]):
+        return result("waiting", failure=state)
+    if event.get_extra(cont.KEY):
+        try:
+            current_cid = await service.context.conversation_manager.get_curr_conversation_id(str(event.unified_msg_origin))
+        except Exception:
+            return result("waiting", failure=state)
+        if not current_cid or str(current_cid) != event.get_extra(cont.CID):
+            return result("waiting", failure=state)
+        if state.get("kind") == "rate_limited":
+            prompt = state.get("attempted_prompt") or prompt
     if not prompt:
         if service.deferred_run_claimed(claim_key()):
             return result("unknown", reason="attempt_already_claimed")
@@ -157,6 +169,8 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
             version, _, rules = service.direction.select(
                 f'{intent["description"]} {intent["detail"]}', "livinghello")
             draft_data["scene_rules"] = rules
+            if event.get_extra(cont.KEY):
+                draft_data["previous_complete_target"] = resume.get("attempted_prompt") or resume.get("prompt")
             prompt = await complete_text(
                 "draft", 0, DRAFT_INSTRUCTION, draft_data,
                 (version, draft_data))

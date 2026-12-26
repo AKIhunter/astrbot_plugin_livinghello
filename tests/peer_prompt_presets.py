@@ -213,8 +213,7 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(prompt.preset_text(config, stem), prompt.preset_default(stem))
                 self.assertEqual(config[stem + "_text"], old)
                 config[stem + "_text"] += " "
-                expected = prompt.preset_default(stem) if stem in prompt.MANAGED_IMAGE_PRESETS else old + " "
-                self.assertEqual(prompt.preset_text(config, stem), expected)
+                self.assertEqual(prompt.preset_text(config, stem), old + " ")
                 config.update({stem + "_text": old, stem + "_enabled": False})
                 self.assertEqual(prompt.preset_text(config, stem), "")
                 self.assertEqual(config[stem + "_text"], old)
@@ -235,8 +234,8 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
 
     def test_image_prompts_stop_a_second_continuation(self):
         from reply.guard_turn_output import ImageTurnReply
-        self.assertIn("已经填写 reply", prompt.IMAGE_PREPARED)
-        self.assertIn("不要再输出聊天正文", prompt.IMAGE_PREPARED)
+        self.assertIn("必须输出可见正文", prompt.IMAGE_PREPARED)
+        self.assertIn("即使已填写 reply 也不要留空", prompt.IMAGE_PREPARED)
         self.assertIn("只收尾一次", prompt.TOOL_REPLY_CONTRACT)
         self.assertIn("已填写 reply", ImageTurnReply.reply_description)
         self.assertIn("不要再写第二句承接", ImageTurnReply.reply_description)
@@ -274,16 +273,15 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(DEFAULTS["style_prompt"])
         self.assertNotIn("lazy", DEFAULTS["style_prompt"])
 
-    def test_managed_tool_catalog_never_displays_saved_scene_instructions(self):
+    def test_tool_catalog_displays_saved_image_instructions_as_editable(self):
         old = "五指自然清晰、双腿位置和构图、配色。" * 30
-        plugin = self.guard({stem + "_text": old for stem in prompt.MANAGED_IMAGE_PRESETS})
+        plugin = self.guard({stem + "_text": old for stem in
+                             ("prompt_image_order", "prompt_image_description")})
         for entry in prompt.catalog(plugin)["core"]:
-            if entry["stem"] not in prompt.MANAGED_IMAGE_PRESETS:
+            if entry["stem"] not in ("prompt_image_order", "prompt_image_description"):
                 continue
-            self.assertTrue(entry["managed"])
-            self.assertEqual(entry["value"], entry["default"])
-            self.assertLess(len(entry["value"]), 220)
-            self.assertNotIn("五指", entry["value"])
+            self.assertFalse(entry["managed"])
+            self.assertEqual(entry["value"], old)
             self.assertEqual(plugin.config[entry["stem"] + "_text"], old)
 
     def test_previous_image_order_default_migrates_without_count_cap(self):
@@ -508,18 +506,19 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
             event, req = Event(), request(memory=False)
             service.attach(event, req)
             first_tool = req.func_tool.tools[0]
-            self.assertEqual(first_tool.description, prompt.IMAGE_DESCRIPTION)
+            self.assertEqual(first_tool.description, "第一份说明")
             self.assertEqual(first_tool.parameters, cached.parameters)
             self.assertIs(first_tool.service, service)
-            self.assertEqual(req.system_prompt, "personality\n" + prompt.IMAGE_CONTRACT)
+            self.assertEqual(req.system_prompt, "personality\n先检查")
             config.update(prompt_image_description_text="新说明", prompt_image_order_text="新顺序")
             service.attach(event, req)
-            self.assertEqual(req.func_tool.tools[0].description, prompt.IMAGE_DESCRIPTION)
-            self.assertEqual(req.system_prompt.count(prompt.IMAGE_CONTRACT), 1)
+            self.assertEqual(req.func_tool.tools[0].description, "第一份说明")
+            self.assertEqual(req.system_prompt, "personality\n先检查")
             req2 = request(memory=False)
             service.attach(Event(), req2)
-            self.assertEqual(req2.func_tool.tools[0].description, prompt.IMAGE_DESCRIPTION)
-            self.assertEqual(first_tool.description, prompt.IMAGE_DESCRIPTION)
+            self.assertEqual(req2.func_tool.tools[0].description, "新说明")
+            self.assertEqual(req2.system_prompt, "personality\n新顺序")
+            self.assertEqual(first_tool.description, "第一份说明")
             self.assertEqual(cached.description, prompt.IMAGE_DESCRIPTION)
             config.update(prompt_image_description_enabled=False, prompt_image_order_enabled=False)
             req3 = request(memory=False)

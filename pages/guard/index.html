@@ -1484,7 +1484,6 @@
       off:"停止记录与复用，保留历史。",setup:"本页 → AI生图；同时开启提示词映射。数据在插件数据目录image_prompt_mappings.sqlite3。"},
     prompt_guard_retry_limit: {setup:"本页 → AI生图，填0~10；总尝试次数=1+本值；普通生图/cron/LE承诺图共用；每次请求45秒，生图工具宿主超时按本值计算。"},
     prompt_text_provider_id: {setup:"本页 → AI生图。主对话模型在本页 → 模型中设置，请选目标会话所属的 AstrBot 配置。"},
-    prompt_text_daily_limit: {setup:"本页 → AI生图。保存后立即生效。"},
   };
   function nativeFieldHelp(field, prefix) {
     const setup = prefix === "image-" ? "本页 → AI生图；保存更新后生效。"
@@ -1607,9 +1606,6 @@
       input.max = key === "request_max_retries" ? "10" : "100000";
     }
     if (key==="daily_limit") {input.min="0";input.max="1000";}
-    if (key==="prompt_text_daily_limit") {
-      input.min="0";input.max="1000";input.placeholder=String(data.prompt_text_usage?.limit ?? 48);
-    }
     if (key==="timeout_seconds") {input.min="10";input.max="500";}
     if (key==="prompt_guard_retry_limit") {input.min="0";input.max="10";}
     input.disabled = nativeSaving || nativeLoading || state.saving;
@@ -1649,7 +1645,6 @@
     input.addEventListener(select || kind === "bool" ? "change" : "input", () => {
       if (input.validity.badInput) return;
       const next = kind === "bool" ? input.checked
-        : key === "prompt_text_daily_limit" && input.value === "" ? null
         : ["int","float"].includes(kind) ? Number(input.value) : input.value;
       if (kind !== "size") changed(next);
     });
@@ -1673,7 +1668,7 @@
     const text = images.prompt_text_usage;
     if (images.available && text) {
       el("imageSettingsStatus").textContent += text.error ? " " + text.error
-        : " 今日提示词模型已用 " + text.used + " / " + text.limit + " 次。"
+        : " 今日提示词模型调用记录：" + text.used + " 次。"
           + (text.migration_pending ? " 首次需要起稿或改词时迁移旧模型设置。" : "");
       if (!text.migration_pending && images.values?.prompt_text_provider_id === "@legacy") {
         const first = text.legacy_providers?.[0];

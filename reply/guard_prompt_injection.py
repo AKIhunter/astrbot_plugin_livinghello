@@ -17,15 +17,16 @@ TOOL_REPLY_CONTRACT = (
     "工具返回后只收尾一次；已经用承接语或工具发过的话不要再说第二遍。失败时如实简短说明。"
     "生图仍遵循专用的简短承接规则。"
 )
-MANAGED_IMAGE_PRESETS = {"prompt_image_order", "prompt_image_description"}
+# 2.11.45：已保存的说明恢复生效，所有预置提示词均可编辑。
+MANAGED_IMAGE_PRESETS = set()
 IMAGE_CONTRACT = (
     "明确要出图、编辑或处理已发图片的反馈时，先调用 livinghello_generate_image。"
     "预检前不输出正文或承诺。工具提供 reply 时可填一句简短承接语；"
     "按工具结果收尾，只有送达确认才说图片已发出。"
 )
 IMAGE_PREPARED = (
-    "生图已准备，尚未请求上游。若你在本次工具调用中已经填写 reply，本轮不要再输出聊天正文；"
-    "未填写时才写一句约 8～20 字、符合当前语境的承接语，不要重复工具调用前说过的意思。"
+    "生图已准备，尚未请求上游。看到此结果时，必须输出可见正文，即使已填写 reply 也不要留空。"
+    "请写一句约 8～20 字、符合当前语境的承接语，不要重复工具调用前说过的意思。"
     "若对方还问了别的，继续回答那个问题。别复述画面、报进度或声称图片已经拍好或发出。"
     "图片由宿主在文字回复之后处理，请勿再调用本工具。"
 )
@@ -126,7 +127,8 @@ LEGACY_IMAGE_HASHES = {
     },
     "prompt_image_prepared": {
         "484b349d250097451fd500633379c65e24f9d8b28f80059b8539fcb004c42633",
-        # 2.11.9 默认句；现在改为已填写 reply 时不再输出正文。
+        # 旧默认值会让未接管 reply 的回合也留空；只迁移完全匹配的默认值。
+        "4b182d534d9fe85ba4ccc123774e90224e71a503c6accc958cc460df64adc0c6",
         "d31ee30ebeda1169467cf2efb1992585f49022c5235d9cbba6295700714f7f88",
     },
 }
@@ -167,8 +169,7 @@ def preset_text(config, stem, *, variant="v4", logger=None):
 
 
 def preset_value(config, stem, variant="v4"):
-    if stem in MANAGED_IMAGE_PRESETS:
-        return preset_default(stem, variant)
+    # Saved image instructions are honored; only exact shipped legacy defaults migrate.
     value = config.get(stem + "_text", preset_default(stem, variant))
     if not valid_text(value):
         return value

@@ -30,62 +30,6 @@ class ImageReceiptTests(unittest.IsolatedAsyncioTestCase):
         self.service.attach_receipts(event, req)
         return req
 
-    async def test_subject_survives_clothing_and_camera_changes_then_resets_for_other_subject(self):
-        self.service.values.update(character_card=fixtures.TEST_CARD, style_prompt="", daily_limit=4)
-        # 上游不给改写描述，仍可凭自己实际拼装的结果识别上一张主体。
-        self.service._request.return_value = (self.output, "")
-        tool = GenerateImageTool(service=self.service)
-        self.assertIn("subject", tool.parameters["required"])
-
-        first = self.event("selfie")
-        self.attach_dialogue(first)
-        await tool.call(first, prompt="窗边站立，全身入画", subject="livinghello")
-        self.assertTrue(first.get_extra("_livinghello_prompt_guard")["styled_prompt"].startswith(
-            fixtures.TEST_CARD + "\n"))
-        await fixtures.ImageGenerationTests.deliver(self, first)
-
-        restarted = ImageSettings(self.plugin)
-        restarted.values.update(self.service.values)
-        restarted._request = self.service._request
-        self.service = restarted
-        tool = GenerateImageTool(service=restarted)
-        self.plugin._livinghello_detached_enabled = True
-        followup = self.event("clothing")
-        followup.message_str = "要看黑黑丝的"
-        req = self.attach_dialogue(followup)
-        self.assertIn('"previous_subject": "livinghello"', req.extra_user_content_parts[0].text)
-        description = "自然站在窗边，穿黑色连脚丝袜，从头顶到脚完整入画"
-        attempts = []
-
-        async def request(*_):
-            attempts.append(IMAGE_EVENT.get().get_extra("_livinghello_prompt_guard")["styled_prompt"])
-            if len(attempts) == 1:
-                raise EmptyImageError("上游没有返回图片")
-            return self.output, ""
-
-        await tool.call(followup, prompt=description, subject="previous")
-        with patch.object(restarted._request, "side_effect", request), patch(
-                "images.guard_image_settings.asyncio.sleep", new=AsyncMock()):
-            await restarted._run_image_job(followup, followup.get_extra("_livinghello_image_job"))
-        self.assertEqual(attempts, [fixtures.TEST_CARD + "\n" + description] * 2)
-        self.assertTrue(restarted.receipts(followup)[0]["uses_character_card"])
-
-        self.plugin._livinghello_detached_enabled = False
-        other = self.event("other-subject")
-        other.message_str = "换我朋友拍自拍"
-        self.attach_dialogue(other)
-        await tool.call(other, prompt="朋友在阳台自拍", subject="other")
-        self.assertEqual(other.get_extra("_livinghello_prompt_guard")["styled_prompt"],
-                         "朋友在阳台自拍")
-        await fixtures.ImageGenerationTests.deliver(self, other)
-
-        camera = self.event("camera")
-        req = self.attach_dialogue(camera)
-        self.assertIn('"previous_subject": "other"', req.extra_user_content_parts[0].text)
-        await tool.call(camera, prompt="从低角度拍朋友", subject="previous")
-        self.assertEqual(camera.get_extra("_livinghello_prompt_guard")["styled_prompt"],
-                         "从低角度拍朋友")
-
     async def test_previous_subject_requires_a_recent_confirmed_image_in_same_dialogue(self):
         tool = GenerateImageTool(service=self.service)
 

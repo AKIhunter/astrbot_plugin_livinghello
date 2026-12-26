@@ -93,6 +93,32 @@ def punctuation_only(value):
     return bool(chars) and all(unicodedata.category(c).startswith("P") for c in chars)
 
 
+def recover_empty_image_turn(plugin, event, response):
+    """仅补启动本轮已预检的任务；没有任务时让宿主继续带工具重试。"""
+    job = event.get_extra(IMAGE_JOB)
+    if (not job or job.get("status") != "prepared" or job.get("preflight_reason")
+            or event.get_extra("_livinghello_image_task") is not None
+            or event.get_extra(LOCAL_REPLY) is not None or event.get_extra(IMAGE_INTENT)
+            or event.get_extra("cron_job") or event.get_extra("livingemotion:promise_id")
+            or getattr(response, "role", None) != "assistant" or getattr(response, "is_chunk", False)
+            or getattr(response, "tools_call_name", None) or getattr(response, "tools_call_ids", None)
+            or getattr(response, "tools_call_args", None)
+            or str(getattr(response, "completion_text", "") or "").strip()):
+        return False
+    chain = getattr(getattr(response, "result_chain", None), "chain", None) or ()
+    plan = event.get_extra("_livinghello_delivery_plan") or {}
+    if (any(not isinstance(c, Plain) or str(c.text or "").strip() for c in chain)
+            or plan.get("failed") or plan.get("attempted") or plugin._forced_reply_blocked(event)):
+        return False
+    plugin._image_generation().start_image_job(event)
+    if job.get("status") != "running" or event.get_extra("_livinghello_image_task") is None:
+        return False
+    response.completion_text = IMAGE_PUNCTUATION_FALLBACK_TEXT
+    response.result_chain = MessageChain().message(IMAGE_PUNCTUATION_FALLBACK_TEXT)
+    emit(event, "turn_output", "success", reason="empty_image_job_started")
+    return True
+
+
 def apply_image_punctuation_fallback(event, response, *, is_blocked=None, logger=None):
     """图片回合最终正文退化为纯标点时，就地替换为短承接，返回是否改写。
 
@@ -653,6 +679,12 @@ class TurnOutput:
         if delivery is None or delivery.done():
             return
         delivery.set_result(accepted)
+        if local.get("status") == "prepared" and local.get("job") is event.get_extra(IMAGE_JOB):
+            try:
+                from ..images.execution_audit import observe
+            except ImportError:
+                from images.execution_audit import observe
+            observe(event, "ack" if accepted else "ack_unconfirmed")
         if not accepted:
             emit(event, "turn_output", "cancelled", reason=reason)
             local["policy"].cancel(event)

@@ -9,10 +9,10 @@ from contextvars import ContextVar
 from datetime import datetime, timedelta
 import hashlib
 import json
+import random  # 保持既有测试和插件补丁入口兼容
 import os
 from pathlib import Path
 import re
-import random
 import sqlite3
 import tempfile
 import time
@@ -37,7 +37,7 @@ try:
     from .guard_image_delivery import send_event_image
     from .guard_image_prompt import (MAX_PROMPT_CHARS, ImagePromptMapping, PromptReviewError,
                                      prompt_fingerprint, valid_image_parameters)
-    from .guard_image_text import (ImagePromptText, LEGACY, MAX_DAILY_LIMIT,
+    from .guard_image_text import (ImagePromptText, LEGACY,
                                     TIMEOUT as PROMPT_TEXT_TIMEOUT_SECONDS)
 except ImportError:
     from reply.guard_native_reply import NativeReplyError, revision
@@ -53,11 +53,15 @@ except ImportError:
     from images.guard_image_delivery import send_event_image
     from images.guard_image_prompt import (MAX_PROMPT_CHARS, ImagePromptMapping, PromptReviewError,
                                           prompt_fingerprint, valid_image_parameters)
-    from images.guard_image_text import (ImagePromptText, LEGACY, MAX_DAILY_LIMIT,
+    from images.guard_image_text import (ImagePromptText, LEGACY,
                                           TIMEOUT as PROMPT_TEXT_TIMEOUT_SECONDS)
 
 TOOL_NAME = "livinghello_generate_image"
+from .execution_audit import observe
+
 IMAGE_INTENT = "_livinghello_immediate_image"
+from . import continuation as cont
+
 IMAGE_CONVERSATION = "_livinghello_image_conversation"
 PREVIOUS_IMAGE_SUBJECT = "_livinghello_previous_image_subject"
 PREVIOUS_IMAGE_MAX_AGE = 15 * 60
@@ -167,7 +171,6 @@ FIELDS = {
     "prompt_guard_rules_path": ("提示词映射表路径", "string", "在插件数据目录放置image_prompt_rules.json；相对路径从该目录解析，也支持绝对路径。缺失使用内置规则，写坏保留有效规则。支持词语、简单正则、去重补充及调整提醒。"),
     "prompt_guard_retry_limit": ("提示词自动调整次数", "int", "本页→AI生图设置0~10次，默认2；普通生图、cron、LE承诺图共用：首次直接用模型原文，之后每次失败复用现有校验/改写再试，总尝试次数=1+本值。0只请求一次；用尽后停止。每次上游请求固定45秒；生图工具的宿主超时按本值计算，只作用于生图工具，不改宿主全局工具超时。只对明确内容拒绝做同义重排：只替换可能触发过滤的词，不改变用户想要的画面，并非绕过审核；改写模型返回拒绝说明时不采用。每日额度只计确认发送的图片，上游计费以实际账单为准。"),
     "prompt_text_provider_id": ("提示词调整模型", "image_text_provider", "用于匹配到场景规则的普通生图、明确反馈重画、承诺图起稿与失败改词。留空使用目标会话的主对话模型，未设置主对话模型才跟随 AstrBot 当前会话。普通出图的起稿异常时沿用原描述。"),
-    "prompt_text_daily_limit": ("每日提示词模型调用上限", "int", "0~1000 次。留空使用迁移时的上限，未迁移默认 48；0 停止新起稿与改词调用。按服务器自然日统计已预留的请求，与发图额度和 LE 模型额度分别计算。"),
     "prompt_guard_learn_enabled": ("记录并复用成功用词", "bool", "开启后按实际生图连接、模型及协议记录成功请求中使用的局部替换，后续自动复用；关闭停止记录与复用，保留已有数据。需开启提示词映射，记录保存在插件数据目录image_prompt_mappings.sqlite3。"),
     "timeout_seconds": ("生图超时（秒）", "int", "10~500秒；保留用于参考图下载和底层HTTP会话上限。普通生图、cron、LE承诺图的每次上游请求固定45秒，不再由本项决定；重试次数取提示词自动调整次数。超时未确认发送不扣本地额度，上游仍可能收费；原自主回复时效仍生效。"),
 }
@@ -178,12 +181,12 @@ DEFAULTS = dict(enabled=False, provider_id="", model="", protocol="images",
                 follow_server_time=False,
                 prompt_guard_enabled=True, prompt_guard_rules_path="image_prompt_rules.json",
                 prompt_guard_retry_limit=2, prompt_guard_learn_enabled=True,
-                prompt_text_provider_id="", prompt_text_daily_limit=None,
+                prompt_text_provider_id="",
                 timeout_seconds=90)
 # 旧版磁盘配置缺少这些键时按默认值迁移，读取与保存共用。
 OPTIONAL_KEYS = {"style_prompt", "character_card", "follow_server_time", "prompt_guard_enabled",
                  "prompt_guard_rules_path", "prompt_guard_retry_limit", "prompt_guard_learn_enabled",
-                 "prompt_text_provider_id", "prompt_text_daily_limit"}
+                 "prompt_text_provider_id"}
 # 旧版随发布使用过的全局风格；仅逐字一致时迁移到新默认，用户自定义保持原样。
 LEGACY_STYLE_PROMPTS = {"lazy,Sweet East Asian girl,snap and share,Realistic style"}
 MAX_CHARACTER_CARD_CHARS = 4000
@@ -265,6 +268,8 @@ class ImageSettings:
         加载与保存比较共用这一套键，避免把「旧格式」误判成磁盘已被外部改动。
         """
         loaded = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            loaded.pop("prompt_text_daily_limit", None)  # retired; retain provider selection only
         if (not isinstance(loaded, dict) or set(loaded) - set(DEFAULTS)
                 or set(DEFAULTS) - OPTIONAL_KEYS - set(loaded)):
             raise ValueError("invalid settings")
@@ -367,7 +372,7 @@ class ImageSettings:
         try:
             text_usage = self.prompt_text.usage()
         except (NativeReplyError, sqlite3.Error, ValueError, OSError):
-            text_usage = {"error": "无法读取提示词模型额度，暂时不发起提示词模型请求。"}
+            text_usage = {"error": "无法读取提示词模型调用记录，暂时不发起提示词模型请求。"}
         return dict(available=self.directory is not None and not self.error and not quota_error,
                     scope="LivingHello独立能力；全插件共用每日额度",
                     reason=self.error or quota_error, values=copy.deepcopy(self.values),
@@ -420,8 +425,6 @@ class ImageSettings:
                 valid = isinstance(value, bool)
             elif key == "prompt_guard_retry_limit":
                 valid = type(value) is int and 0 <= value <= 10
-            elif key == "prompt_text_daily_limit":
-                valid = value is None or (type(value) is int and 0 <= value <= MAX_DAILY_LIMIT)
             elif key in {"daily_limit", "timeout_seconds"}:
                 low, high = (0, 1000) if key == "daily_limit" else (10, 500)
                 valid = isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
@@ -787,6 +790,8 @@ class ImageSettings:
             "handoff_promise_id", "handoff_error", "uses_character_card",
             "effective_prompt", "feedback_model",
             *PROGRESS_KEYS) if k in data}
+        if chain := event.get_extra(cont.KEY):
+            payload.update(chain)
         if conversation_id := event.get_extra(IMAGE_CONVERSATION):
             payload["conversation_id"] = conversation_id
         if status == "sent" and (mid := event.get_extra("_livinghello_sent_image_message_id")):
@@ -992,7 +997,7 @@ class ImageSettings:
         return bool(cid and any(row.get("status") == "sent" and row.get("conversation_id") == cid
                                 for row in self.receipts(event)))
 
-    def feedback_target(self, event, image_id):
+    def feedback_target(self, event, image_id, *, latest=False):
         from astrbot.api.message_components import Reply
 
         scope = self.receipt_scope(event)
@@ -1005,6 +1010,12 @@ class ImageSettings:
             return None
         quote = next(iter(quoted), None)
         with self._connect() as db:
+            if latest and not image_id and not quote:
+                recent = db.execute(
+                    "SELECT status FROM image_receipts WHERE scope=? AND json_extract(payload,'$.conversation_id')=? "
+                    "ORDER BY updated DESC LIMIT 1", (scope, conversation)).fetchone()
+                if not recent or recent[0] != 'sent':
+                    return None
             rows = db.execute(
                 "SELECT payload FROM image_receipts WHERE scope=? AND status='sent' AND updated>? "
                 "AND (? IS NULL OR request_id=?) ORDER BY updated DESC",
@@ -1013,6 +1024,11 @@ class ImageSettings:
         candidates = [row for (payload,) in rows if
                       (row := json.loads(payload)).get("conversation_id") == conversation
                       and (not quote or row.get("platform_message_id") == quote)]
+        if latest and not quote and not image_id:
+            candidates = [r for r in candidates if self._recent_subject(r.get("delivered_at"))]
+            candidates.sort(key=lambda r: r["delivered_at"], reverse=True)
+            if len(candidates) > 1 and candidates[0]["delivered_at"] > candidates[1]["delivered_at"]:
+                return candidates[0]
         return candidates[0] if len(candidates) == 1 else None
 
     def feedback_scope(self, event, subject):
@@ -1020,7 +1036,7 @@ class ImageSettings:
         conversation = event.get_extra(IMAGE_CONVERSATION)
         return digest([identity, conversation, subject]) if identity and conversation else ""
 
-    async def apply_feedback(self, event, action, image_id, prompt, subject):
+    async def apply_feedback(self, event, action, image_id, prompt, subject, *, strict=False):
         if (not valid_image_parameters(prompt, False) or
                 (image_id is not None and (not isinstance(image_id, str) or not 1 <= len(image_id) <= 128))):
             return "图片反馈参数无效，本次未生图。"
@@ -1031,7 +1047,7 @@ class ImageSettings:
         if not self.receipt_scope(event):
             await self.prepare_receipt_context(event)
         try:
-            target = self.feedback_target(event, image_id)
+            target = self.feedback_target(event, image_id, latest=action in ("redraw", "continue"))
             uses_card = target.get("uses_character_card") if target else None
             if type(uses_card) is not bool:
                 return "请确认你说的是哪张已发图片，本次未生图。"
@@ -1046,29 +1062,36 @@ class ImageSettings:
                 if self.feedback.confirm(scope, source_id, version):
                     return "已确认这次修正有效，本次不出图。"
                 return "这张图没有可确认的修正记录，本次未生图。"
-            if action == "redraw" and (event.get_extra("_livinghello_image_job")
+            if action in ("redraw", "continue") and (event.get_extra("_livinghello_image_job")
                                        or event.get_extra("_livinghello_pending_image")):
                 return "本轮已有一张图片决定，本次不重复出图。"
             key = digest([scope, message, source_id])
             defect = ("anatomy" if re.search(r"腿|手|脚|肢体|膝盖|anatomy|limb", prompt, re.I)
                       else "composition" if re.search(r"镜头|角度|摆拍|光|风格|构图|framing|lighting", prompt, re.I)
                       else "other")
-            if not self.feedback.add(key, scope, source_id, defect, model, ",".join(tags), version):
+            if action != "continue" and not self.feedback.add(key, scope, source_id, defect, model, ",".join(tags), version):
                 return "这条反馈已登记，请勿重复处理或重画。"
         except (sqlite3.Error, OSError, ValueError):
             self.plugin.logger.warning("[LH-img] 图片反馈记录不可用")
             return "暂时无法记录图片反馈，本次未生图。"
         if action == "record":
             return "已记下这张图的问题；没有重画。"
-        if target.get("use_reference"):
-            return "已记下这张图的问题。原图使用了参考图，请重新提供参考图并说明修改要求。"
+        base = target.get("effective_prompt") or target.get("prompt")
+        if not valid_image_parameters(base, False):
+            return "上张图片的画面描述不完整，请补充具体要求。"
+        cont.bind(self, event, target, strict)
         event.set_extra(IMAGE_SUBJECT, actual_subject)
         event.set_extra("_livinghello_image_feedback", dict(
-            key=key, original=str(target.get("prompt") or "")[:4000],
-            actual=str(target.get("revised") or target.get("effective_prompt")
-                       or target.get("prompt") or "")[:4000],
+            key=key, learn=action == "redraw", original=base,
+            actual=str(target.get("revised") or base)[:4000],
             change=prompt.strip(), user_text=raw))
-        return await self.generate(event, target["prompt"], False)
+        return await self.generate(event, base, False)
+
+    def parent_reference(self, event, chain):
+        target = self.feedback_target(event, chain["parent_image_id"])
+        if target and target.get("uses_character_card") is (event.get_extra(IMAGE_SUBJECT) == "livinghello"):
+            return cont.asset(self, target, MAX_IMAGE_BYTES)
+        return None
 
     def attach_receipts(self, event, req):
         from astrbot.core.agent.message import TextPart
@@ -1131,6 +1154,8 @@ class ImageSettings:
     async def finish_image(self, event, data, status, *, confirmed=False):
         self._inflight_images.discard(data.get("request_id"))
         status = self.save_receipt(event, data, status, confirmed=confirmed)
+        if status in ("sent", "unknown", "failed"):
+            observe(event, status)
         emit(event, "image_delivery" if status == "sent" else "image_result",
              "success" if status == "sent" else status,
              request_id=data.get("request_id"), source="image_receipt")
@@ -1325,29 +1350,32 @@ class ImageSettings:
         self.image_progress(event, promise_id=job["promise_id"])
         permission = await image_permission(self.context, event, getattr(self.plugin, "config", None))
         if permission is not None and permission.get("allowed") is not True:
-            job.update(status="refused", preflight_reason="refused", reply=(
-                "当前关系不接受这次个人生图请求，或关系许可暂时无法核验。"
-                "请自然婉拒，仍正常交流；不要承诺、重试，或用 future_task 绕过。"))
-            return job["reply"]
-        try:
-            from ..integrations.guard_livingemotion import current_emotion
-        except ImportError:
-            from integrations.guard_livingemotion import current_emotion
-        mood = await current_emotion(self.context, event, getattr(self.plugin, "config", None))
-        job["emotion"] = mood
-        negative = bool(mood) and max(mood["emotions"][k] for k in
-                                     ("anger", "sadness", "fear")) >= .6
-        # 耦合时 LE 已按阶段判定，情绪只改措辞；独立模式保留原情绪规则。
-        draw = random.random() if negative and permission is None else None
-        job["draw"] = draw
-        if draw is not None and draw < .5:
-            job.update(status="refused", preflight_reason="refused", reply=(
-                "当前情绪明显负面，这轮决定不生图。请结合当前情绪自然地婉拒，"
-                "仍正常文字回应；不要积极承诺、不要自动重试此工具。当前情绪："
-                + json.dumps(mood, ensure_ascii=False)))
-            return job["reply"]
+            reason = permission.get('reason')
+            if reason == 'relationship_probability':
+                message = '这次个人生图请求未获同意，请自然婉拒。'
+            elif reason in ('hard_gate:permission', 'hard_gate:privacy', 'hard_gate:safety'):
+                message = '这次请求触及权限、隐私或安全限制，请拒绝执行。'
+            else:
+                reason = 'relationship_unavailable'
+                message = '暂时无法核验生图许可，请说明暂时不能执行，不要归因于用户关系。'
+            self.plugin.logger.warning('[LH-img] permission denied reason=%s', reason)
+            job.update(status='refused', preflight_reason='refused', permission_reason=reason,
+                       reply=message + '仍正常交流；不要承诺、重试，或用 future_task 绕过。')
+            return job['reply']
+        # 独立模式不读取 LE；耦合时情绪只用于措辞，不再抽签。
+        job['emotion'] = job['draw'] = None
+        if permission is not None:
+            try:
+                from ..integrations.guard_livingemotion import current_emotion
+            except ImportError:
+                from integrations.guard_livingemotion import current_emotion
+            job['emotion'] = await current_emotion(self.context, event, self.plugin.config)
         if self.blocked(event):
             job.update(status="cancelled", reply="本轮已被新消息顶替，不要再回应或生图。")
+            return job["reply"]
+        chain = event.get_extra(cont.KEY)
+        if chain and chain["reference_required"] and not self.parent_reference(event, chain):
+            job.update(status="failed", preflight_reason="reference_missing", reply="需要原图才能保留细节，请重新提供。")
             return job["reply"]
         refs = self.references(event) if use_reference else []
         if use_reference and not refs:
@@ -1406,8 +1434,8 @@ class ImageSettings:
         if prompt_config is None:
             prompt_config = getattr(self.plugin, "config", {}) or {}
         job.update(status="prepared", reply=preset_text(prompt_config, "prompt_image_prepared"))
-        if mood:
-            job["reply"] += "当前情绪：" + json.dumps(mood, ensure_ascii=False)
+        if job['emotion']:
+            job["reply"] += "当前情绪：" + json.dumps(job['emotion'], ensure_ascii=False)
         return job["reply"]
 
     def start_image_job(self, event, *, text_delivery=None):
@@ -1427,6 +1455,7 @@ class ImageSettings:
                 event.get_extra("_livinghello_superseded"))
             return
         job["status"] = "running"
+        observe(event, "started")
         task = asyncio.create_task(self._run_image_job(event, job, text_delivery=text_delivery))
         event.set_extra("_livinghello_image_task", task)
         self._tasks.add(task)
@@ -1445,6 +1474,7 @@ class ImageSettings:
                         "[LH-img] 取消回执未能保存 type=%s", type(exc).__name__)
                 self.release_reservation(job)
                 self.plugin._clear_reply_turn(event)
+            observe(event, "finished")
 
         task.add_done_callback(finished)
 
@@ -1579,9 +1609,13 @@ class ImageSettings:
         failure.update(original_prompt=event.get_extra("_livinghello_image_original_prompt") or job["prompt"],
                        attempted_prompt=guard.get("prompt", job["prompt"]),
                        prompt_retry_count=int(event.get_extra("_livinghello_prompt_retry_count") or 0))
+        if event.get_extra(cont.KEY) and kind in {"result_unknown", "delivery_unknown"}:
+            failure["failure_class"] = kind  # LE must hold, not reschedule a possible success.
+        if event.get_extra(cont.KEY) and guard.get("prompt"):
+            failure["prompt"] = failure["original_prompt"] = guard["prompt"]
         if guard.get("notice"):
             failure["notice"] = guard["notice"]
-        # 把“这张图是否用固定人物卡”带给 LE 承诺，承诺重调度时据此拼人物卡。
+        # 把“这张图是否用固定人物卡”带给 LE 承诺，承诺重调度时据此拼人物卡
         failure.setdefault("uses_character_card", bool(
             guard.get("uses_character_card") or job.get("subject") == "livinghello"))
         if job.get("subject") in ("livinghello", "other"):
@@ -1911,7 +1945,10 @@ class ImageSettings:
             return "本轮已有一张已生成的图片等待发送；这次调用未执行，不要声称两张都完成。"
         self.refresh()
         if getattr(self.plugin, "_livinghello_detached_enabled", False) and not _execute:
-            return await self.prepare_image_job(event, prompt, use_reference)
+            try:
+                return await self.prepare_image_job(event, prompt, use_reference)
+            finally:
+                observe(event, "preflight")
         service = event.get_extra(TRACE_KEY)
         # 同步工具内部步骤关联宿主span，次数仍只在实际调用边界累计。
         parent_span = next(reversed(event.get_extra("_livinghello_tool_spans", {}).values()), None)
@@ -1970,6 +2007,14 @@ class ImageSettings:
                 return "图生图需要本次消息或引用中的图片，请用户补充图片。"
             # 上传前读来源；无效图片不计生图额度。
             reference = await self._reference_data(refs[0], values) if refs else job.pop("reference", None)
+            chain = event.get_extra(cont.KEY)
+            if chain and not use_reference and chain["generation_mode"] == "image_to_image":
+                reference = self.parent_reference(event, chain)
+                if not reference:
+                    if chain["reference_required"]:
+                        terminal_reason = "reference_missing"
+                        return "缺少必须保留的原图，未请求生图。"
+                    chain["generation_mode"] = "text_missing_asset"
             async with self.lock:
                 if self.blocked(event) or self.values != values or not self.values["enabled"]:
                     terminal_status, terminal_reason = "cancelled", "reply_or_config_changed"
@@ -2049,7 +2094,7 @@ class ImageSettings:
                         self.mark(request_id, "cancelled", only_reserved=True)
                         self._inflight_images.discard(request_id)
                         return "回复或生图配置已变化，未请求生图。"
-                    if feedback and (not effective_prompt or effective_prompt == original):
+                    if feedback and (not effective_prompt or effective_prompt in (original, feedback["change"], feedback["user_text"])):
                         terminal_reason = "feedback_draft_unavailable"
                         self.mark(request_id, "cancelled", only_reserved=True)
                         self._inflight_images.discard(request_id)
@@ -2066,6 +2111,9 @@ class ImageSettings:
                                          promise_id=event.get_extra("_livinghello_requested_promise")),
                               "generating")
             self.image_progress(event, request_id=request_id, upstream_requested=True)
+            if chain:
+                event.set_extra("_livinghello_chain_authorize", _authorize)
+                event.set_extra("_livinghello_chain_reservation", request_id)
             image, revised = await self._request_with_retry(
                 values, connection, effective_prompt, reference)
             self.image_progress(event, generated=True, path=str(image))
@@ -2113,7 +2161,7 @@ class ImageSettings:
                 "uses_character_card": effective["uses_character_card"],
                 "feedback_model": model_scope,
             })
-            if feedback and correction:
+            if feedback and feedback.get("learn", True) and correction:
                 try:
                     self.feedback.link(
                         feedback["key"], request_id, correction,
@@ -2362,6 +2410,24 @@ class ImageSettings:
             except Exception as exc:
                 event = IMAGE_EVENT.get()
                 reason = getattr(exc, "kind", None) or type(exc).__name__
+                chain = event.get_extra(cont.KEY) if event else None
+                if chain:
+                    if describe_failure(exc, requested=True)[0] in {"result_unknown", "delivery_unknown"}:
+                        raise
+                    if (reference and not chain["reference_required"] and attempt < attempts
+                            and cont.unsupported(exc, values["protocol"])):
+                        authorize = event.get_extra("_livinghello_chain_authorize")
+                        self.refresh()
+                        if ((authorize and not await authorize()) or self.blocked(event)
+                                or self.drain_requested() or self.values != values
+                                or not self.renew_reservation(event.get_extra("_livinghello_chain_reservation"))):
+                            raise
+                        reference = None
+                        chain["generation_mode"] = "text_unsupported"
+                        retries += 1
+                        self._record_retry(event, revised=False, retried=retries)
+                        emit(event, "image_retry", "retry", attempt=attempt + 1, reason="image_input_unsupported")
+                        continue
                 # LE 的延迟图片有持久执行阶段：未知结果不在内部重发；
                 # 但超时是明确的本地等待失败，允许按配置继续重试。
                 if (event and event.get_extra("livingemotion:promise_id")
@@ -2595,6 +2661,7 @@ class ImageSettings:
                 service = event.get_extra(TRACE_KEY)
                 if service:
                     service.increment(event, "image_api_calls")
+                observe(event, "api_start")
                 emit(event, "image_api", "running", calls=1, model=model)
             async with session.post(base + endpoint, headers=headers, allow_redirects=False, **body) as response:
                 if response.status not in {200, 201}:
@@ -2609,6 +2676,7 @@ class ImageSettings:
                         "[LivingHello] 生图接口 HTTP %s reason=%s code=%s type=%s",
                         response.status, failure.kind, failure.code or "-", failure.error_type or "-")
                     if event:
+                        observe(event, "api_failed")
                         emit(event, "image_api", "failed", calls=1, reason=failure.kind,
                              code=failure.code, error_type=failure.error_type)
                     raise failure
@@ -2631,10 +2699,12 @@ class ImageSettings:
                 "[LivingHello] 生图响应 HTTP %s reason=%s code=%s type=%s",
                 response.status, kind, code or "-", error_type or "-")
             if event:
+                observe(event, "api_failed")
                 emit(event, "image_api", "failed", calls=1, reason=kind,
                      code=code, error_type=error_type)
             raise
         if event:
+            observe(event, "api_success")
             emit(event, "image_api", "success", calls=1, ms=round((time.monotonic()-started)*1000, 2))
         data, mime = (await self._download(image_value, values["timeout_seconds"])
                       if image_value.startswith(("https://", "http://")) else self._image_bytes(image_value))

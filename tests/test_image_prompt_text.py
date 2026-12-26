@@ -74,7 +74,7 @@ class ImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
             self.event, key, "output prompt", {"description": "窗边的猫"},
             authorize=self.allow, read_legacy=self.old)
 
-    async def test_legacy_order_and_cap_are_migrated_once(self):
+    async def test_legacy_order_migrated_without_cap(self):
         self.old_config()
         self.assertEqual(self.settings.values["prompt_text_provider_id"], LEGACY)
         self.assertTrue(self.settings.read()["prompt_text_usage"]["migration_pending"])
@@ -90,10 +90,20 @@ class ImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.complete("fourth"), "fallback")
         self.old.assert_called_once()
         self.context.get_current_chat_provider_id.assert_not_awaited()
-        self.assertEqual(self.settings.read()["prompt_text_usage"]["limit"], 4)
+        self.assertNotIn("limit", self.settings.read()["prompt_text_usage"])
+        self.assertEqual(await self.complete("fifth"), "fallback")
         self.assertEqual(self.settings.used(), 0)
-        with self.assertRaisesRegex(PromptTextUnavailable, "prompt_text_quota_exhausted"):
-            await self.complete("fifth")
+
+    async def test_legacy_zero_and_above_fifty(self):
+        self.settings.path.write_text(json.dumps(dict(DEFAULTS, prompt_text_daily_limit=0)), encoding="utf8")
+        self.settings = ImageSettings(self.plugin)
+        self.assertNotIn("prompt_text_daily_limit", self.settings.values)
+        for i in range(52):
+            self.assertEqual(await self.complete(str(i)), "session")
+        self.assertEqual(await self.complete("51"), "session")
+        self.assertEqual(self.settings.prompt_text.usage()["used"], 52)
+        self.assertEqual(self.providers["session"].reply.await_count, 52)
+        self.assertEqual(self.settings.used(), 0)
 
     async def test_legacy_empty_models_still_use_session_then_migrated_fallback(self):
         self.old_config()
@@ -159,8 +169,7 @@ class ImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("router:upstream_3", available)
         self.assertFalse({"router", "image-only"} & available)
         await self.settings.save({"expected_revision": self.settings.read()["revision"],
-                                  "values": {"prompt_text_provider_id": "router:upstream_3",
-                                             "prompt_text_daily_limit": 2}})
+                                  "values": {"prompt_text_provider_id": "router:upstream_3"}})
         self.assertEqual(await self.complete("first"), "session")
         self.old.assert_not_called()
         live = self.providers["session"]
@@ -182,11 +191,8 @@ class ImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(NativeReplyError):
                 await self.settings.save({"expected_revision": self.settings.read()["revision"],
                                           "values": {"prompt_text_daily_limit": value}})
-        await self.settings.save({"expected_revision": self.settings.read()["revision"],
-                                  "values": {"prompt_text_daily_limit": 0}})
-        with self.assertRaisesRegex(PromptTextUnavailable, "prompt_text_quota_exhausted"):
-            await self.complete("second")
-        self.assertEqual(await self.complete("first"), "session")  # lowering the cap keeps completed work
+        self.assertEqual(await self.complete("second"), "session")
+        self.assertEqual(await self.complete("first"), "session")
 
     def test_default_output_budget_fits_reasoning_tokens(self):
         # 推理模型的思考 token 也占 max_tokens；500 会把改词正文截断成空/残句。
@@ -263,7 +269,6 @@ class ImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.providers["session"].reply.await_count, 1)
 
     async def test_timeout_and_simultaneous_call_do_not_duplicate_or_reset_quota(self):
-        self.settings.values["prompt_text_daily_limit"] = 1
         started = asyncio.Event()
         release = asyncio.Event()
 
@@ -277,8 +282,6 @@ class ImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
         await started.wait()
         with self.assertRaisesRegex(PromptTextUnavailable, "prompt_text_result_unknown"):
             await self.complete("first")
-        with self.assertRaisesRegex(PromptTextUnavailable, "prompt_text_quota_exhausted"):
-            await self.complete("second")
         release.set()
         with self.assertRaisesRegex(PromptTextUnavailable, "prompt_text_result_unknown"):
             await work

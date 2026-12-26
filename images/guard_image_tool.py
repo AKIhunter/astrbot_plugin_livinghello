@@ -32,7 +32,8 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
             "feedback_action": {"type": "string", "enum": ["record", "redraw", "confirm"],
                                 "description": "record 只记缺陷；redraw 用户明确要修正后再画；confirm 用户明确说修好了。"},
             "feedback_image_id": {"type": "string", "description": "已发图片的回执ID。能确认对应图片时填写；不要猜。"},
-            "use_reference": {"type": "boolean", "description": "true使用本次输入图片做图生图；false文生图"},
+            "use_reference": {"type": "boolean", "description": "true使用本轮用户输入图片；false时沿用上图的请求自动引用上次成图"},
+            "require_previous_image": {"type": "boolean", "description": "必须严格依赖上张原图时设为true，不允许文生图替代。"},
             "promise_id": {"type": "string", "description": (
                 "本轮兑现当前会话已经接受、尚未执行的图片事项时填写原ID。"
                 "发送成功才完成该项；暂停项须先按followup_id规则恢复，不绕过未知结果。")},
@@ -62,7 +63,16 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
                 return "缺少当前会话，不能生图或发送图片。"
         if not callable(getattr(node, "get_sender_id", None)) or self.service is None:
             return "缺少当前会话或生图能力。"
+        if (not self.feedback_only and kwargs.get("feedback_action") not in ("record", "confirm")
+                and kwargs.get("followup_id") is None and not node.get_extra("cron_job")):
+            from .execution_audit import observe
+            observe(node, "tool")
         subject = kwargs.get("subject")
+        strict = kwargs.get("require_previous_image", False)
+        if type(strict) is not bool or (strict and (kwargs.get("use_reference") or kwargs.get("promise_id")
+                or kwargs.get("followup_id") or node.get_extra("cron_job")
+                or (subject != "previous" and kwargs.get("feedback_action") != "redraw"))):
+            return "请确认要保留的上一张图片，本次未生图。"
         if "subject" in kwargs and (not isinstance(subject, str) or subject not in IMAGE_SUBJECTS):
             return "生图主体无效，本次未生图。"
         if self.feedback_only and kwargs.get("feedback_action") not in ("record", "confirm"):
@@ -74,7 +84,7 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
                 return "图片反馈参数不匹配，本次未生图。"
             return await self.service.apply_feedback(
                 node, kwargs["feedback_action"], kwargs.get("feedback_image_id"),
-                kwargs.get("prompt"), subject)
+                kwargs.get("prompt"), subject, strict=strict)
         pid = kwargs.get("promise_id")
         if pid is not None:
             if (not isinstance(pid, str) or not 1 <= len(pid) <= 128
@@ -97,12 +107,18 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
             if receipt and receipt.get("status") == "resumed":
                 return "已用用户调整后的画面恢复原待办，稍后由原任务交付，不要重复生图或新建承诺。"
             return "原待办没有恢复，需要明确调整画面，或先核对未知结果；不要再调用生图绕过。"
+        if subject == "previous" and not (cached or pid or node.get_extra("cron_job") or kwargs.get("use_reference")):
+            return await self.service.apply_feedback(node, "continue", None, kwargs.get("prompt"), subject, strict=strict)
         if subject == "previous":
             subject = self.service.previous_image_subject(node)
             if subject is None:
                 return "没能确认上一张的主体，本次未生图。若用户是在让你自己出镜（你/宝贝/你穿什么），请改用 subject=livinghello 重新调用一次；其他情况自然确认要画谁，不要承诺。"
         if cached and cached.get("subject") != subject:
             return "本轮已有一张图片决定；新主体未执行，不要声称已完成。"
+        if not cached and not node.get_extra("_livinghello_pending_image"):
+            from .continuation import KEY
+            node.set_extra(KEY, None)
+            node.set_extra("_livinghello_image_feedback", None)
         node.set_extra("_livinghello_requested_promise", pid)
         node.set_extra(IMAGE_SUBJECT, subject)
         if node.get_extra("cron_job"):
