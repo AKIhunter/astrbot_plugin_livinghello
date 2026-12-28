@@ -4,12 +4,15 @@ import time
 import unittest
 from types import SimpleNamespace
 
+from astrbot.api.event import ResultContentType
 from astrbot.api.message_components import At, Plain
 from astrbot.core.platform.message_type import MessageType
 
 from gate.guard_message_policy import MessagePolicy
 from input.guard_fragments import FragmentWait
 from main import Main
+from test_gate import gate_config, plugin as gate_plugin
+from test_reply_delivery import Event
 from test_watermark import TurnEvent, plugin
 
 
@@ -186,6 +189,64 @@ class FragmentSceneBatchTest(unittest.TestCase):
 
 
 class SceneSendQueueTest(unittest.IsolatedAsyncioTestCase):
+    async def test_streaming_finish_keeps_decoration_without_waiting_for_send_lock(self):
+        instance = gate_plugin(gate_config())
+        owner = Event(mid="sending")
+        self.assertTrue(await instance._acquire_scene_send_lock(owner))
+
+        finished = Event(mid="streaming")
+        finished.set_extra("_livinghello_fragment_judged", True)
+        finished.result.result_content_type = ResultContentType.STREAMING_FINISH
+        await asyncio.wait_for(instance.recheck_before_send(finished), 0.5)
+
+        self.assertTrue(finished.result.chain)
+        self.assertTrue(finished.get_extra("_livinghello_sent_has_content"))
+        self.assertIsNone(finished.get_extra("_livinghello_scene_send_lock"))
+        self.assertTrue(instance._scene_send_locks[owner.get_group_id()].locked())
+        await instance.release_scene_send_lock(owner)
+
+    async def test_pipeline_exit_releases_lock_after_send_failure_or_cancellation(self):
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                instance = plugin({"watermark_scope": "all"})
+                owner, waiter = Event(mid="owner"), Event(mid="waiter")
+                sending, fail = asyncio.Event(), asyncio.Event()
+
+                async def send():
+                    self.assertTrue(await instance._acquire_scene_send_lock(owner))
+                    sending.set()
+                    await fail.wait()
+                    raise OSError("发送失败")
+
+                task = asyncio.create_task(send())
+                await asyncio.wait_for(sending.wait(), 0.5)
+                queued = asyncio.create_task(instance._acquire_scene_send_lock(waiter))
+                await asyncio.sleep(0)
+                self.assertFalse(queued.done())
+                if cancel:
+                    task.cancel()
+                else:
+                    fail.set()
+                with self.assertRaises(asyncio.CancelledError if cancel else OSError):
+                    await task
+                self.assertTrue(await asyncio.wait_for(queued, 0.5))
+                self.assertIsNone(owner.get_extra("_livinghello_scene_send_lock"))
+
+    async def test_cancelled_waiter_leaves_owner_lock_held_and_stops_event(self):
+        instance = plugin({"watermark_scope": "all"})
+        owner, waiter = Event(mid="owner"), Event(mid="waiter")
+        self.assertTrue(await instance._acquire_scene_send_lock(owner))
+        queued = asyncio.create_task(instance._acquire_scene_send_lock(waiter))
+        await asyncio.sleep(0)
+        queued.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await queued
+        self.assertTrue(waiter.stopped)
+        self.assertFalse(waiter.result.chain)
+        self.assertIsNone(waiter.get_extra("_livinghello_scene_send_lock"))
+        self.assertTrue(instance._scene_send_locks[owner.get_group_id()].locked())
+        await instance.release_scene_send_lock(owner)
+
     async def test_multi_user_same_scene_sends_are_serialized(self):
         instance = plugin({"watermark_scope": "all"})
         first = TurnEvent(text="一号", private=False, origin="group:g1")
