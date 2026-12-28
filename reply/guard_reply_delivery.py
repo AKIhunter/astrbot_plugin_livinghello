@@ -22,12 +22,12 @@ except ImportError:
     from event_compat import set_extra as set_compat_extra
 try:
     from ..observability.guard_request_trace import emit, TRACE_KEY
-    from .guard_reply_health import KEY as HEALTH_KEY, send_accepted
+    from .guard_reply_health import KEY as HEALTH_KEY, send_accepted, substantive
     from .guard_reply_merge import remove_tool_step_texts
     from .guard_turn_output import LOCAL_REPLY, reply_body
 except ImportError:
     from observability.guard_request_trace import emit, TRACE_KEY
-    from reply.guard_reply_health import KEY as HEALTH_KEY, send_accepted
+    from reply.guard_reply_health import KEY as HEALTH_KEY, send_accepted, substantive
     from reply.guard_reply_merge import remove_tool_step_texts
     from reply.guard_turn_output import LOCAL_REPLY, reply_body
 try:
@@ -93,9 +93,10 @@ class ReplyDelivery:
     TTL = 3600.0
     CAPACITY = 4096
 
-    def __init__(self, config, logger):
+    def __init__(self, config, logger, *, on_stream_sent=None):
         self.config = config
         self.logger = logger
+        self.on_stream_sent = on_stream_sent
         # key=(完整会话, 平台原消息ID)，notice中的随机事件ID不能用于取消。
         self.records = OrderedDict()
         # 容量清理仅清理索引；仍被事件持有的记录继续接收撤回，不漏取消。
@@ -395,7 +396,7 @@ class ReplyDelivery:
         # 事件局部锁也挡住同一回复的并行发送，不产生全局群聊锁。
         lock = asyncio.Lock()
 
-        async def wrapped(message, *args, **kwargs):
+        async def wrapped(message, *args, _buffered_stream_packet=False, **kwargs):
             task = asyncio.current_task()
             self.tasks.add(task)
             try:
@@ -506,6 +507,8 @@ class ReplyDelivery:
                            for c in chain):
                         plan["header_sent"] = True
                     await self.note_sent(event, chain)
+                    if _buffered_stream_packet and self.on_stream_sent and substantive(chain):
+                        self.on_stream_sent(event)
                     plan["body_sent"] = True
                     return sent
             finally:
@@ -587,7 +590,7 @@ class ReplyDelivery:
                     segments = getattr(self, "segments", None)
                     packets = segments.stream_packets(event, full) if segments else [full]
                     for packet in packets:
-                        await wrapped(packet)
+                        await wrapped(packet, _buffered_stream_packet=True)
                 finally:
                     self.tasks.discard(task)
             event.send_streaming = buffered_stream
