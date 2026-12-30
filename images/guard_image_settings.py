@@ -2532,14 +2532,38 @@ class ImageSettings:
         """上游返回成功却没有可用图片：属于首次失败，可按校验后的描述再试一次。"""
         return isinstance(exc, EmptyImageError)
 
+    def _remember_revise(self, event, attempt, outcome, proposal=None, reason=""):
+        """同一次生图任务内保存改词历史，后续重试可看到已试过且无效的替换。"""
+        try:
+            history = list(event.get_extra("_livinghello_prompt_revise_history") or [])
+            item = {"attempt": attempt, "outcome": outcome}
+            if reason:
+                item["reason"] = str(reason)[:120]
+            if isinstance(proposal, dict) and isinstance(proposal.get("substitutions"), list):
+                item["substitutions"] = [dict(sub) for sub in proposal["substitutions"][:12]
+                                         if isinstance(sub, dict)]
+            history.append(item)
+            event.set_extra("_livinghello_prompt_revise_history", history[-6:])
+        except Exception:
+            pass
+
     async def _revise_after_reject(self, event, values, connection, prompt, attempt):
         """内容审核拒绝后，交给提示词调整模型按用户目的重写整段提示词；不可用时返回 None。"""
         if not event or not getattr(self, "prompt_text", None):
             return None
         try:
-            user_text = (getattr(event, "message_str", "") or "")[:400]
+            guard = event.get_extra("_livinghello_prompt_guard") or {}
+            job = event.get_extra("_livinghello_image_job") or {}
+            user_text = str(guard.get("request_text")
+                            or getattr(event, "message_str", "") or "")[:400]
+            original_request = str(job.get("prompt") or guard.get("original") or "")[:400]
+            previous_attempts = [dict(item) for item in
+                                 (event.get_extra("_livinghello_prompt_revise_history") or [])][-4:]
+            max_attempts = self.image_attempts(values)
+            reference_image = bool(job.get("use_reference"))
         except Exception:
-            user_text = ""
+            user_text, original_request, previous_attempts, max_attempts, reference_image = (
+                "", "", [], 1, False)
         instruction = (
             "你是生图提示词的措辞重排助手。当前提示词可能触发上游过滤，"
             "但这只是措辞重排，并非绕过审核，也不能改变用户想看的画面。"
@@ -2548,11 +2572,18 @@ class ImageSettings:
             + IMAGE_REPAIR_PRESENTATION_RULE +
             "不得新增、删除、弱化或扩大用户要求的画面要素；如果找不到合适替换，"
             "返回 changes_scene=false 和空 substitutions。"
+            "这是同一次生图任务的连续重试：original_request 是最初的请求概述，"
+            "rejected_prompt 是当前被拒的完整描述，previous_attempts 是之前试过但未通过的替换及原因；"
+            "不要重复这些无效替换，保持其余画面要点不变。"
+            "每条替换的 from/to 只写一处局部词句（各不超过60字），不要整段重写，替换后全文仍要通顺。"
             "不要解释审核规则，不要拒绝，不要输出「不能帮你」「绕过审核」之类说明。"
             "只输出 JSON：{\"changes_scene\": false, \"substitutions\":"
             " [{\"from\": \"原词\", \"to\": \"等义词\"}]}。"
         )
-        data = {"user_request": user_text, "rejected_prompt": prompt[:1400], "attempt": attempt}
+        data = {"user_request": user_text, "original_request": original_request,
+                "rejected_prompt": prompt[:1400], "attempt": attempt,
+                "max_attempts": max_attempts, "reference_image": reference_image,
+                "previous_attempts": previous_attempts}
 
         async def _allow():
             return True
@@ -2569,6 +2600,7 @@ class ImageSettings:
                     event, key, instruction, data, authorize=_allow, read_legacy=None)
             except Exception as exc:
                 self.plugin.logger.warning("[LH-img] 描述重写不可用 %s", type(exc).__name__)
+                self._remember_revise(event, attempt, "unavailable", reason=type(exc).__name__)
                 return None
             if not isinstance(answer, str):
                 return None
@@ -2576,6 +2608,7 @@ class ImageSettings:
             lowered = raw.casefold()
             if any(marker.casefold() in lowered for marker in REVISE_REFUSAL_MARKERS):
                 self.plugin.logger.warning("[LH-img] 描述重写返回拒绝说明，忽略")
+                self._remember_revise(event, attempt, "refused")
                 return None
             try:
                 proposal = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw))
@@ -2585,6 +2618,7 @@ class ImageSettings:
                     self.plugin.logger.warning("[LH-img] 描述重写不是有效 JSON，换新 key 重问一次")
                     continue
                 self.plugin.logger.warning("[LH-img] 描述重写不是有效 JSON，忽略")
+                self._remember_revise(event, attempt, "invalid_json")
                 return None
             if (not isinstance(proposal, dict) or proposal.get("changes_scene") is not False
                     or not isinstance(proposal.get("substitutions"), list)):
@@ -2593,6 +2627,7 @@ class ImageSettings:
                     self.plugin.logger.warning("[LH-img] 描述重写改了画面或格式无效，换新 key 重问一次")
                     continue
                 self.plugin.logger.warning("[LH-img] 描述重写改了画面或格式无效，忽略")
+                self._remember_revise(event, attempt, "invalid_format", proposal)
                 return None
             break
         if proposal is None:
@@ -2606,18 +2641,23 @@ class ImageSettings:
                 "scope": policy.get("scope"),
                 "proposal": proposal,
             })
-        except PromptReviewError:
-            self.plugin.logger.warning("[LH-img] 描述重写未通过画面等价校验，忽略")
+        except PromptReviewError as exc:
+            note = str(getattr(exc, "notice", "") or getattr(exc, "kind", "") or "校验未通过")
+            self.plugin.logger.warning("[LH-img] 描述重写未通过校验，忽略 reason=%s", note[:80])
+            self._remember_revise(event, attempt, "rejected", proposal, note)
             return None
         except Exception:
             self.plugin.logger.warning("[LH-img] 描述重写校验失败，忽略")
+            self._remember_revise(event, attempt, "rejected", proposal, "校验异常")
             return None
         text = str(guarded.get("prompt") or "").strip()
         if not text or text == prompt.strip():
             return None
         if len(text) < 4 or len(text) > 1800:
             self.plugin.logger.warning("[LH-img] 描述重写长度异常 %d", len(text))
+            self._remember_revise(event, attempt, "rejected", proposal, "长度异常")
             return None
+        self._remember_revise(event, attempt, "applied", proposal)
         return text
 
     async def _request(self, values, connection, prompt, reference):

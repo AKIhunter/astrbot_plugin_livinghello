@@ -65,12 +65,12 @@ SCENE_WORDS = re.compile(
 # 英文方向仍由 LYING_DIRECTION 归一；这里只补中文常见说法。
 PROTECTED_SCENE = re.compile(
     r"仰躺|仰面躺|侧躺|平躺|趴着|趴|坐着|坐|站着|站|跪|"
-    r"双腿|一条腿|两条腿|腿分开|腿屈起|腿并拢|腿伸直|腿交叉|"
+    r"双腿|两条腿|两腿|一条腿|腿分开|腿屈起|腿并拢|腿伸直|腿交叉|"
     r"分开|并拢|屈起|伸直|交叉|"
     r"手按|手放|手撑|手搭|按在|放在|搭在|揉|抚摸|"
     r"胸口|胸前|胸部|挤压|曲线|贴着|"
     r"肩带|滑落|衣着完整|不露|露出|露|透|遮挡|整齐|"
-    r"双膝|膝盖|膝|四肢|张开|"
+    r"双膝盖|两膝盖|双膝|两膝|膝盖|膝|四肢|张开|"
     r"近景|特写|半身|全身|构图|仰拍|俯拍|平视|"
     r"岁|成年|未成年|儿童")
 COLOR_CONTEXT = re.compile(
@@ -123,6 +123,13 @@ def scene_signature(text):
             "搭在": "手放",
             "抚摸": "揉",
             "露出": "露",
+            "双膝盖": "膝",
+            "两膝盖": "膝",
+            "双膝": "膝",
+            "两膝": "膝",
+            "膝盖": "膝",
+            "两条腿": "双腿",
+            "两腿": "双腿",
         }
         return zh_norm.get(word, word)
 
@@ -489,7 +496,7 @@ class ImagePromptMapping:
         for pair in pairs:
             if (not isinstance(pair, dict) or set(pair) != {"from", "to"}
                     or any(not isinstance(pair[k], str) or not 1 <= len(pair[k].strip()) <= 60
-                           or re.search(r"[\n\r,.;，。；<>]", pair[k]) for k in ("from", "to"))
+                           or re.search(r"[\n\r<>]", pair[k]) for k in ("from", "to"))
                     or pair["from"] == pair["to"] or pair["from"].casefold() in seen
                     or not token_pattern(pair["from"]).search(prompt)):
                 return {**base, "status": "review", "notice": REVIEW_NOTICE}

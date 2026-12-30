@@ -36,6 +36,8 @@ REPAIR_INSTRUCTION = (
     "只有描述里明确出现湿/水珠/水汽/热气/白雾且用户未指定颜色时，才写成白色连裤丝袜。"
     + IMAGE_REPAIR_PRESENTATION_RULE +
     "不得增删或弱化用户明确要求的画面要素；如果找不到合适替换，返回空列表。"
+    "这是同一张图的连续重试：previous_proposals 是之前已试过但未通过的替换及原因，"
+    "不要重复这些无效替换，保持其余画面要点不变。"
     '只输出 JSON：{"changes_scene":false,"substitutions":[{"from":"原词","to":"等义词"}]}。'
 )
 DRAFT_INSTRUCTION = (
@@ -103,7 +105,8 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
     state = {k: resume[k] for k in (
         "kind", "reason", "reason_code", "notice", "request_id", "prompt", "original_prompt",
         "attempted_prompt", "prompt_repair", "use_reference", "prompt_retry_count",
-        "adjustment_round", "adjustment_asked", "rejected_prompts", "uses_character_card") if k in resume}
+        "adjustment_round", "adjustment_asked", "rejected_prompts", "uses_character_card",
+        "repair_history") if k in resume}
     if "uses_character_card" not in state:
         state["uses_character_card"] = bool(
             resume.get("uses_character_card")
@@ -115,11 +118,12 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
     if state.get("kind") == "adjusted_request":
         count = 0
         state["prompt_retry_count"] = 0
+        state.pop("repair_history", None)
     elif state.get("kind") in REPAIRABLE:
         # 从失败交接/上一轮被拒接管的承诺：旧 prompt 已被审核拒绝，不能原样再发；
         # 清掉后按需求重新起稿，否则白白浪费一轮重调度。
         for _k in ("prompt", "original_prompt", "attempted_prompt",
-                   "prompt_repair", "rejected_prompts"):
+                   "prompt_repair", "rejected_prompts", "repair_history"):
             state.pop(_k, None)
         count = 0
         state["prompt_retry_count"] = 0
@@ -240,7 +244,8 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
                         {"prompt": prompt, "reason": state["kind"],
                          "user_intent": {k: intent[k] for k in ("description", "detail", "context")},
                          "tested_pairs": service.learned_pairs() if not count else [],
-                         "previous_proposal_failed": bool(count)})
+                         "previous_proposal_failed": bool(count),
+                         "previous_proposals": list(state.get("repair_history") or [])[-4:]})
                 except PromptTextUnavailable as exc:
                     if str(exc) == "prompt_text_authorization_changed" or not await allowed():
                         return result("rejected")
@@ -267,6 +272,14 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
                     proposal = None
                 repair = (service.prepare_prompt_repair(prompt, proposal, policy["scope"])
                           if isinstance(proposal, dict) else {})
+                entry = {"attempt": count,
+                         "outcome": "applied" if repair.get("status") == "ready" else "rejected",
+                         "reason": str(repair.get("notice") or
+                                       ("" if isinstance(proposal, dict) else "invalid_json"))[:120]}
+                if isinstance(proposal, dict) and isinstance(proposal.get("substitutions"), list):
+                    entry["substitutions"] = [dict(sub) for sub in proposal["substitutions"][:12]
+                                              if isinstance(sub, dict)]
+                state["repair_history"] = (list(state.get("repair_history") or []) + [entry])[-6:]
                 state.update(prompt=prompt, original_prompt=original, prompt_retry_count=count)
                 if repair.get("notice"):
                     state["notice"] = repair["notice"]

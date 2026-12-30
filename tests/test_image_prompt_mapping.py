@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from images.guard_image_prompt import ImagePromptMapping, PromptReviewError, substitutions
+from images.guard_image_prompt import (ImagePromptMapping, PromptReviewError, equivalent_scene,
+                                      substitutions)
 from images.guard_image_settings import DEFAULTS, ImageSettings
 from reply.guard_native_reply import NativeReplyError
 from test_image_generation import Event, TEST_CARD
@@ -36,6 +37,12 @@ class MappingTests(unittest.TestCase):
     def repair(self, source="blouse", target="shirt", prompt="blue blouse"):
         return self.mapping.prepare_repair(self.values, self.connection, prompt, {
             "changes_scene": False, "substitutions": [{"from": source, "to": target}]})
+
+    def test_knee_and_leg_synonyms_keep_scene_equivalent(self):
+        self.assertTrue(equivalent_scene("两膝分开不重叠", "双膝分开且不重叠"))
+        self.assertTrue(equivalent_scene("双膝分开", "膝盖分开"))
+        self.assertTrue(equivalent_scene("双腿并拢", "两腿并拢"))
+        self.assertFalse(equivalent_scene("双膝分开", "双腿分开"))
 
     def test_missing_table_uses_builtin_and_preserves_original(self):
         result = self.apply("blue neckline, garden")
@@ -425,6 +432,34 @@ class MappingGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.service.prompt_text = None
         self.assertIsNone(await self.service._revise_after_reject(
             event, self.service.values, connection, prompt, 1))
+
+    async def test_revise_passes_synonym_and_remembers_previous_attempts(self):
+        event = Event()
+        event.message_str = "拍个这个给我看看"
+        event.set_extra("_livinghello_prompt_guard", {"request_text": "拍个这个给我看看",
+            "original": "浅色地毯上W形坐着，两膝分开不重叠。"})
+        event.set_extra("_livinghello_image_job", {"prompt": "浅色地毯上W形坐着，两膝分开不重叠。",
+            "use_reference": True})
+        prompt = "浅色地毯上W形坐着，两膝分开不重叠。"
+        connection = self.service.connection(self.service.values)
+        bad = json.dumps({"changes_scene": False, "substitutions": [
+            {"from": "两膝分开不重叠", "to": "双腿分开"}]}, ensure_ascii=False)
+        good = json.dumps({"changes_scene": False, "substitutions": [
+            {"from": "两膝分开不重叠", "to": "双膝分开且不重叠"}]}, ensure_ascii=False)
+        complete = AsyncMock(side_effect=[bad, good])
+        self.service.prompt_text.complete = complete
+        self.assertIsNone(await self.service._revise_after_reject(
+            event, self.service.values, connection, prompt, 2))
+        result = await self.service._revise_after_reject(
+            event, self.service.values, connection, prompt, 3)
+        self.assertEqual(result, "浅色地毯上W形坐着，双膝分开且不重叠。")
+        data = complete.await_args.args[3]
+        self.assertEqual(data["original_request"], "浅色地毯上W形坐着，两膝分开不重叠。")
+        self.assertTrue(data["reference_image"])
+        self.assertEqual(data["max_attempts"], 3)
+        self.assertEqual(data["previous_attempts"][0]["outcome"], "rejected")
+        self.assertEqual(data["previous_attempts"][0]["substitutions"][0]["to"], "双腿分开")
+        self.assertIn("previous_attempts", complete.await_args.args[2])
 
     async def test_retry_config_has_same_save_and_load_limits(self):
         for value in (-1, 11, True, 1.5):

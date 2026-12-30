@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.45-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.46-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -118,6 +118,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.46** fixes prompt rewrites being wrongly rejected by scene-point or format checks (phrase replacements may contain punctuation; knee and leg synonyms are normalized) and gives every rewrite the original request, reference-image flag, remaining attempts and prior failed proposals instead of starting from scratch. See the [changelog](CHANGELOG.md).
 
 **2.11.45** restores saved image call order and tool description text, removes the daily prompt-model call cap (usage is still counted), lets you edit the latest delivered image directly, keeps the original reference chain when a promised image is rescheduled, advances an already prepared image on an empty reply without double-starting, and adds a redacted image execution audit log. See the [changelog](CHANGELOG.md).
 

@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.45-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.46-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -134,6 +134,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.46** 修复改词被画面要点/格式校验误拒导致不再重试的问题：允许含标点的局部短语替换，统一「双膝/两膝/膝盖」「双腿/两腿」同义要点；改词请求会带上原始请求、参考图标记、剩余次数和之前失败的替换记录，避免每次重写都从零开始。详见[更新日志](CHANGELOG.md)。
 
 **2.11.45** 恢复「生图调用顺序」「生图工具说明」按已保存文字生效；取消提示词模型每日调用上限（只统计次数）；可直接对最近一张已送达图继续修改，承诺图重排沿用原参考图链；空正文回合自动推进已准备好的生图且不重复启动；生图执行新增脱敏审计日志。详见[更新日志](CHANGELOG.md)。
 
