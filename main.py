@@ -825,7 +825,7 @@ class Main(Star):
         """Read back an already confirmed send; never claim or submit an image."""
         return self._image_generation().promise_image_receipt(event, artifact)
 
-    async def generate_deferred_image(self, event, prompt, *, authorize=None):
+    async def generate_deferred_image(self, event, prompt, *, authorize=None, reference=None):
         """只生成并交出待发图片，不触发普通回复的 after-sent 补图。
 
         调用方必须持久化生成/发送阶段；失败或未知不能自动重新收费。
@@ -846,11 +846,17 @@ class Main(Star):
         # 同一事件复用时不能把上一尝试的失败原因当作本次权限拒绝。
         event.set_extra("_livinghello_image_failure", None)
         event.set_extra("_livinghello_deferred_preflight", None)
-        if authorize is None:
-            await service.generate(event, prompt, use_reference=False, _execute=True)
-        else:
-            await service.generate(event, prompt, use_reference=False, _execute=True,
-                                   _authorize=authorize)
+        if reference is not None:
+            # 参考图请求经 LE 重排后事件里没有原图组件，由承诺流程恢复后传入。
+            event.set_extra("_livinghello_promise_reference", reference)
+        try:
+            if authorize is None:
+                await service.generate(event, prompt, use_reference=False, _execute=True)
+            else:
+                await service.generate(event, prompt, use_reference=False, _execute=True,
+                                       _authorize=authorize)
+        finally:
+            event.set_extra("_livinghello_promise_reference", None)
         pending = event.get_extra("_livinghello_pending_image")
         event.set_extra("_livinghello_pending_image", None)
         if not isinstance(pending, dict) or not pending.get("path"):

@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.46-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.47-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -118,6 +118,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.47** keeps context across rounds when LE reschedules a reference-image request: the uploaded reference image is saved per task and restored on later rounds, and the last rejected prompt, rejected fingerprints and rewrite history survive so the rewrite model keeps seeing what was already tried; the reference flag is no longer turned into plain text-to-image. See the [changelog](CHANGELOG.md).
 
 **2.11.46** fixes prompt rewrites being wrongly rejected by scene-point or format checks (phrase replacements may contain punctuation; knee and leg synonyms are normalized) and gives every rewrite the original request, reference-image flag, remaining attempts and prior failed proposals instead of starting from scratch. See the [changelog](CHANGELOG.md).
 

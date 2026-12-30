@@ -17,6 +17,7 @@ from images.guard_image_failure import ImageRequestError
 from images.guard_image_settings import (DEFAULTS, MAX_PROMPT_CHARS,
                                          ImageQuotaError, ImageSettings, MAX_IMAGE_BYTES)
 from images.guard_promise_image import REPAIR_INSTRUCTION
+from images.guard_image_prompt import prompt_fingerprint
 from images.guard_image_text import PromptTextUnavailable
 from reply.guard_native_reply import NativeReplyError
 
@@ -263,6 +264,126 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
             self.promise_event(), model, retry_budget=2, resume=resume)
         self.assertEqual(outcome["status"], "generated")
         self.assertEqual(outcome["artifact"]["prompt_retry_count"], 1)
+
+    async def test_promise_resume_continues_with_prior_rewrite_context(self):
+        # LE 重排/失败交接的恢复态不清空上下文：不重新起稿，继续从最后被拒描述改词，
+        # 改词模型能看到上一轮已试过的替换记录。
+        from images.guard_image_settings import IMAGE_EVENT
+        sent = []
+
+        async def request(*_):
+            sent.append(IMAGE_EVENT.get().get_extra("_livinghello_prompt_guard")["prompt"])
+            if len(sent) == 1:
+                raise ImageRequestError(451, "content_rejected")
+            return self.output, ""
+
+        self.service._request.side_effect = request
+        model = AsyncMock(side_effect=[
+            '{"changes_scene":false,"substitutions":[{"from":"blouse","to":"shirt"}]}',
+            '{"changes_scene":false,"substitutions":[{"from":"shirt","to":"top"}]}',
+        ])
+        prior = [{"attempt": 3, "outcome": "rejected", "reason": "画面要点不一致",
+                  "substitutions": [{"from": "cat", "to": "kitty"}]}]
+        resume = {"kind": "content_rejected", "prompt": "cat in a blue blouse",
+                  "attempted_prompt": "cat in a blue blouse",
+                  "original_prompt": "cat in a blue blouse", "use_reference": False,
+                  "prompt_retry_count": 5, "adjustment_round": 1,
+                  "rejected_prompts": [prompt_fingerprint("cat in a blue blouse")],
+                  "repair_history": prior}
+        outcome = await self.generate_promise(
+            self.promise_event(), model, retry_budget=2, resume=resume)
+        self.assertEqual(outcome["status"], "generated")
+        self.assertEqual([call.args[0] for call in model.await_args_list], ["repair", "repair"])
+        first = model.await_args_list[0].args[2]
+        self.assertEqual(first["previous_proposals"], prior)
+        second = model.await_args_list[1].args[2]
+        self.assertEqual(len(second["previous_proposals"]), 2)
+        self.assertEqual(second["previous_proposals"][0]["substitutions"][0]["to"], "kitty")
+        self.assertEqual(second["previous_proposals"][1]["substitutions"][0]["to"], "shirt")
+        self.assertEqual(sent, ["cat in a blue shirt", "cat in a blue top"])
+        self.assertEqual(outcome["artifact"]["prompt_retry_count"], 2)
+
+    async def test_promise_reference_resume_restores_asset_and_keeps_context(self):
+        key = "a" * 32
+        png = b"\x89PNG\r\n\x1a\n" + b"reference"
+        self.assertEqual(self.service.save_reference_asset(key, (png, "image/png")), key)
+        self.assertEqual(self.service.load_reference_asset(key), (png, "image/png"))
+        sent = []
+
+        async def request(*_):
+            sent.append(1)
+            if len(sent) == 1:
+                raise ImageRequestError(451, "content_rejected")
+            return self.output, ""
+
+        self.service._request.side_effect = request
+        model = AsyncMock(side_effect=[
+            '{"changes_scene":false,"substitutions":[{"from":"blouse","to":"shirt"}]}',
+            '{"changes_scene":false,"substitutions":[{"from":"shirt","to":"top"}]}',
+        ])
+        prior = [{"attempt": 1, "outcome": "applied",
+                  "substitutions": [{"from": "coat", "to": "jacket"}]}]
+        resume = {"kind": "content_rejected", "prompt": "cat in a blue blouse",
+                  "attempted_prompt": "cat in a blue blouse",
+                  "original_prompt": "cat in a blue blouse", "use_reference": True,
+                  "reference_asset": key, "prompt_retry_count": 5, "adjustment_round": 1,
+                  "rejected_prompts": [prompt_fingerprint("cat in a blue blouse")],
+                  "repair_history": prior}
+        outcome = await self.generate_promise(
+            self.promise_event(), model, retry_budget=2, resume=resume)
+        self.assertEqual(outcome["status"], "generated")
+        self.assertEqual([call.args[0] for call in model.await_args_list], ["repair", "repair"])
+        for call in self.service._request.await_args_list:
+            self.assertEqual(call.args[3], (png, "image/png"))
+        self.assertIsNone(self.service.load_reference_asset(key))
+
+    async def test_promise_reference_exhausted_keeps_flag_asset_and_history(self):
+        key = "b" * 32
+        png = b"\x89PNG\r\n\x1a\n" + b"reference"
+        self.assertEqual(self.service.save_reference_asset(key, (png, "image/png")), key)
+        self.service._request.side_effect = ImageRequestError(451, "content_rejected")
+        model = AsyncMock(return_value=(
+            '{"changes_scene":false,"substitutions":[{"from":"blouse","to":"shirt"}]}'))
+        prior = [{"attempt": 1, "outcome": "applied",
+                  "substitutions": [{"from": "coat", "to": "jacket"}]}]
+        resume = {"kind": "content_rejected", "prompt": "cat in a blue blouse",
+                  "attempted_prompt": "cat in a blue blouse",
+                  "original_prompt": "cat in a blue blouse", "use_reference": True,
+                  "reference_asset": key, "prompt_retry_count": 5, "adjustment_round": 1,
+                  "rejected_prompts": [prompt_fingerprint("cat in a blue blouse")],
+                  "repair_history": prior}
+        outcome = await self.generate_promise(
+            self.promise_event(), model, retry_budget=1, resume=resume)
+        self.assertEqual(outcome["status"], "exhausted")
+        failure = outcome["failure"]
+        self.assertTrue(failure["use_reference"])
+        self.assertEqual(failure["reference_asset"], key)
+        self.assertEqual(len(failure["repair_history"]), 2)
+        self.assertEqual(failure["repair_history"][0]["substitutions"][0]["to"], "jacket")
+        self.assertEqual(failure["repair_history"][1]["outcome"], "applied")
+        self.assertIn(prompt_fingerprint("cat in a blue shirt"), failure["rejected_prompts"])
+        self.assertEqual(self.service.load_reference_asset(key), (png, "image/png"))
+
+    async def test_promise_reference_resume_without_asset_waits(self):
+        model = AsyncMock()
+        outcome = await self.generate_promise(
+            self.promise_event(), model, resume={
+                "kind": "content_rejected", "prompt": "cat", "attempted_prompt": "cat",
+                "use_reference": True, "reference_asset": "c" * 32, "prompt_retry_count": 1})
+        self.assertEqual(outcome["status"], "waiting")
+        self.assertTrue(outcome["failure"]["use_reference"])
+        model.assert_not_awaited()
+        self.service._request.assert_not_awaited()
+
+    async def test_reference_asset_roundtrip_rejects_unsafe_keys(self):
+        key = "d" * 32
+        png = b"\x89PNG\r\n\x1a\n" + b"img"
+        self.assertEqual(self.service.save_reference_asset(key, (png, "image/png")), key)
+        self.assertEqual(self.service.load_reference_asset(key), (png, "image/png"))
+        self.assertEqual(self.service.save_reference_asset("../evil", (png, "image/png")), "")
+        self.assertIsNone(self.service.load_reference_asset("../evil"))
+        self.service.drop_reference_asset(key)
+        self.assertIsNone(self.service.load_reference_asset(key))
 
     async def test_promise_reuses_saved_draft_after_explicit_rate_limit(self):
         self.service._request.side_effect = [ImageRequestError(429, "rate_limited"), (self.output, "")]

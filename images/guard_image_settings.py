@@ -73,6 +73,8 @@ SCENE_VIEW_HINT = (
     "只有上下文明确在问方法、评价旧图或描述自己动作时，才按普通文字接话。"
 )
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
+# 用户上传的参考图只为本任务的续轮/重排保留，成功或超期即清理。
+REFERENCE_ASSET_MAX_AGE = 7 * 86400
 
 
 class ImageQuotaError(NativeReplyError):
@@ -788,7 +790,8 @@ class ImageSettings:
             "failure_class", "provider_status", "provider_code", "error_type",
             "handoff_version", "handoff_state", "handoff_attempts", "handoff_next_at",
             "handoff_promise_id", "handoff_error", "uses_character_card",
-            "effective_prompt", "feedback_model",
+            "effective_prompt", "feedback_model", "reference_asset", "repair_history",
+            "rejected_prompts",
             *PROGRESS_KEYS) if k in data}
         if chain := event.get_extra(cont.KEY):
             payload.update(chain)
@@ -842,6 +845,7 @@ class ImageSettings:
             "needs_notice", "interrupted_reason", "kind", "reason", "prompt",
             "use_reference", "source_message_id", "source_message", "promise_id",
             "upstream_requested", "generated", "path", "sending_started",
+            "reference_asset", "repair_history", "rejected_prompts",
         }
         try:
             with self._connect() as db:
@@ -1609,6 +1613,16 @@ class ImageSettings:
         failure.update(original_prompt=event.get_extra("_livinghello_image_original_prompt") or job["prompt"],
                        attempted_prompt=guard.get("prompt", job["prompt"]),
                        prompt_retry_count=int(event.get_extra("_livinghello_prompt_retry_count") or 0))
+        asset = str(event.get_extra("_livinghello_reference_asset") or "")
+        if asset:
+            failure["reference_asset"] = asset
+        history = [dict(item) for item in
+                   (event.get_extra("_livinghello_prompt_revise_history") or [])[-6:]
+                   if isinstance(item, dict)]
+        if history:
+            failure["repair_history"] = history
+        if kind == "content_rejected" and guard.get("prompt"):
+            failure["rejected_prompts"] = [prompt_fingerprint(guard["prompt"])]
         if event.get_extra(cont.KEY) and kind in {"result_unknown", "delivery_unknown"}:
             failure["failure_class"] = kind  # LE must hold, not reschedule a possible success.
         if event.get_extra(cont.KEY) and guard.get("prompt"):
@@ -2007,6 +2021,10 @@ class ImageSettings:
                 return "图生图需要本次消息或引用中的图片，请用户补充图片。"
             # 上传前读来源；无效图片不计生图额度。
             reference = await self._reference_data(refs[0], values) if refs else job.pop("reference", None)
+            if reference is None:
+                # LE 重排/续轮时事件里没有原图片组件，由承诺流程恢复暂存的参考图。
+                reference = event.get_extra("_livinghello_promise_reference")
+                event.set_extra("_livinghello_promise_reference", None)
             chain = event.get_extra(cont.KEY)
             if chain and not use_reference and chain["generation_mode"] == "image_to_image":
                 reference = self.parent_reference(event, chain)
@@ -2063,6 +2081,10 @@ class ImageSettings:
             emit(event, "image_preflight", "success")
             self._inflight_images.add(request_id)
             self.image_progress(event, request_id=request_id)
+            if use_reference and reference and not event.get_extra("_livinghello_reference_asset"):
+                asset = self.save_reference_asset(request_id, reference)
+                if asset:
+                    event.set_extra("_livinghello_reference_asset", asset)
             original = prompt.strip()
             effective_prompt = original
             correction = ""
@@ -2172,6 +2194,8 @@ class ImageSettings:
                 event.get_extra("_livinghello_pending_image")["deferred_promise_id"] = (
                     event.get_extra("livingemotion:promise_id"))
             self.save_receipt(event, event.get_extra("_livinghello_pending_image"), "generated")
+            if event.get_extra("_livinghello_reference_asset"):
+                self.drop_reference_asset(event.get_extra("_livinghello_reference_asset"))
             terminal_status, terminal_reason = "success", "image_queued"
             # count 记录回传画法的字符数，0 表示上游没给 revised_prompt。
             emit(event, "image_delivery", "queued", reason="after_reply", count=len(revised))
@@ -2328,6 +2352,69 @@ class ImageSettings:
         if not path.is_file() or path.stat().st_size > MAX_IMAGE_BYTES:
             raise NativeReplyError("当前图片文件不可用或过大")
         return self._check_image(path.read_bytes())
+
+    def _reference_asset_path(self, key):
+        if (not self.directory or not isinstance(key, str)
+                or not re.fullmatch(r"[0-9a-f]{16,64}", key)):
+            return None
+        return self.directory / "reference_images" / (key + ".img")
+
+    def save_reference_asset(self, key, reference):
+        """为同一任务的后续轮次保存用户参考图；返回可用于恢复的键，失败返回空串。"""
+        path = self._reference_asset_path(key)
+        if (not path or not isinstance(reference, (tuple, list)) or len(reference) != 2
+                or not isinstance(reference[0], (bytes, bytearray))
+                or not 0 < len(reference[0]) <= MAX_IMAGE_BYTES):
+            return ""
+        temporary = None
+        try:
+            folder = path.parent
+            folder.mkdir(mode=0o700, exist_ok=True)
+            fd, temporary = tempfile.mkstemp(prefix=".ref-", dir=folder)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(bytes(reference[0]))
+            os.replace(temporary, path)
+            temporary = None
+            for old in folder.iterdir():
+                try:
+                    if (old.is_file() and old.stat().st_mtime
+                            < time.time() - REFERENCE_ASSET_MAX_AGE):
+                        old.unlink()
+                except OSError:
+                    pass
+            return key
+        except OSError:
+            self.plugin.logger.warning("[LH-img] 参考图暂存失败")
+            return ""
+        finally:
+            if temporary:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+
+    def load_reference_asset(self, key):
+        """读取并复核暂存的参考图；只接受本插件写入的合法文件名。"""
+        path = self._reference_asset_path(key)
+        if not path or path.is_symlink() or not path.is_file():
+            return None
+        try:
+            if path.stat().st_mtime < time.time() - REFERENCE_ASSET_MAX_AGE:
+                return None
+            data = path.read_bytes()
+            if len(data) > MAX_IMAGE_BYTES:
+                return None
+            return self._check_image(data)
+        except (OSError, NativeReplyError):
+            return None
+
+    def drop_reference_asset(self, key):
+        path = self._reference_asset_path(key)
+        if path:
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
     @staticmethod
     def timed_prompt(prompt, enabled, now=None):

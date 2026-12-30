@@ -106,7 +106,7 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
         "kind", "reason", "reason_code", "notice", "request_id", "prompt", "original_prompt",
         "attempted_prompt", "prompt_repair", "use_reference", "prompt_retry_count",
         "adjustment_round", "adjustment_asked", "rejected_prompts", "uses_character_card",
-        "repair_history") if k in resume}
+        "repair_history", "reference_asset") if k in resume}
     if "uses_character_card" not in state:
         state["uses_character_card"] = bool(
             resume.get("uses_character_card")
@@ -120,15 +120,33 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
         state["prompt_retry_count"] = 0
         state.pop("repair_history", None)
     elif state.get("kind") in REPAIRABLE:
-        # 从失败交接/上一轮被拒接管的承诺：旧 prompt 已被审核拒绝，不能原样再发；
-        # 清掉后按需求重新起稿，否则白白浪费一轮重调度。
-        for _k in ("prompt", "original_prompt", "attempted_prompt",
-                   "prompt_repair", "rejected_prompts", "repair_history"):
-            state.pop(_k, None)
-        count = 0
-        state["prompt_retry_count"] = 0
-        # 旧稿已弃用：kind 改回新一轮草稿，否则循环会把它当“待改词”而跳过生图。
-        state["kind"] = "adjusted_request"
+        # 同一任务的后续轮次（失败交接、LE 自动重排、用户调整后恢复）共用一份改词上下文：
+        # 保留已试过的替换记录、被拒描述指纹与原始请求，从最后一次被拒描述继续改写；
+        # 只重置本轮尝试计数，新一轮仍有完整重试预算。
+        resumable = (str(state.get("attempted_prompt") or "").strip()
+                     or state.get("rejected_prompts") or state.get("repair_history"))
+        try:
+            repair_policy = service.prompt_policy()
+            repair_enabled = bool(repair_policy.get("enabled", True)
+                                  and int(repair_policy.get("retry_limit", 0) or 0) > 0)
+        except Exception:
+            repair_enabled = False
+        if (resumable and repair_enabled
+                and not str(state.get("reason_code") or "").startswith("prompt_text_")):
+            state["prompt"] = str(state.get("attempted_prompt") or state.get("prompt") or "").strip()
+            state.pop("attempted_prompt", None)
+            state.pop("prompt_repair", None)
+            count = 0
+            state["prompt_retry_count"] = 0
+        else:
+            # 起稿/改词模型不可用（prompt_text_*）或旧回执没有可续写的描述：按新需求重新起稿。
+            for _k in ("prompt", "original_prompt", "attempted_prompt",
+                       "prompt_repair", "rejected_prompts", "repair_history"):
+                state.pop(_k, None)
+            count = 0
+            state["prompt_retry_count"] = 0
+            # 旧稿已弃用：kind 改回新一轮草稿，否则循环会把它当“待改词”而跳过生图。
+            state["kind"] = "adjusted_request"
 
     def claim_key():
         return _digest(["promise-image", str(event.unified_msg_origin), str(event.get_sender_id()),
@@ -144,15 +162,20 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
     def draft_waiting(reason):
         return result("waiting", failure={**state, "kind": "prompt_adjustment_required",
                        "reason_code": reason, "prompt": intent["description"],
-                       "adjustment_round": round_no, "use_reference": False})
+                       "adjustment_round": round_no,
+                       "use_reference": bool(state.get("use_reference"))})
 
     policy = service.prompt_policy()
     prompt = (state.get("prompt") if state.get("prompt_repair") or state.get("kind") == "rate_limited"
               else state.get("attempted_prompt") or state.get("prompt"))
     if state.get("kind") in UNKNOWN:
         return result("unknown", failure=state)
+    restored_reference = None
     if state.get("use_reference"):
-        return result("waiting", failure=state)
+        # 参考图请求的后续轮次：恢复首次请求时暂存的用户原图；找不到才交还等待。
+        restored_reference = service.load_reference_asset(state.get("reference_asset"))
+        if not restored_reference:
+            return result("waiting", failure=state)
     from . import continuation as cont
     if state.get("request_id") and not cont.restore(service, event, state["request_id"]):
         return result("waiting", failure=state)
@@ -209,16 +232,18 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
     saved_extras = {key: event.get_extra(key) for key in (
         "_livinghello_image_original_prompt", "_livinghello_prompt_retry_count",
         "_livinghello_image_prompt_repair", "_livinghello_promise_image_owned",
-        "_livinghello_promise_rejected_prompts")}
+        "_livinghello_promise_rejected_prompts", "_livinghello_reference_asset",
+        "_livinghello_prompt_revise_history")}
 
     def waiting():
         return result("waiting", failure={**state, "prompt": prompt, "original_prompt": original,
-                                          "prompt_retry_count": count, "use_reference": False})
+                                          "prompt_retry_count": count,
+                                          "use_reference": bool(state.get("use_reference"))})
 
     def exhausted():
         return result("exhausted", failure={
             **state, "prompt": prompt, "original_prompt": original,
-            "prompt_retry_count": count, "use_reference": False,
+            "prompt_retry_count": count, "use_reference": bool(state.get("use_reference")),
             "exhausted": True})
 
     try:
@@ -306,12 +331,20 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
             event.set_extra("_livinghello_image_prompt_repair", recipe)
             event.set_extra("_livinghello_promise_image_owned", True)
             event.set_extra("_livinghello_promise_rejected_prompts", rejected)
+            event.set_extra("_livinghello_reference_asset", str(state.get("reference_asset") or ""))
+            event.set_extra("_livinghello_prompt_revise_history",
+                            list(state.get("repair_history") or [])[-6:])
             event.set_extra(IMAGE_SUBJECT,
                             "livinghello" if state.get("uses_character_card") else "other")
-            outcome = await plugin.generate_deferred_image(event, prompt, authorize=allowed)
+            deferred = {"authorize": allowed}
+            if restored_reference is not None:
+                deferred["reference"] = restored_reference
+            outcome = await plugin.generate_deferred_image(event, prompt, **deferred)
             if not isinstance(outcome, dict):
                 return result("unknown", reason="invalid_peer_receipt")
             if outcome.get("status") == "generated":
+                if state.get("use_reference") and state.get("reference_asset"):
+                    service.drop_reference_asset(state.get("reference_asset"))
                 return result("generated", artifact={**outcome, "prompt_retry_count": count})
             failure = outcome.get("failure")
             if outcome.get("status") == "unknown" or (
@@ -319,8 +352,14 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
                 return result("unknown", failure=failure, reason=outcome.get("reason"))
             if isinstance(failure, dict):
                 kind = failure.get("kind")
-                failure = {**failure, "original_prompt": original, "use_reference": False,
-                           "prompt_retry_count": count, "adjustment_round": round_no}
+                history = list(state.get("repair_history") or []) or list(
+                    failure.get("repair_history") or [])
+                failure = {**failure, "original_prompt": original,
+                           "use_reference": bool(state.get("use_reference")),
+                           "prompt_retry_count": count, "adjustment_round": round_no,
+                           "repair_history": history[-6:]}
+                if state.get("reference_asset"):
+                    failure["reference_asset"] = state.get("reference_asset")
                 if failure.get("failure_class") == "policy_rejected":
                     state = {**failure, "prompt": prompt, "rejected_prompts": rejected}
                     return exhausted()
