@@ -46,12 +46,15 @@ def restore(service, event, request_id):
     with service._connect() as db:
         result = db.execute("SELECT scope,status,payload FROM image_receipts WHERE request_id=?",
                             (request_id,)).fetchone()
-    if result and (not scope or result[0] != scope or result[1] != 'failed'):
-        return False
     row = json.loads(result[2]) if result else {}
+    pid = event.get_extra('livingemotion:promise_id')
+    if result and (not scope or result[0] != scope or result[1] != 'failed'):
+        # 同一承诺的失败回执可跨重启/重排恢复：作用域哈希会随人格版本等变化，
+        # 但 promise_id 一致且状态为 failed 时仍属于同一任务，允许继续。
+        if not (pid and row.get('promise_id') == pid and result[1] == 'failed'):
+            return False
     if not row.get('parent_image_id'):
         return True
-    pid = event.get_extra('livingemotion:promise_id')
     cid = row.get('conversation_id')
     if (not pid or pid not in (row.get('handoff_promise_id'), row.get('promise_id'))
             or not cid or event.get_extra(CID) not in (None, '', cid)):

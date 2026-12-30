@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.52-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.53-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -135,7 +135,7 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 
 ## 📜 更新日志
 
-**2.11.50** 承诺改词的缓存键加入当前描述哈希与历史条数，同一轮重跑时不会复用针对旧描述生成的改词结果。详见[更新日志](CHANGELOG.md)。
+**2.11.53** 修复旧承诺续跑时因回执作用域哈希变化（人格版本/上下文差异）被误判为不可恢复而直接交还等待：同一 `promise_id` 且状态为 `failed` 的回执允许跨重启/重排恢复。详见[更新日志](CHANGELOG.md)。\n\n**2.11.50** 承诺改词的缓存键加入当前描述哈希与历史条数，同一轮重跑时不会复用针对旧描述生成的改词结果。详见[更新日志](CHANGELOG.md)。
 
 **2.11.49** 修复长描述改词提案被整体丢弃：替换条数上限 8→32；画面要点校验不再整份拒绝，而是逐条剔除会改变受保护要点的替换、保留其余等义替换；改词指令要求只改可能触发过滤的词，不做无意义同义改写。详见[更新日志](CHANGELOG.md)。
 

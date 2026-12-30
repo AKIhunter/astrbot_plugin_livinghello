@@ -325,6 +325,19 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((kwargs["promise_id"], kwargs["prompt"]),
                          ("promise-2", "按这张改成卧室"))
 
+    async def test_promise_resume_accepts_failed_receipt_with_changed_scope(self):
+        from images import continuation as cont
+        event = self.promise_event()
+        self.service.save_receipt(event, dict(request_id="rid-scope", prompt="猫",
+                                               use_reference=False, promise_id="fixed"), "failed")
+        other = self.promise_event()
+        other.set_extra("livingemotion:context", {"bot_id": "bot", "persona_id": "other-persona"})
+        self.assertTrue(cont.restore(self.service, other, "rid-scope"))
+        wrong = self.promise_event()
+        wrong.set_extra("livingemotion:promise_id", "other-promise")
+        wrong.set_extra("livingemotion:context", {"bot_id": "bot", "persona_id": "other-persona"})
+        self.assertFalse(cont.restore(self.service, wrong, "rid-scope"))
+
     async def test_promise_resume_continues_with_prior_rewrite_context(self):
         # LE 重排/失败交接的恢复态不清空上下文：不重新起稿，继续从最后被拒描述改词，
         # 改词模型能看到上一轮已试过的替换记录。

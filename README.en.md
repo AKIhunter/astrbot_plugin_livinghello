@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.52-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.53-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -119,7 +119,7 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 
 ## 📜 Release notes
 
-**2.11.50** includes the current prompt hash and history length in the promise rewrite cache key so a re-run of the same round never reuses proposals made for an older prompt. See the [changelog](CHANGELOG.md).
+**2.11.53** lets a failed receipt resume when its scope hash changed across restarts (same `promise_id` and `failed` status), instead of returning to waiting immediately. See the [changelog](CHANGELOG.md).\n\n**2.11.50** includes the current prompt hash and history length in the promise rewrite cache key so a re-run of the same round never reuses proposals made for an older prompt. See the [changelog](CHANGELOG.md).
 
 **2.11.49** stops discarding long rewrite proposals: the substitution cap rises from 8 to 32, and scene checks now drop only the pairs that change protected scene points while keeping the remaining equivalent pairs; rewrite instructions ask to touch only filter-triggering words. See the [changelog](CHANGELOG.md).
 
