@@ -183,7 +183,13 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
         if not restored_reference:
             return result("waiting", failure=state)
     from . import continuation as cont
-    if state.get("request_id") and not cont.restore(service, event, state["request_id"]):
+    restored = True
+    if state.get("request_id"):
+        restored = cont.restore(service, event, state["request_id"])
+        logger.warning("[LH-img] promise restore=%s scope=%s key=%s cid=%s",
+                       restored, str(service.receipt_scope(event))[:12],
+                       bool(event.get_extra(cont.KEY)), event.get_extra(cont.CID))
+    if state.get("request_id") and not restored:
         return result("waiting", failure=state)
     if event.get_extra(cont.KEY):
         try:
