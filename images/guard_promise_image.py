@@ -149,6 +149,11 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
             # 旧稿已弃用：kind 改回新一轮草稿，否则循环会把它当“待改词”而跳过生图。
             state["kind"] = "adjusted_request"
 
+    logger.warning("[LH-img] promise 恢复 kind=%s round=%s count=%s use_ref=%s prompt=%d history=%d req=%s",
+                   state.get("kind"), round_no, count, bool(state.get("use_reference")),
+                   len(str(state.get("prompt") or "")), len(state.get("repair_history") or []),
+                   str(state.get("request_id") or "")[:10])
+
     def claim_key():
         return _digest(["promise-image", str(event.unified_msg_origin), str(event.get_sender_id()),
                         pid, round_no, intent["attempt"], count])
@@ -252,6 +257,9 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
             policy = service.prompt_policy()
             limit = (min(policy.get("retry_limit", 0), intent["retry_budget"])
                      if policy.get("enabled") else 0)
+            logger.warning("[LH-img] promise 轮次 kind=%s count=%s limit=%s enabled=%s budget=%s",
+                           state.get("kind"), count, limit, policy.get("enabled"),
+                           intent["retry_budget"])
             recipe = state.get("prompt_repair")
             if recipe and (not isinstance(recipe, dict) or count > limit
                            or recipe.get("scope") != policy.get("scope")):

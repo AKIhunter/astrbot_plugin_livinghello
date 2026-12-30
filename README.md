@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.50-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.51-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
