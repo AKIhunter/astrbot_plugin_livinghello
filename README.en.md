@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.48-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.49-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -118,6 +118,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.49** stops discarding long rewrite proposals: the substitution cap rises from 8 to 32, and scene checks now drop only the pairs that change protected scene points while keeping the remaining equivalent pairs; rewrite instructions ask to touch only filter-triggering words. See the [changelog](CHANGELOG.md).
 
 **2.11.48** syncs the production material-choice tool parameters and completes reference-image promise binding/resume: the tool allows `promise_id`/`followup_id` with `use_reference`, stores the reference image and passes `reference_asset` through binding and follow-up so LE reschedules or adjustments keep using the same reference. See the [changelog](CHANGELOG.md).
 

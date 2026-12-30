@@ -184,6 +184,23 @@ class MappingTests(unittest.TestCase):
                                                      "standing blue blouse", proposal)
                 self.assertNotEqual(result["status"], "ready")
 
+    def test_long_proposal_keeps_equivalent_substitutions_and_drops_scene_changes(self):
+        words = ["aa", "bb", "cc", "dd", "ee", "ff", "gg", "hh", "ii", "jj"]
+        prompt = (" ".join(words) + " 在浅色地毯上以W形坐姿正对镜头，两膝分开不重叠，"
+                  "手机不遮挡眼睛，白色连裤丝袜包住整只脚，光线柔和。")
+        pairs = [{"from": w, "to": w.upper()} for w in words]
+        pairs += [{"from": "白色连裤丝袜包住整只脚", "to": "白色连裤丝袜包裹整只脚"},
+                  {"from": "光线柔和", "to": "布光柔和"},
+                  {"from": "手机不遮挡眼睛", "to": "手机不挡住眼睛"}]
+        result = self.mapping.prepare_repair(self.values, self.connection, prompt,
+                                             {"changes_scene": False, "substitutions": pairs})
+        self.assertEqual(result["status"], "ready")
+        self.assertIn("白色连裤丝袜包裹整只脚", result["prompt"])
+        self.assertIn("布光柔和", result["prompt"])
+        self.assertIn("手机不遮挡眼睛", result["prompt"])
+        self.assertNotIn({"from": "手机不遮挡眼睛", "to": "手机不挡住眼睛"}, result["candidates"])
+        self.assertEqual(len(result["candidates"]), 12)
+
     def test_shortened_prompt_is_ignored_and_never_compresses(self):
         recipe = self.mapping.prepare_repair(self.values, self.connection, "猫" * 501,
                                             {"changes_scene": False, "shortened_prompt": "猫"})

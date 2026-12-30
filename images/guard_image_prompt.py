@@ -490,7 +490,8 @@ class ImagePromptMapping:
                     notice[:200] if isinstance(notice, str) and notice.strip()
                     else "新的画面需要你确认后再试。"}
         pairs = proposal.get("substitutions", [])
-        if not isinstance(pairs, list) or len(pairs) > 8:
+        # 长描述（300+字）的改词模型会给出十几到二十多条局部替换；上限只防滥用，不再按 8 条误拒。
+        if not isinstance(pairs, list) or len(pairs) > 32:
             return {**base, "status": "invalid"}
         clean, seen = [], set()
         for pair in pairs:
@@ -503,6 +504,18 @@ class ImagePromptMapping:
             seen.add(pair["from"].casefold())
             clean.append({"from": pair["from"], "to": pair["to"]})
         candidate = substitutions(prompt, clean)
+        if candidate != prompt and not equivalent_scene(prompt, candidate):
+            # 模型常把整段描述顺带同义改写；只剔除会改变受保护画面要点的条目，
+            # 保留其余等义替换（仍逐条累计校验），避免整份提案被连带丢弃。
+            kept = []
+            for pair in clean:
+                trial = substitutions(prompt, kept + [pair])
+                if equivalent_scene(prompt, trial):
+                    kept.append(pair)
+            if not kept:
+                return {**base, "status": "review", "notice": REVIEW_NOTICE}
+            clean = kept
+            candidate = substitutions(prompt, clean)
         if candidate == prompt:
             return {**base, "status": "noop"}
         if not equivalent_scene(prompt, candidate):

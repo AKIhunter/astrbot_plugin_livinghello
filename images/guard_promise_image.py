@@ -36,6 +36,7 @@ REPAIR_INSTRUCTION = (
     "只有描述里明确出现湿/水珠/水汽/热气/白雾且用户未指定颜色时，才写成白色连裤丝袜。"
     + IMAGE_REPAIR_PRESENTATION_RULE +
     "不得增删或弱化用户明确要求的画面要素；如果找不到合适替换，返回空列表。"
+    "只改可能触发过滤的词，其余文字尽量保持原样，不要做无意义的同义改写。"
     "这是同一张图的连续重试：previous_proposals 是之前已试过但未通过的替换及原因，"
     "不要重复这些无效替换，保持其余画面要点不变。"
     '只输出 JSON：{"changes_scene":false,"substitutions":[{"from":"原词","to":"等义词"}]}。'
@@ -299,7 +300,7 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
                           if isinstance(proposal, dict) else {})
                 entry = {"attempt": count,
                          "outcome": "applied" if repair.get("status") == "ready" else "rejected",
-                         "reason": str(repair.get("notice") or
+                         "reason": str(repair.get("notice") or repair.get("status") or
                                        ("" if isinstance(proposal, dict) else "invalid_json"))[:120]}
                 if isinstance(proposal, dict) and isinstance(proposal.get("substitutions"), list):
                     entry["substitutions"] = [dict(sub) for sub in proposal["substitutions"][:12]
