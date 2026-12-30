@@ -271,7 +271,9 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
                          "user_intent": {k: intent[k] for k in ("description", "detail", "context")},
                          "tested_pairs": service.learned_pairs() if not count else [],
                          "previous_proposal_failed": bool(count),
-                         "previous_proposals": list(state.get("repair_history") or [])[-4:]})
+                         "previous_proposals": list(state.get("repair_history") or [])[-4:]},
+                        (hashlib.sha256(prompt.encode()).hexdigest()[:24],
+                         len(state.get("repair_history") or [])))
                 except PromptTextUnavailable as exc:
                     if str(exc) == "prompt_text_authorization_changed" or not await allowed():
                         return result("rejected")
