@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.47-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.48-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -134,6 +134,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.48** 同步生产素材选择改动（`material_choice` 等）；补齐参考图承诺绑定与续接：工具允许 `promise_id`/`followup_id` 搭配 `use_reference`，绑定与续接时暂存参考图并透传 `reference_asset`，LE 重排/调整恢复后可继续用参考图。详见[更新日志](CHANGELOG.md)。
 
 **2.11.47** 参考图请求经 LE 自动重排/失败交接进入下一轮时不再丢上下文：用户参考图按任务暂存并在后续轮次恢复，最后一次被拒描述、被拒描述指纹与改词历史跨轮保留，改词模型可继续看到之前试过的替换；参考图标记不再被改成普通文生图。详见[更新日志](CHANGELOG.md)。
 

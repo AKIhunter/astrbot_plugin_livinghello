@@ -265,6 +265,66 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome["status"], "generated")
         self.assertEqual(outcome["artifact"]["prompt_retry_count"], 1)
 
+    async def test_tool_allows_reference_with_promise_binding_and_followup(self):
+        from images.guard_image_tool import GenerateImageTool
+        self.plugin.config = {"coupling_livingemotion_enabled": False}
+        self.plugin._livinghello_detached_enabled = True
+        tool = GenerateImageTool(service=self.service)
+        ref = Path(self.folder.name) / "ref.png"
+        ref.write_bytes(b"\x89PNG\r\n\x1a\n" + b"reference")
+        event = Event(images=[Image(file=str(ref))])
+        event.set_extra("_livinghello_requested_promise", "promise-1")
+        reply = await tool.call(event, prompt="按这张拍", subject="livinghello",
+                                use_reference=True, promise_id="promise-1")
+        self.assertNotIn("原图片事项参数无效", reply)
+        job = event.get_extra("_livinghello_image_job")
+        self.assertEqual((job["use_reference"], job["promise_id"]), (True, "promise-1"))
+
+        from unittest.mock import patch
+        follow = AsyncMock(return_value={"status": "resumed"})
+        follow_event = Event(mid="follow-event", images=[Image(file=str(ref))])
+        with patch("integrations.guard_livingemotion.image_followup", follow):
+            result = await tool.call(follow_event, prompt="按这张改成卧室", subject="livinghello",
+                                     use_reference=True, followup_id="promise-2")
+        self.assertIn("恢复原待办", result)
+        args, kwargs = follow.await_args
+        asset = kwargs.get("reference_asset")
+        self.assertRegex(asset or "", r"^[0-9a-f]{64}$")
+        stored = Path(self.folder.name) / "reference_images" / (asset + ".img")
+        self.assertEqual(stored.read_bytes(), ref.read_bytes())
+        self.assertEqual((kwargs["promise_id"], kwargs["prompt"]),
+                         ("promise-2", "按这张改成卧室"))
+
+    async def test_tool_allows_reference_with_promise_binding_and_followup(self):
+        from images.guard_image_tool import GenerateImageTool
+        self.plugin.config = {"coupling_livingemotion_enabled": False}
+        self.plugin._livinghello_detached_enabled = True
+        tool = GenerateImageTool(service=self.service)
+        ref = Path(self.folder.name) / "ref.png"
+        ref.write_bytes(b"\x89PNG\r\n\x1a\n" + b"reference")
+        event = Event(images=[Image(file=str(ref))])
+        event.set_extra("_livinghello_requested_promise", "promise-1")
+        reply = await tool.call(event, prompt="按这张拍", subject="livinghello",
+                                use_reference=True, promise_id="promise-1")
+        self.assertNotIn("原图片事项参数无效", reply)
+        job = event.get_extra("_livinghello_image_job")
+        self.assertEqual((job["use_reference"], job["promise_id"]), (True, "promise-1"))
+
+        from unittest.mock import patch
+        follow = AsyncMock(return_value={"status": "resumed"})
+        follow_event = Event(mid="follow-event", images=[Image(file=str(ref))])
+        with patch("integrations.guard_livingemotion.image_followup", follow):
+            result = await tool.call(follow_event, prompt="按这张改成卧室", subject="livinghello",
+                                     use_reference=True, followup_id="promise-2")
+        self.assertIn("恢复原待办", result)
+        args, kwargs = follow.await_args
+        asset = kwargs.get("reference_asset")
+        self.assertRegex(asset or "", r"^[0-9a-f]{64}$")
+        stored = Path(self.folder.name) / "reference_images" / (asset + ".img")
+        self.assertEqual(stored.read_bytes(), ref.read_bytes())
+        self.assertEqual((kwargs["promise_id"], kwargs["prompt"]),
+                         ("promise-2", "按这张改成卧室"))
+
     async def test_promise_resume_continues_with_prior_rewrite_context(self):
         # LE 重排/失败交接的恢复态不清空上下文：不重新起稿，继续从最后被拒描述改词，
         # 改词模型能看到上一轮已试过的替换记录。

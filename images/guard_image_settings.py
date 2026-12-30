@@ -219,6 +219,8 @@ class ImageSettings:
         # 只跟踪当前进程内的任务；重载时先落回执再取消，不从磁盘恢复任务对象。
         self._active_jobs = {}
         self._inflight_images = set()
+        from .reference_choice import Choices
+        self.material_choices = Choices()
         self.prompt_text = ImagePromptText(self)
         self.prompt_mapping = ImagePromptMapping(self.directory, logger=logger)
         self.direction = ImageDirection(self.directory, logger)
@@ -1056,6 +1058,10 @@ class ImageSettings:
             if type(uses_card) is not bool:
                 return "请确认你说的是哪张已发图片，本次未生图。"
             actual_subject = "livinghello" if uses_card else "other"
+            if action in ("redraw", "continue"):
+                reason = self.material_choices.clarify_previous(event, target, actual_subject)
+                if reason:
+                    return reason
             if subject not in {actual_subject, "previous"}:
                 return "反馈指向的图片主体不一致，请确认是哪张，本次未生图。"
             scope = self.feedback_scope(event, actual_subject)
@@ -1102,12 +1108,49 @@ class ImageSettings:
         marker = "<!--livinghello:image-receipts:v1-->"
         cid = str(getattr(getattr(req, "conversation", None), "cid", "") or "")
         event.set_extra(IMAGE_CONVERSATION, cid)
+        self.material_choices.note_original(event)
+        # 热加载前已发的原图也可能在当前私聊上下文中。群聊不借用他人历史图片。
+        if cid and ":FriendMessage:" in str(getattr(event, "unified_msg_origin", "")):
+            from .image_history import image_reference, mapping
+            for entry in reversed(getattr(req, "contexts", None) or []):
+                message = mapping(entry)
+                content = message.get("content")
+                if (message.get("role") == "user" and isinstance(content, list)
+                        and any(image_reference(part) for part in content)):
+                    event.set_extra("_livinghello_private_original", True)
+                    break
         event.set_extra(PREVIOUS_IMAGE_SUBJECT, None)
         parts = getattr(req, "extra_user_content_parts", None)
         if parts is None:
             req.extra_user_content_parts = parts = []
         parts[:] = [p for p in parts if not getattr(p, "text", "").startswith(marker)]
+        if self.material_choices.pending(event):
+            part = TextPart(text="此用户在当前会话有待选素材。补引用或序号时用 material_choice=resume；"
+                                 "只传本次明确新增的修改。取消用 cancel，独立新画用 new。普通闲聊不生图。")
+            parts.append(part.mark_as_temp() if callable(getattr(part, "mark_as_temp", None)) else part)
         rows = self.receipts(event)
+        from .reference_choice import RECENT, message_time
+        event.set_extra(RECENT, [])
+        recent = self.material_choices.recent_at_message(event)
+        if len(recent) == 1:
+            start, item = recent[0]
+            # 按用户发话的时间判断，排队期间才送达的成图不参与当时的选择。
+            scope = self.receipt_scope(event)
+            if self.ledger and scope:
+                try:
+                    with self._connect() as db:
+                        between = db.execute(
+                            "SELECT 1 FROM image_receipts WHERE scope=? AND status='sent' "
+                            "AND json_extract(payload,'$.conversation_id')=? "
+                            "AND json_extract(payload,'$.delivered_at') BETWEEN ? AND ? LIMIT 1",
+                            (scope, cid, start, message_time(event)+0.999999)).fetchone()
+                except (OSError, sqlite3.Error):
+                    between = True  # 无法确认发送顺序时，保留追问路径。
+                if not between:
+                    event.set_extra(RECENT, [item])
+                    part = TextPart(text="此私聊在本条文字前十分钟内有唯一一张用户原图，中间没有已发成图。"
+                                         "用户明确要照这个画时可选择该原图，不用再次引用。")
+                    parts.append(part.mark_as_temp() if callable(getattr(part, "mark_as_temp", None)) else part)
         if not rows:
             return
         # 同一会话的最新一张；更新的失败或未知不回退到更老的主体。
@@ -1312,17 +1355,12 @@ class ImageSettings:
 
     @staticmethod
     def references(event):
-        """只接受本次输入或引用的真实图片，不接受模型提交任意URL/文件路径。"""
-        result = []
-        sources = event.get_extra("_livinghello_fragment_sources", ()) or (event,)
-        for source in sources:
-            for component in source.get_messages():
-                if type(component).__name__ == "Image":
-                    result.append(component)
-                elif type(component).__name__ == "Reply":
-                    result.extend(c for c in (getattr(component, "chain", None) or [])
-                                  if type(c).__name__ == "Image")
-        return result[:1]
+        from .reference_choice import SELECTED, candidates
+        selected = event.get_extra(SELECTED)
+        if selected is not None:
+            return [selected.image]
+        items = candidates(event)
+        return [items[0].image] if len(items) == 1 else []
 
     async def prepare_image_job(self, event, prompt, use_reference):
         self.refresh()
@@ -1397,6 +1435,7 @@ class ImageSettings:
                         self._reference_data(refs[0], values),
                         min(REFERENCE_PREFLIGHT_TIMEOUT, values["timeout_seconds"]))
                 except Exception:
+                    self.material_choices.unreadable(event, prompt, event.get_extra(IMAGE_SUBJECT))
                     job.update(status="failed", preflight_reason="reference_missing",
                                reply="没能读取参考图，请自然请对方重新发图。")
                     return job["reply"]
@@ -2020,7 +2059,12 @@ class ImageSettings:
                 terminal_reason = "reference_missing"
                 return "图生图需要本次消息或引用中的图片，请用户补充图片。"
             # 上传前读来源；无效图片不计生图额度。
-            reference = await self._reference_data(refs[0], values) if refs else job.pop("reference", None)
+            try:
+                reference = await self._reference_data(refs[0], values) if refs else job.pop("reference", None)
+            except Exception:
+                self.material_choices.unreadable(event, prompt, event.get_extra(IMAGE_SUBJECT))
+                terminal_reason = "reference_missing"
+                return "指定的素材没能读取；请用户重新发或引用该图，原画面要求已保留。"
             if reference is None:
                 # LE 重排/续轮时事件里没有原图片组件，由承诺流程恢复暂存的参考图。
                 reference = event.get_extra("_livinghello_promise_reference")
@@ -2056,6 +2100,12 @@ class ImageSettings:
                     binding = dict(promise_id=pid, prompt=prompt.strip(),
                                    use_reference=use_reference,
                                    request_id=self.request_id(event, prompt.strip(), use_reference))
+                    if (use_reference and reference
+                            and not event.get_extra("_livinghello_reference_asset")):
+                        asset = self.save_reference_asset(binding["request_id"], reference)
+                        if asset:
+                            binding["reference_asset"] = asset
+                            event.set_extra("_livinghello_reference_asset", asset)
                     event.set_extra("_livinghello_image_binding", binding)
                     linked = await image_result(
                         self.context, event, getattr(self.plugin, "config", None), bind=True)
@@ -2785,6 +2835,14 @@ class ImageSettings:
             event = IMAGE_EVENT.get()
             started = time.monotonic()
             if event:
+                if reference:
+                    from .reference_choice import SELECTED
+                    selected = event.get_extra(SELECTED)
+                    chain = event.get_extra(cont.KEY) or {}
+                    self.plugin.logger.info("[LivingHello] 生图参考 来源=%s 来源消息或回执=%s 图号=%s 指纹=%s",
+                            selected.kind if selected else "previous" if chain else "current",
+                            selected.message if selected else chain.get("parent_image_id", "-"),
+                            selected.index if selected else "-", hashlib.sha256(reference[0]).hexdigest()[:16])
                 service = event.get_extra(TRACE_KEY)
                 if service:
                     service.increment(event, "image_api_calls")

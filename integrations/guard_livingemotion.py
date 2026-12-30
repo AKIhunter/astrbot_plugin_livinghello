@@ -166,7 +166,8 @@ async def image_permission(context, event, config=None):
         return denied
 
 
-async def image_followup(context, event, config=None, *, promise_id=None, prompt=None):
+async def image_followup(context, event, config=None, *, promise_id=None, prompt=None,
+                         reference_asset=None):
     """版本化的登记/恢复回执；不访问 LE 配置、存储或私有服务。"""
     operation = "resume_image_followup" if promise_id is not None else "handoff_image_failure"
     api, scope = await _current(context, event, operation, config)
@@ -176,6 +177,8 @@ async def image_followup(context, event, config=None, *, promise_id=None, prompt
         kwargs = {"event": event}
         if promise_id is not None:
             kwargs.update(promise_id=promise_id, prompt=prompt)
+            if reference_asset:
+                kwargs["reference_asset"] = reference_asset
         value = await asyncio.wait_for(getattr(api, operation)(scope, **kwargs), 5.0)
         if (not _same_request(context, event, api, scope)
                 or not coupling_enabled(context, config, "livingemotion")

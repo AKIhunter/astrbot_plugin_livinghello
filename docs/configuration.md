@@ -150,7 +150,7 @@ LH 2.9.2同步通用说明和8–100字分段预置。逐字一致的旧内置�
 | `prompt_image_order_enabled` | `true` | 生图调用顺序 · 预置提示词 |
 | `prompt_image_order_text` | `"明确要出图、编辑或处理已发图片的反馈时，先调用 livinghello_generate_image。预检前不输出正文或承诺。工具提供 reply 时可填一句简短承接语；按工具结果收尾，只有送达确认才说图片已发出。"` | 生图调用顺序 · 文字 |
 | `prompt_image_description_enabled` | `true` | 生图工具说明 · 预置提示词 |
-| `prompt_image_description_text` | `"应明确请求生成或编辑图片；编辑使用本次消息或引用中的图片。已发图的明确问题用 record，要求修正后再画用 redraw，确认修好用 confirm。一般聊天或问进度不调用，图片指代不清先确认。原待办按原ID处理。遵守关系许可与额度，按结果回应，不重复调用或自行重画。"` | 生图工具说明 · 文字 |
+| `prompt_image_description_text` | `"应明确请求生成或编辑图片；编辑使用本次消息或引用中的图片。已发图的明确问题用 record，要求修正后再画用 redraw，确认修好用 confirm。一般聊天或问进度不调用。素材指代不清时先调用 material_choice=ask 保存原要求，再请用户引用；补引用用 resume。不把风格当作底图选择，不凭空填写图号。原待办按原ID处理。遵守关系许可与额度，按结果回应，不重复调用或自行重画。"` | 生图工具说明 · 文字 |
 | `prompt_image_prepared_enabled` | `true` | 生图准备回执 · 预置提示词 |
 | `prompt_image_prepared_text` | `"生图已准备，尚未请求上游。看到此结果时，必须输出可见正文，即使已填写 reply 也不要留空。请写一句约 8～20 字、符合当前语境的承接语，不要重复工具调用前说过的意思。若对方还问了别的，继续回答那个问题。别复述画面、报进度或声称图片已经拍好或发出。图片由宿主在文字回复之后处理，请勿再调用本工具。"` | 生图准备回执 · 文字 |
 | `general_prompt_enabled` | `true` | 通用提示词 |

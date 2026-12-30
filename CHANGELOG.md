@@ -1,5 +1,13 @@
 # 更新日志
 
+## 2.11.48 - 2026-12-31
+
+### 🔧 改进
+
+- 同步生产已有的素材选择改动：`images/reference_choice.py`（新）、`images/guard_image_tool.py`（`material_choice` / `material_source` / `material_number` / `material_update` 参数与待选素材解析）、`images/guard_image_settings.py`、`reply/guard_prompt_injection.py`、`_conf_schema.json`。
+- 补齐参考图与承诺/待办的衔接：生图工具不再拒绝 `promise_id` 或 `followup_id` 搭配 `use_reference`；绑定已有承诺时先暂存参考图并把 `reference_asset` 写入绑定；`followup_id` 续接等待中的待办时可携带新参考图，`image_followup` 透传 `reference_asset` 给 LE 恢复任务。
+- 测试：新增工具允许参考图绑定承诺与续接待办的用例。
+
 ## 2.11.47 - 2026-12-31
 
 ### 🔧 改进
