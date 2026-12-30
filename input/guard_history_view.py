@@ -491,11 +491,19 @@ class HistoryView:
         scope["protected"].clear()
 
     def release(self, runner):
-        binding = self.bindings.pop(id(runner), None)
+        binding = self.bindings.get(id(runner))
         if not binding:
             return
         _, original, wrapped, had_local, scope = binding
         name = "_sanitize_contexts_for_provider"
+        groups = getattr(self.plugin, "group_requests", None)
+        outer = getattr(groups, "bindings", {}).get(id(runner))
+        if (outer and outer.get("sanitize") is wrapped
+                and getattr(runner, name, None) is outer.get("filtered")):
+            # The request-wide privacy wrapper still calls ours on tool steps.
+            # Its final release will unwind us after restoring the inner method.
+            return
+        self.bindings.pop(id(runner), None)
         if getattr(runner, name, None) is wrapped:
             if had_local:
                 setattr(runner, name, original)

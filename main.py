@@ -216,7 +216,6 @@ class Main(Star):
         )
         self.replied_fingerprints: dict[tuple[str, str], float] = {}
         self.last_proactive_reply: dict[str, float] = {}
-        self._group_conversation_lock = asyncio.Lock()
         self.proactive_inflight_until: dict[str, float] = {}
         # 每个群上次发垫场句的时间（monotonic），用于冷却，避免刷屏。
         self.early_ack_at: dict[str, float] = {}
@@ -1891,6 +1890,8 @@ class Main(Star):
             # on_agent_done 时 step 栈帧已结束；留一个引用给受控回复兜底。
             event.set_extra("_livinghello_agent_runner", runner)
         self._history_view().bind(event, runner)
+        if not self._group_requests().bind(event, runner):
+            return
         output = self._turn_output()
         bind_output = output.watch(event, runner, run_context)
         self._reply_fallback().bind_current(event, run_context)
@@ -2002,6 +2003,7 @@ class Main(Star):
                 emit(event, "tools", "skipped", calls=0, reason="agent_finished_without_tools")
             else:
                 emit(event, "tools", "uncollected", reason="tool_listener_unverified")
+        self._group_requests().finish(event, run_context, response)
         self._release_scene_send_lock(event)
 
     @staticmethod
@@ -2610,35 +2612,24 @@ class Main(Star):
         return await self._request_group_llm(event, self._fragment_text(event))
 
     async def _request_group_llm(self, event: AstrMessageEvent, prompt: str) -> ProviderRequest:
-        manager = getattr(self.context, "conversation_manager", None)
-        policy = self._policy()
-        if (policy.lists_enabled and policy.values["message_blacklist_qq"]
-                and event_source(event)["platform"] in QQ_PLATFORMS):
-            # 宿主旧消息没有发送者 ID，不能将被屏蔽成员的历史重新交给模型。
-            return event.request_llm(prompt=prompt)
-        umo = event.unified_msg_origin
-        if manager is None or not umo:
-            return event.request_llm(prompt=prompt)
+        return self._group_requests().create(event, prompt)
 
-        policy_revision = policy.revision
-        cid = await manager.get_curr_conversation_id(umo)
-        conversation = await manager.get_conversation(umo, cid) if cid else None
-        if conversation is None:
-            async with self._group_conversation_lock:
-                # 首次请求可能并发到达，等锁后重新读取选中的会话。
-                cid = await manager.get_curr_conversation_id(umo)
-                conversation = await manager.get_conversation(umo, cid) if cid else None
-                if conversation is None:
-                    cid = await manager.new_conversation(umo, platform_id=event.get_platform_id())
-                    conversation = await manager.get_conversation(umo, cid)
-        if conversation is None or conversation.user_id != umo:
-            self.logger.warning("[LivingHello] 无法绑定当前群聊的原生会话")
-            return event.request_llm(prompt=prompt)
-        request = event.request_llm(prompt=prompt, conversation=conversation)
-        event.set_extra("_livinghello_group_conversation_id", conversation.cid)
-        if event.get_extra("_livinghello_material_revision") is None:
-            event.set_extra("_livinghello_material_revision", policy_revision)
-        return request
+    def _group_requests(self):
+        if not hasattr(self, "group_requests"):
+            try:
+                from .input.guard_group_request import GroupRequests
+            except ImportError:
+                from input.guard_group_request import GroupRequests
+            self.group_requests = GroupRequests(self)
+        return self.group_requests
+
+    @filter.on_waiting_llm_request(priority=-maxsize)
+    async def bind_group_request_to_core(self, event: AstrMessageEvent):
+        self._group_requests().handoff(event)
+
+    @filter.on_llm_request(priority=maxsize + 50)
+    async def restore_group_request_input(self, event: AstrMessageEvent, req: ProviderRequest):
+        self._group_requests().prepared(event, req)
 
     def _proactive_group_request_reason(self, event: AstrMessageEvent) -> str:
         """能补判定时返回空串，否则返回不补的具体原因（用于诊断日志）。"""
@@ -2798,6 +2789,9 @@ class Main(Star):
                 await asyncio.to_thread(diagnostics.close)
 
     async def _terminate_runtime(self):
+        group_requests = getattr(self, "group_requests", None)
+        if group_requests is not None:
+            group_requests.close()
         turns = getattr(self, "_reply_turns", None)
         if turns is not None:
             turns.close()

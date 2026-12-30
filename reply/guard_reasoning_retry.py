@@ -198,6 +198,17 @@ class ReasoningRetry:
                 continue
             payload = dict(base_payload)
             payload["contexts"] = list(base_payload["contexts"])
+            group_requests = getattr(self.plugin, "group_requests", None)
+            if group_requests is not None:
+                try:
+                    payload["contexts"] = group_requests.retry_contexts(
+                        event, request, payload["contexts"])
+                except Exception:
+                    # This is an authorization boundary, not a best-effort
+                    # history optimization: never fall back to unchecked input.
+                    event.set_extra(KEY, "skipped")
+                    emit(event, "main_model_retry", "skipped", reason="group_history_changed")
+                    return False
             history_view = getattr(self.plugin, "history_view", None)
             if history_view is not None:
                 try:

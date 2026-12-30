@@ -54,7 +54,7 @@ class ProactiveGroupJudgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.trigger(event), [("llm", "这个任务怎么做")])
         self.assertTrue(event.get_extra("_livinghello_proactive_judge_requested"))
 
-    async def test_plugin_generated_requests_bind_current_conversation(self):
+    async def test_plugin_generated_requests_leave_conversation_creation_to_core(self):
         event = JudgeEvent("群聊问题")
         conversation = SimpleNamespace(cid="current", user_id=event.unified_msg_origin)
         manager = self.guard.context.conversation_manager = SimpleNamespace(
@@ -63,16 +63,14 @@ class ProactiveGroupJudgeTest(unittest.IsolatedAsyncioTestCase):
             new_conversation=AsyncMock(),
         )
         request, = await self.trigger(event)
-        self.assertIs(request.conversation, conversation)
-        self.assertEqual(request.prompt, event.message_str)
-        manager.get_conversation.assert_awaited_once_with(event.unified_msg_origin, conversation.cid)
+        self.assertEqual(request, ("llm", event.message_str))
+        manager.get_conversation.assert_not_called()
         manager.new_conversation.assert_not_called()
 
         self.guard.config["empty_mention_mode"] = "persona"
         mention = JudgeEvent("", components=[At(qq="bot")], explicit=True)
         request, = [item async for item in self.guard.apply_hard_group_rules(mention)]
-        self.assertIs(request.conversation, conversation)
-        self.assertEqual(request.prompt, self.guard._empty_mention_persona_prompt())
+        self.assertEqual(request, ("llm", self.guard._empty_mention_persona_prompt()))
 
         manager.get_conversation.return_value = SimpleNamespace(cid="current", user_id="other-group")
         foreign = JudgeEvent("别的会话不能进入")
@@ -84,7 +82,7 @@ class ProactiveGroupJudgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.trigger(blocked_history), [("llm", blocked_history.message_str)])
         manager.get_curr_conversation_id.assert_not_called()
 
-    async def test_concurrent_first_requests_share_one_conversation(self):
+    async def test_concurrent_first_requests_do_not_create_plugin_side_conversations(self):
         first = JudgeEvent("第一句", mid="first")
         second = JudgeEvent("第二句", mid="second")
         conversation = SimpleNamespace(cid="new", user_id=first.unified_msg_origin)
@@ -102,15 +100,14 @@ class ProactiveGroupJudgeTest(unittest.IsolatedAsyncioTestCase):
             selected = conversation.cid
             return selected
 
-        self.guard._group_conversation_lock = asyncio.Lock()
         manager = self.guard.context.conversation_manager = SimpleNamespace(
             get_curr_conversation_id=get_current,
             get_conversation=AsyncMock(return_value=conversation),
             new_conversation=AsyncMock(side_effect=create),
         )
         replies = await asyncio.gather(self.trigger(first), self.trigger(second))
-        self.assertEqual([items[0].conversation for items in replies], [conversation, conversation])
-        manager.new_conversation.assert_awaited_once()
+        self.assertEqual(replies, [[("llm", "第一句")], [("llm", "第二句")]])
+        manager.new_conversation.assert_not_called()
 
     async def test_hidden_whitelist_empty_mode_still_skips_when_whitelist_not_empty(self):
         self.guard = plugin(group_config(
