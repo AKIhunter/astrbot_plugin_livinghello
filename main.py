@@ -34,7 +34,7 @@ if __package__:  # 作为插件包加载时走相对导入
     from .gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from .images.guard_image_cache import ImageObservationCache
     from .images.guard_media import image_target
-    from .reply.guard_reply_delivery import OWNER_KEY, ReplyDelivery
+    from .reply.guard_reply_delivery import OWNER_KEY, STREAM_SENT_TEXT, ReplyDelivery
     from .reply.guard_reply_health import (
         NO_REPLY_TOKEN, ReplyHealth, safe_excerpt, tool_result_delivered,
         report_model_fault,
@@ -98,7 +98,7 @@ else:  # 单文件调试兜底
     from gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from images.guard_image_cache import ImageObservationCache
     from images.guard_media import image_target
-    from reply.guard_reply_delivery import OWNER_KEY, ReplyDelivery
+    from reply.guard_reply_delivery import OWNER_KEY, STREAM_SENT_TEXT, ReplyDelivery
     from reply.guard_reply_health import (
         NO_REPLY_TOKEN, ReplyHealth, safe_excerpt, tool_result_delivered,
         report_model_fault,
@@ -4413,7 +4413,10 @@ class Main(Star):
             if (not event.get_extra("_livinghello_send_patched") or event.get_extra(
                     "_livinghello_final_packet_sent")) and not plan.get("failed"):
                 self._trace().finish(event, "completed", "final_send_observed")
-        if not self._applies_to_event(event):
+        # 群聊流式回复只在有效回执处记账。空白或失败时也不能回退到工具直发的记录。
+        if not self._applies_to_event(event) or (
+                event.get_message_type() == MessageType.GROUP_MESSAGE
+                and event.get_extra("_livinghello_stream_consumed", False)):
             return
         # 接管后的等待可能被撤回取消；只记录平台send已成功返回的内容。
         if event.get_extra("_livinghello_send_patched", False) and not event.get_extra(
@@ -4433,30 +4436,35 @@ class Main(Star):
             return
         group_key = self._group_key(event)
         now = time.monotonic()
+        self._record_reply_gate_state(event, group_key, now)
+        if event.get_message_type() == MessageType.GROUP_MESSAGE:
+            self._record_group_bot_line(event, group_key, text, now)
+
+    def _record_reply_gate_state(self, event: AstrMessageEvent, group_key: str, now: float):
         if event.get_extra("_livinghello_proactive", False):
             self.last_proactive_reply[group_key] = now
             self.proactive_inflight_until.pop(group_key, None)
-        if (event.get_message_type() == MessageType.GROUP_MESSAGE
-                and event.get_extra(STREAM_BOT_ROW) is None):
-            self._record_group_bot_line(event, group_key, text, now)
         fingerprint = event.get_extra("_livinghello_fingerprint", "")
         if fingerprint:
             self.replied_fingerprints[(group_key, str(fingerprint))] = now
 
     def _record_stream_bot_line(self, event: AstrMessageEvent):
-        # 宿主流式路径不调用 after_message_sent；每个成功的气泡都推进同一条流水。
+        # 宿主流式路径不调用 after_message_sent；首个有效回执结算闸门，每个气泡更新同一条流水。
         if event.get_message_type() != MessageType.GROUP_MESSAGE:
             return
         group_key = self._group_key(event)
-        rows = self.recent_messages[group_key]
+        now = time.monotonic()
         previous = event.get_extra(STREAM_BOT_ROW)
-        if previous is not None:
+        if previous is None:
+            self._record_reply_gate_state(event, group_key, now)
+        else:
+            rows = self.recent_messages[group_key]
             for index, row in enumerate(rows):
                 if row is previous:
                     del rows[index]
                     break
         row = self._record_group_bot_line(
-            event, group_key, event.get_extra("_livinghello_sent_text", ""), time.monotonic())
+            event, group_key, event.get_extra(STREAM_SENT_TEXT, ""), now)
         event.set_extra(STREAM_BOT_ROW, row)
 
     def _record_group_bot_line(self, event, group_key, text, now):

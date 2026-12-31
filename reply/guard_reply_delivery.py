@@ -40,6 +40,7 @@ except ImportError:
 OWNER_KEY = "_livinghello_reply_owner"
 RECALLED_KEY = "_livinghello_source_recalled"
 ONEBOT_SEND_KEY = "_livinghello_onebot_send_message"
+STREAM_SENT_TEXT = "_livinghello_stream_sent_text"
 
 
 class _PrivateReceiptBot:
@@ -447,8 +448,8 @@ class ReplyDelivery:
                             return sent
                         self.health_sent(event, message, True)
                         self.trace_sent(event, incoming, "direct")
-                        if not plan:
-                            await self.note_sent(event, incoming)
+                        if not plan or _buffered_stream_packet:
+                            await self.note_sent(event, incoming, streaming=_buffered_stream_packet)
                         return sent
                     if plan["failed"]:
                         return
@@ -506,9 +507,7 @@ class ReplyDelivery:
                     if any(not isinstance(c, (Reply, At)) and type(c).__name__ != "Record"
                            for c in chain):
                         plan["header_sent"] = True
-                    await self.note_sent(event, chain)
-                    if _buffered_stream_packet and self.on_stream_sent and substantive(chain):
-                        self.on_stream_sent(event)
+                    await self.note_sent(event, chain, streaming=_buffered_stream_packet)
                     plan["body_sent"] = True
                     return sent
             finally:
@@ -602,14 +601,19 @@ class ReplyDelivery:
         if row:
             row["service"].sent(event, message, accepted)
 
-    async def note_sent(self, event, chain):
+    async def note_sent(self, event, chain, *, streaming=False):
         if not chain:
             return
         event.set_extra("_livinghello_actual_sent", True)
         event.set_extra("_livinghello_sent_has_content", True)
+        text = "".join(c.text for c in chain if isinstance(c, Plain))
         previous = event.get_extra("_livinghello_sent_text", "")
-        event.set_extra("_livinghello_sent_text", previous + "".join(
-            c.text for c in chain if isinstance(c, Plain)))
+        event.set_extra("_livinghello_sent_text", previous + text)
+        if streaming and self.on_stream_sent:
+            stream_text = event.get_extra(STREAM_SENT_TEXT, "") + text
+            event.set_extra(STREAM_SENT_TEXT, stream_text)
+            if substantive(chain):
+                self.on_stream_sent(event)
 
     @staticmethod
     def trace_sent(event, chain, source):

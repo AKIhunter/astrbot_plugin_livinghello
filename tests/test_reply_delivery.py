@@ -324,28 +324,99 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
     async def test_stream_history_updates_one_row_as_packets_succeed(self):
         self.enable_stream_segments()
         first, second = "先发出第一条。", "第二条也已送达。"
-        self.guard.config.update(expression_takeover_enabled=True, expression_punct_cleanup=False)
+        self.guard.config.update(expression_takeover_enabled=True, expression_punct_cleanup=False,
+                                 proactive_cooldown_seconds=60, duplicate_window_seconds=60)
         await self.guard.prepare_reply_delivery(self.event)
+        self.event.set_extra("_livinghello_proactive", True)
+        fingerprint = self.guard._fingerprint(self.event.message_str)
+        self.event.set_extra("_livinghello_fingerprint", fingerprint)
+        key = ("1001", fingerprint)
+        started = time.monotonic()
+        self.guard.proactive_inflight_until["1001"] = started + 60
+        next_event = Event(mid="next")
+        next_event.is_at_or_wake_command = False
         seen = []
 
         async def inspect_history():
-            seen.append(self.guard._fresh_bot_line("1001"))
+            seen.append((self.guard._fresh_bot_line("1001"),
+                         self.guard.last_proactive_reply.get("1001"),
+                         self.guard.replied_fingerprints.get(key)))
 
         self.event.after_send = inspect_history
 
         async def stream():
             yield Chain([Plain(first + "\n" + second)])
 
-        await self.event.send_streaming(stream(), True)
-        self.assertEqual(seen, ["", first])
-        self.assertEqual([packet.chain[0].text for packet in self.event.sent], [first, second])
-        self.assertEqual(self.guard._fresh_bot_line("1001"), first + second)
-        self.assertEqual(self.guard._fresh_bot_line("1002"), "")
-        self.assertEqual(self.guard._recent_context("1002", 8), [])
-        await self.guard.track_sent_message(self.event)
-        await self.guard.track_sent_message(self.event)
+        clock = SimpleNamespace(monotonic=lambda: started + len(self.event.sent))
+        with patch("main.time", clock):
+            await self.event.send_streaming(stream(), True)
+            first_sent_at = started + 1
+            self.assertEqual(seen, [("", None, None), (first, first_sent_at, first_sent_at)])
+            self.assertEqual([packet.chain[0].text for packet in self.event.sent], [first, second])
+            self.assertEqual(self.guard._fresh_bot_line("1001"), first + second)
+            self.assertEqual(self.guard._fresh_bot_line("1002"), "")
+            self.assertEqual(self.guard._recent_context("1002", 8), [])
+            self.assertTrue(self.guard._proactive_group_request_reason(next_event).startswith("cooldown_"))
+            self.assertNotIn("1001", self.guard.proactive_inflight_until)
+            await self.guard.track_sent_message(self.event)
+            await self.guard.track_sent_message(self.event)
+            self.assertEqual(self.guard.last_proactive_reply["1001"], first_sent_at)
+            self.assertEqual(self.guard.replied_fingerprints[key], first_sent_at)
         self.assertEqual([line for _, line in self.guard.recent_messages["1001"]],
                          [BOT_LINE_PREFIX + first + second])
+
+    async def test_policy_wrapped_stream_records_reply_with_expression_disabled(self):
+        await self.guard.check_incoming_message_policy(self.event)
+        await self.guard.prepare_reply_delivery(self.event)
+        self.assertIsNone(self.event.get_extra(OWNER_KEY))
+        await self.event.send(Chain([Plain("工具提示。")], llm=False))
+        self.assertEqual(self.guard._fresh_bot_line("1001"), "")
+
+        async def stream():
+            yield Chain([Plain("最终群聊回复。")])
+
+        await self.event.send_streaming(stream(), True)
+        self.assertFalse(self.event.stream_called)
+        self.assertEqual([packet.chain[0].text for packet in self.event.sent],
+                         ["工具提示。", "最终群聊回复。"])
+        self.assertEqual(self.guard._fresh_bot_line("1001"), "最终群聊回复。")
+        self.assertEqual([line for _, line in self.guard.recent_messages["1001"]],
+                         [BOT_LINE_PREFIX + "最终群聊回复。"])
+
+    async def test_policy_wrapped_stream_ignores_failed_and_blank_packets(self):
+        self.guard.config.update(expression_takeover_enabled=False,
+                                 proactive_cooldown_seconds=60, duplicate_window_seconds=60)
+        cases = (
+            ("1001", "发送失败。", False, None),
+            ("1002", " \t", None, None),
+            ("1003", "正文发送失败。", False, "工具提示。"),
+        )
+        for group, text, receipt, tool_prompt in cases:
+            with self.subTest(text=text, receipt=receipt, tool_prompt=tool_prompt):
+                event = Event(group=group)
+                send = event.send = AsyncMock(side_effect=[None, receipt] if tool_prompt else [receipt])
+                await self.guard.check_incoming_message_policy(event)
+                await self.guard.prepare_reply_delivery(event)
+                self.assertIsNone(event.get_extra(OWNER_KEY))
+                event.set_extra("_livinghello_proactive", True)
+                fingerprint = self.guard._fingerprint(event.message_str)
+                event.set_extra("_livinghello_fingerprint", fingerprint)
+                if tool_prompt:
+                    await event.send(Chain([Plain(tool_prompt)], llm=False))
+
+                async def stream():
+                    yield Chain([Plain(text)])
+
+                await event.send_streaming(stream(), True)
+                self.assertEqual([call.args[0].chain[0].text for call in send.await_args_list],
+                                 [tool_prompt, text] if tool_prompt else [text])
+                self.assertEqual(self.guard._fresh_bot_line(group), "")
+                await self.guard.track_sent_message(event)
+                await self.guard.track_sent_message(event)
+                self.assertNotIn(group, self.guard.last_proactive_reply)
+                self.assertNotIn((group, fingerprint), self.guard.replied_fingerprints)
+                self.assertEqual(self.guard._fresh_bot_line(group), "")
+                self.assertFalse(self.guard.recent_messages.get(group))
 
     async def test_stream_history_keeps_only_acknowledged_prefix(self):
         self.enable_stream_segments()
