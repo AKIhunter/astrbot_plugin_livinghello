@@ -173,6 +173,7 @@ class GroupRequestHostTest(unittest.IsolatedAsyncioTestCase):
         media_patch = patch("astrbot.core.agent_media", media, create=True)
         self.addCleanup(media_patch.stop)
         media_patch.start()
+        self.media = media
         provider = NS(provider_config={})
         providers = module("astrbot.core.provider.capabilities", supports_modality=lambda *_: False)
         providers.select_chat_provider = AsyncMock(return_value=provider)
@@ -213,7 +214,8 @@ class GroupRequestHostTest(unittest.IsolatedAsyncioTestCase):
         self.build_config = NS(provider_settings={}, provider_wake_prefix="", file_extract_enabled=False, timezone=None,
                                enable_message_delivery=False, llm_safety_mode=False, add_cron_tools=False,
                                group_message_history_enabled=False, tool_schema_mode="native", fallback_provider_ids=[],
-                               validate_provider_endpoint=False, call_request_hook=True)
+                               validate_provider_endpoint=False, call_request_hook=True,
+                               max_quoted_fallback_images=3)
         fixture = self
         class Session:
             def __init__(self, runtime, cid, umo): self.runtime, self.id, self.umo, self.closed = runtime, cid, umo, False
@@ -252,6 +254,33 @@ class GroupRequestHostTest(unittest.IsolatedAsyncioTestCase):
         req = await self.plugin._request_group_llm(event, prompt)
         event.set_extra("provider_request", req)  # Core's handler-yield boundary.
         return req
+
+    def install_native_quote_assembler(self):
+        source = Path(SOURCE) / "core/agent_media.py"
+        if not source.is_file():
+            self.skipTest("宿主快照缺少 core/agent_media.py")
+        from astrbot.api.message_components import Reply as MessageReply
+
+        class TextPart:
+            def __init__(self, text):
+                self.text = text
+
+        async def extract_quoted_message_text(_event, quote, *, settings):
+            return quote.message_str
+
+        namespace = {
+            "Reply": MessageReply,
+            "TextPart": TextPart,
+            "extract_quoted_message_text": extract_quoted_message_text,
+            "DEFAULT_QUOTED_MESSAGE_SETTINGS": object(),
+            "logger": logging.getLogger("livinghello-native-quote-test"),
+        }
+        extract(Path(SOURCE), "core/agent_media.py", {"append_quoted_content"}, namespace)
+        self.media.append_quoted_content = namespace["append_quoted_content"]
+
+        async def no_quoted_images(*_args, **_kwargs):
+            return []
+        self.ns["extract_quoted_message_images"] = no_quoted_images
 
     async def test_waiting_and_native_first_open_share_host_lock_not_private_lock(self):
         own, native = Event("plugin"), Event("native")
@@ -415,6 +444,65 @@ class GroupRequestHostTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(restored[-1].content, "remembered")
                     self.assertEqual(restored[0].content[0].text, "durable")
                     self.assertEqual(len(rows[0].content), 2)
+
+    async def test_quote_survives_handoff_for_native_quoted_content(self):
+        """The real 4.30.5 quote assembler must see an authorized Reply."""
+        self.install_native_quote_assembler()
+        from astrbot.api.message_components import Reply as MessageReply
+        self.plugin._policy = lambda: MessagePolicy({})
+
+        quote = MessageReply(id="r1", sender_id="456", sender_nickname="member",
+                             message_str="a" * 400 + " FULL-QUOTE-SUFFIX")
+        event = Event("ordinary follow-up", [quote, Plain("ordinary follow-up")])
+        original_chain = event.message_obj.message
+        await self.request(event, "ordinary follow-up")
+        built = await self.prepare(event)
+        text = "\n".join(getattr(part, "text", "")
+                          for part in built.provider_request.extra_user_content_parts)
+        self.assertEqual(text.count("FULL-QUOTE-SUFFIX"), 1)
+        self.assertEqual(event.message_obj.message, original_chain)
+
+    async def test_native_wake_filters_only_explicitly_foreign_quotes(self):
+        self.install_native_quote_assembler()
+        self.plugin._policy = lambda: MessagePolicy({})
+        for foreign in (False, True):
+            with self.subTest(foreign=foreign):
+                quote = Reply(id="r1", sender_id="456", message_str="NATIVE_QUOTE")
+                event = Event("native body", [quote, Plain("native body")])
+                object.__setattr__(quote, "group_id", "different" if foreign else event.get_group_id())
+                original = event.message_obj.message
+                built = await self.prepare(event)
+                req = built.provider_request
+                self.assertIn("native body", req.prompt)
+                text = "".join(getattr(part, "text", "") for part in req.extra_user_content_parts)
+                self.assertEqual(text.count("NATIVE_QUOTE"), 0 if foreign else 1)
+                self.assertIs(event.message_obj.message, original)
+                self.assertIs(original[0], quote)
+
+    async def test_quote_handoff_keeps_blacklist_and_unknown_author_isolated(self):
+        self.install_native_quote_assembler()
+        from astrbot.api.message_components import Reply as MessageReply
+
+        cases = (
+            (MessagePolicy({"message_blacklist_qq": ["999"]}), "456", "BLOCKED-QUOTE", None),
+            (MessagePolicy({}), "None", "UNKNOWN-AUTHOR-QUOTE", None),
+            (MessagePolicy({}), "456", "CROSS-GROUP-QUOTE", "2002"),
+        )
+        for policy, sender_id, suffix, group_id in cases:
+            with self.subTest(sender_id=sender_id):
+                self.plugin._policy = lambda policy=policy: policy
+                quote = MessageReply(id="r1", sender_id=sender_id,
+                                     sender_nickname="member", message_str="a" * 400 + suffix)
+                if group_id:
+                    object.__setattr__(quote, "group_id", group_id)
+                event = Event("ordinary follow-up", [quote, Plain("ordinary follow-up")])
+                original_chain = event.message_obj.message
+                await self.request(event, "ordinary follow-up")
+                built = await self.prepare(event)
+                text = "\n".join(getattr(part, "text", "")
+                                  for part in built.provider_request.extra_user_content_parts)
+                self.assertNotIn(suffix, text)
+                self.assertEqual(event.message_obj.message, original_chain)
 
     async def test_privacy_boundary_survives_real_event_stream_tool_steps_and_cancel(self):
         from input.guard_history_view import HistoryView

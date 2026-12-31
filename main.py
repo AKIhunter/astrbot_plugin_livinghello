@@ -29,7 +29,7 @@ else:
 
 if __package__:  # 作为插件包加载时走相对导入
     from .gate.guard_message_policy import (
-        FIELDS, MessagePolicy, QQ_PLATFORMS, event_source, HISTORY_CONTRACT,
+        FIELDS, MessagePolicy, QQ_PLATFORMS, event_source, quote_readable, HISTORY_CONTRACT,
     )
     from .gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from .images.guard_image_cache import ImageObservationCache
@@ -93,7 +93,7 @@ if __package__:  # 作为插件包加载时走相对导入
     from .observability.guard_diagnostics import record_boundary
 else:  # 单文件调试兜底
     from gate.guard_message_policy import (
-        FIELDS, MessagePolicy, QQ_PLATFORMS, event_source, HISTORY_CONTRACT,
+        FIELDS, MessagePolicy, QQ_PLATFORMS, event_source, quote_readable, HISTORY_CONTRACT,
     )
     from gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from images.guard_image_cache import ImageObservationCache
@@ -5120,8 +5120,7 @@ class Main(Star):
         getter = getattr(event, "get_messages", None)
         for component in getter() if callable(getter) else []:
             if isinstance(component, Reply):
-                if not self._policy_source_readable(event_source(event), component.sender_id,
-                                                    getattr(component, "group_id", None)):
+                if not quote_readable(self._policy(), event, component):
                     continue
                 if self._policy().black_active:
                     # 结构外的扁平引用可能混有嵌套作者；流水只记录已核验原作者的顶层文字。
@@ -5214,8 +5213,7 @@ class Main(Star):
             add(component, "current", sender)
         for component in components[:30]:
             if isinstance(component, Reply):
-                if not self._policy_source_readable(event_source(event), component.sender_id,
-                                                    getattr(component, "group_id", None)):
+                if not quote_readable(self._policy(), event, component):
                     continue
                 age = max(0, time.time() - float(component.time)) if component.time else 0
                 if not self.engine.context_age_allowed(age):

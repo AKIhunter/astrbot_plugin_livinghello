@@ -44,20 +44,38 @@ class ReadSpyEvent(QQEvent):
 
 class RuntimePolicyTest(unittest.IsolatedAsyncioTestCase):
     async def test_quote_metadata_and_images_use_actual_origin_before_body(self):
-        guard = plugin(gate_config(message_blacklist_qq=["789"]))
+        guard = plugin(gate_config(message_blacklist_qq=["789"], message_blacklist_groups=["888"]))
         nested = Reply(id="q2", sender_id="789", message_str="BLACK_BODY", chain=[Plain("BLACK_BODY")])
         outer = Reply(id="q3", sender_id="555", message_str="允许原文 BLACK_BODY",
                       chain=[Plain("允许原文"), nested, Image.fromURL("https://invalid.test/picture")])
         event = QQEvent(components=[Plain("当前消息"), outer])
         meta = guard._message_meta(event)
         self.assertNotIn("BLACK_BODY", str(meta))
+        self.assertTrue(guard._event_images(event))
         # 宿主 4.29 的 Reply 是 pydantic 模型且没有 group_id 字段，
         # 用 object.__setattr__ 写进 __dict__，模拟跨群引用消息的来源。
         object.__setattr__(outer, "group_id", "888")
-        # 群黑名单改为只监听记忆：允许读正文/图片，只禁止回复。
-        self.assertTrue(guard._event_images(event))
+        # 当前群 456 不应把群 888 的引用写入自己的上下文。
+        self.assertFalse(guard._event_images(event))
+        self.assertFalse(guard._message_meta(event)["reply_to"])
+        observation = await guard._understanding().parse(event)
+        self.assertNotIn("允许原文", observation.text)
+        self.assertFalse(observation.images)
+        # 同群只监听仍允许读取已核验作者，闸门不收集只读事件的图片。
+        event = QQEvent(group="888", components=[Plain("当前消息"), outer])
+        self.assertTrue(guard._event_policy(event)["read_allowed"])
+        self.assertFalse(guard._event_policy(event)["reply_allowed"])
+        self.assertFalse(guard._event_images(event))
+        self.assertIn("允许原文", str(guard._message_meta(event)))
+        observation = await guard._understanding().parse(event)
+        self.assertEqual(observation.text, "当前消息")
+        self.assertFalse(observation.images)
+        # 普通同群事件仍正常展开图片和正文，嵌套的黑名单作者除外。
+        object.__setattr__(outer, "group_id", "456")
+        event = QQEvent(components=[Plain("当前消息"), outer])
         observation = await guard._understanding().parse(event)
         self.assertIn("允许原文", observation.text)
+        self.assertNotIn("BLACK_BODY", observation.text)
         self.assertTrue(observation.images)
         await guard.terminate()
 

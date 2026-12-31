@@ -9,9 +9,9 @@ from collections import OrderedDict, deque
 from functools import partial
 
 try:
-    from ..gate.guard_message_policy import QQ_PLATFORMS, event_source
+    from ..gate.guard_message_policy import QQ_PLATFORMS, event_source, quote_group_matches, quote_readable
 except ImportError:
-    from gate.guard_message_policy import QQ_PLATFORMS, event_source
+    from gate.guard_message_policy import QQ_PLATFORMS, event_source, quote_group_matches, quote_readable
 
 KEY = "_livinghello_group_request"
 NATIVE_KEY = "_livinghello_native_group_request"
@@ -82,6 +82,18 @@ class GroupRequests:
             if event.get_extra("provider_request") is None:
                 event.set_extra(NATIVE_KEY, True)
                 event.set_extra(OWNER_KEY, asyncio.current_task())
+                # Direct wakes keep Core's prompt, mentions and media. Hide only
+                # explicitly foreign quotes until Core finishes collecting input.
+                from astrbot.api.message_components import Reply
+                original = getattr(getattr(event, "message_obj", None), "message", None)
+                if original:
+                    filtered = [c for c in original if not isinstance(c, Reply)
+                                or quote_group_matches(event, getattr(c, "group_id", None))]
+                    if len(filtered) != len(original):
+                        state = {"phase": "filtered", "components": original}
+                        event.set_extra(KEY, state)
+                        event.message_obj.message = filtered
+                        self._schedule_restore(event, state)
             return
         if state["phase"] != "created":
             return
@@ -100,8 +112,16 @@ class GroupRequests:
         event.set_extra(NATIVE_KEY, True)
         event.set_extra(OWNER_KEY, asyncio.current_task())
         event.message_str = prefix + state["prompt"]
-        from astrbot.api.message_components import Plain
-        event.message_obj.message = [Plain(state["prompt"])]
+        from astrbot.api.message_components import Plain, Reply
+        quote = next((component for component in state["components"] or ()
+                      if isinstance(component, Reply)), None)
+        components = [Plain(state["prompt"])]
+        if self._handoff_quote_allowed(event, quote):
+            components.append(quote)
+        event.message_obj.message = components
+        self._schedule_restore(event, state)
+
+    def _schedule_restore(self, event, state):
         task = asyncio.current_task()
         state["owner"] = task
         state["restore"] = partial(self.restore, event)
@@ -109,13 +129,28 @@ class GroupRequests:
         if task is not None:
             task.add_done_callback(state["restore"])
 
+    def _handoff_quote_allowed(self, event, quote):
+        """Keep only a policy-approved current quote for Core input assembly."""
+        if quote is None or self.private(event):
+            return False
+        sender_id = str(getattr(quote, "sender_id", "") or "").strip()
+        if not sender_id or sender_id.casefold() in {"0", "none", "null"}:
+            return False
+        try:
+            return quote_readable(self.plugin._policy(), event, quote)
+        except Exception:
+            return False
+
     def restore(self, event, _finished=None):
         state = event.get_extra(KEY)
-        if not state or "body" not in state:
+        if not state or "components" not in state:
             return
-        event.message_str = state.pop("body")
         event.message_obj.message = state.pop("components")
-        event.set_extra("_consumed_provider_prefix", state.pop("consumed_prefix"))
+        if state["phase"] == "filtered":
+            event.set_extra(KEY, None)
+        else:
+            event.message_str = state.pop("body")
+            event.set_extra("_consumed_provider_prefix", state.pop("consumed_prefix"))
         self.pending.pop(id(event), None)
         owner = state.pop("owner", None)
         callback = state.pop("restore", None)
@@ -127,7 +162,7 @@ class GroupRequests:
         ours = state is not None and state["phase"] == "native"
         if not ours and event.get_extra(NATIVE_KEY) is not True:
             return
-        if ours:
+        if ours or (state and state["phase"] == "filtered"):
             self.restore(event)
         conversation = getattr(request, "conversation", None)
         if (self.closed or conversation is None

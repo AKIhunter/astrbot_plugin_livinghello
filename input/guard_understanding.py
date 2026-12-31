@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 try:
-    from ..gate.guard_message_policy import event_source
+    from ..gate.guard_message_policy import event_source, quote_group_matches
     from ..observability.guard_request_trace import emit
 except ImportError:
-    from gate.guard_message_policy import event_source
+    from gate.guard_message_policy import event_source, quote_group_matches
     from observability.guard_request_trace import emit
 
 import asyncio
@@ -546,7 +546,8 @@ class Understanding:
                         text = "[引用链展开已关闭或达到层数上限]"
                     else:
                         author_id = str(read(data, "sender_id", "user_id", default=""))
-                        if author_id and not allowed(data, author_id):
+                        if not quote_group_matches(event, read(data, "group_id")) or (
+                                author_id and not allowed(data, author_id)):
                             lines.append("[引用来源受名单限制，未展开]")
                             continue
                         content = read(data, "chain", "content", default=[])
@@ -560,6 +561,9 @@ class Understanding:
                                 try:
                                     fetched = await fetch("get_msg", message_id=mid)
                                     origin = fetched
+                                    if not quote_group_matches(event, read(fetched, "group_id")):
+                                        lines.append("[引用来源与当前会话不符，未展开]")
+                                        continue
                                     if allowed(fetched):
                                         content = read(fetched, "message", default=[])
                                         fallback = ""

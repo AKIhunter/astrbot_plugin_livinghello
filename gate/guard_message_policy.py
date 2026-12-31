@@ -96,6 +96,21 @@ def event_source(event):
             "session_id": str(getattr(event, "unified_msg_origin", "") or "")}
 
 
+def quote_group_matches(event, group_id):
+    """引用可省略群号，显式群号必须与当前事件一致。"""
+    if group_id is None or group_id == "":
+        return True
+    return str(group_id) == str(getattr(event, "get_group_id", lambda: "")() or "")
+
+
+def quote_readable(policy, event, quote):
+    if not quote_group_matches(event, getattr(quote, "group_id", None)):
+        return False
+    source = event_source(event)
+    source["sender_id"] = str(getattr(quote, "sender_id", None) or "").strip()
+    return policy.check(**source)["read_allowed"]
+
+
 class MessagePolicy:
     def __init__(self, config):
         self.values = MappingProxyType({key: () for key in FIELDS})
