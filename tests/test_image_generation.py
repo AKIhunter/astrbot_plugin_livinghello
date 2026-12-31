@@ -935,7 +935,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_duplicate_event_does_not_call_or_send_twice(self):
         event=Event()
-        self.assertIn("图片已生成",await self.service.generate(event,"画一只猫"))
+        self.assertIn("照片已经拍好了",await self.service.generate(event,"画一只猫"))
         event.send.assert_not_awaited()
         await self.deliver(event)
         self.assertIn("已请求过",await self.service.generate(event,"画一只猫"))
@@ -947,7 +947,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.service.values["daily_limit"]=1
         events = [Event(str(i)) for i in range(8)]
         results=await asyncio.gather(*(self.service.generate(event,"画猫") for event in events))
-        self.assertEqual(sum("图片已生成" in r for r in results),1)
+        self.assertEqual(sum("照片已经拍好了" in r for r in results),1)
         self.assertEqual(self.service._request.await_count,1)
         self.assertEqual(self.service.used(),0)
         self.assertEqual(self.service.quota_reason(),"quota_busy")
@@ -1001,7 +1001,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         event.set_extra("_livinghello_pending_image",
                         {"path":str(self.output),"request_id":request_id})
         event.send.side_effect=[OSError("offline-once"),None]
-        self.service.generate=AsyncMock(return_value="图片已生成。")
+        self.service.generate=AsyncMock(return_value="照片已经拍好了。")
         with patch("images.guard_image_settings.asyncio.sleep",new=AsyncMock()), \
                 patch("images.guard_image_settings.random.choice", side_effect=lambda items: items[0]):
             await self.service._run_image_job(event,job)
@@ -1021,7 +1021,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
                         {"path":str(self.output),"request_id":request_id})
         # 明确 False 才允许再送同一张图；两次都拒收后发送待核对说明。
         event.send.side_effect=[False,False,None]
-        self.service.generate=AsyncMock(return_value="图片已生成。")
+        self.service.generate=AsyncMock(return_value="照片已经拍好了。")
         with patch("images.guard_image_settings.asyncio.sleep",new=AsyncMock()):
             await self.service._run_image_job(event,job)
         self.assertEqual(event.send.await_count,3)
@@ -1087,14 +1087,14 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service._request.await_count,3)
 
     async def test_missing_reference_never_requests_or_consumes(self):
-        self.assertIn("补充图片",await self.service.generate(Event(),"换背景",True))
+        self.assertIn("重新发我一下原图",await self.service.generate(Event(),"换背景",True))
         self.service._request.assert_not_awaited()
         self.assertEqual(self.service.used(),0)
 
     async def test_reference_is_taken_from_current_event(self):
         event=Event(images=[Image(file=str(self.output))])
         result=await self.service.generate(event,"换成蓝色",True)
-        self.assertIn("图片已生成",result)
+        self.assertIn("照片已经拍好了",result)
         reference=self.service._request.await_args.args[-1]
         self.assertEqual(reference[0],self.output.read_bytes())
 
@@ -1242,7 +1242,7 @@ class ImageHttpTests(unittest.IsolatedAsyncioTestCase):
         self.service._request = lambda *args: ImageSettings._request(self.service, *args)
         try:
             result = await self.service.generate(event, "仅本地HTTP生图")
-            self.assertIn("图片已生成", result)
+            self.assertIn("照片已经拍好了", result)
             event.send.assert_not_awaited()
             await self.deliver(event)
             row = await trace.get(event.get_extra(ID_KEY))

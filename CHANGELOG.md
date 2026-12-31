@@ -1,5 +1,19 @@
 # 更新日志
 
+## 2.11.54 - 2027-01-01
+
+### 🐛 修复
+
+- **引用自己发过的成图时找回参考图**：宿主把引用链里的图片本地化失败（只剩 QQ 文件名 `3881…png`）时，`use_reference` 请求会读不到参考图并直接失败。现在 `prepare_image_job` 与 `generate` 在参考图不可用时，按引用消息 ID 匹配 `image_receipts.platform_message_id`，从回执里的本地成图路径恢复参考图；预检阶段先找回参考图并写入 `job["reference"]`，绑定承诺时据此保存 `reference_asset`，后续续跑可继续图生图。
+- **参考图缺失落明确失败类型**：参考图缺失或不可读时不再只返回文案，而是记录 `kind=reference_missing`（`failure_class=reference_missing`）的失败回执并交接给 LE，不再被兜底成 `result_unknown`（导致 LE 按「等待核对」处理且无法追问补图）。`_notify_image_failure` 在更新交接前先补写回执，避免预检失败没有回执行导致交接上下文丢失。
+- 补引用（`material_choice=resume`）时主模型若给了完整画面描述，保留本次描述，不再被待定时保存的用户原话覆盖。
+- 回复话术：成功/占用/取消等模型可见文案改为「照片已经拍好了」，并提示用「拍」的口语、不要说「生成」。
+
+### 🧪 测试
+
+- 新增 `tests/test_reference_receipt_recovery.py`：引用成图宿主本地化失败时回执找回参考图、`reference_missing` 明确失败回执、补引用保留完整描述。
+- 更新成功文案断言（`照片已经拍好了`）。
+
 ## 2.11.53 - 2026-12-31
 
 ### 🐛 修复

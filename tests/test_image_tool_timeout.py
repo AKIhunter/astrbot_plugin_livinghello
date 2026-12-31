@@ -86,7 +86,7 @@ class ImageToolTimeoutTests(unittest.IsolatedAsyncioTestCase):
         event = fixtures.Event()
         with patch("images.guard_image_settings.asyncio.wait_for", new=fake_wait_for):
             result = await self.service.generate(event, "猫", _execute=True)
-        self.assertIn("图片已生成", result)
+        self.assertIn("照片已经拍好了", result)
         self.assertEqual(seen, [IMAGE_REQUEST_TIMEOUT_SECONDS])
         # 配置里的 timeout_seconds 不再是本次上游请求的等待值。
         self.assertNotEqual(seen[0], 240)
@@ -120,7 +120,7 @@ class ImageToolTimeoutTests(unittest.IsolatedAsyncioTestCase):
         event = fixtures.Event()
         with patch("images.guard_image_settings.asyncio.sleep", new=AsyncMock()):
             result = await self.service.generate(event, "猫", _execute=True)
-        self.assertIn("图片已生成", result)
+        self.assertIn("照片已经拍好了", result)
         self.assertEqual(self.service._request.await_count, 3)
         self.assertIsNotNone(event.get_extra("_livinghello_pending_image"))
         self.assertIsNone(event.get_extra("_livinghello_image_failure"))
@@ -133,7 +133,7 @@ class ImageToolTimeoutTests(unittest.IsolatedAsyncioTestCase):
         event = fixtures.Event()
         with patch("images.guard_image_settings.asyncio.sleep", new=AsyncMock()):
             result = await self.service.generate(event, "窗边的猫，眼神撩。", _execute=True)
-        self.assertIn("图片已生成", result)
+        self.assertIn("照片已经拍好了", result)
         self.service.prompt_text.complete.assert_awaited_once()
         self.assertEqual([call.args[2] for call in self.service._request.await_args_list],
                          ["窗边的猫，眼神撩。", "窗边的猫，眼神柔媚。"])

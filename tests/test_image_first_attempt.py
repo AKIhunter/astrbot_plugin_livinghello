@@ -37,7 +37,7 @@ class FirstAttemptTests(unittest.IsolatedAsyncioTestCase):
         event = fixtures.Event()
         with patch("images.guard_image_settings.emit") as trace:
             result = await self.service.generate(event, "女孩仰躺在床上看书", _execute=True)
-        self.assertIn("图片已生成", result)
+        self.assertIn("照片已经拍好了", result)
         self.assertEqual(self.sent_prompts(), ["女孩仰躺在床上看书"])
         self.service.prompt_text.complete.assert_not_awaited()
         guarded = event.get_extra("_livinghello_prompt_guard")
@@ -59,7 +59,7 @@ class FirstAttemptTests(unittest.IsolatedAsyncioTestCase):
         event = fixtures.Event()
         with patch("images.guard_image_settings.asyncio.sleep", new=AsyncMock()):
             result = await self.service.generate(event, "窗边的猫，眼神撩。", _execute=True)
-        self.assertIn("图片已生成", result)
+        self.assertIn("照片已经拍好了", result)
         self.service.prompt_text.complete.assert_awaited_once()
         self.assertEqual(self.sent_prompts(), ["窗边的猫，眼神撩。", "窗边的猫，眼神柔媚。"])
         pending = event.get_extra("_livinghello_pending_image")
@@ -101,7 +101,7 @@ class FirstAttemptTests(unittest.IsolatedAsyncioTestCase):
         event = fixtures.Event()
         with patch("images.guard_image_settings.asyncio.sleep", new=AsyncMock()):
             result = await self.service.generate(event, "a cat with a neckline", _execute=True)
-        self.assertIn("图片已生成", result)
+        self.assertIn("照片已经拍好了", result)
         # 首次原句；失败后复用现有等义替换，已有可用改写就不再调用改词模型。
         self.assertEqual(self.sent_prompts(),
                          ["a cat with a neckline", "a cat with a collar"])
@@ -157,7 +157,7 @@ class FirstAttemptTests(unittest.IsolatedAsyncioTestCase):
         event = fixtures.Event()
         with patch("images.guard_image_settings.asyncio.sleep", new=AsyncMock()):
             result = await self.service.generate(event, "画猫", _execute=True)
-        self.assertIn("图片已生成", result)
+        self.assertIn("照片已经拍好了", result)
         self.assertEqual(len(self.sent_prompts()), 2)
         await self.deliver(event)
         self.assertEqual(event.send.await_count, 1)

@@ -33,7 +33,7 @@ class ImageDirectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def generate_and_send(self, e, prompt=INTENT):
         answer = await self.service.generate(e, prompt)
-        self.assertIn("图片已生成", answer)
+        self.assertIn("照片已经拍好了", answer)
         rid = e.get_extra("_livinghello_pending_image")["request_id"]
         await self.deliver(e)
         e.send.assert_awaited_once()

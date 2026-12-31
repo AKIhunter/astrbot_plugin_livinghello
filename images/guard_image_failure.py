@@ -98,6 +98,7 @@ REASONS = {
     "delivery_unknown": "图片已经弄好了，不过我还不确定你有没有收到，先确认一下。",
     "quota_exhausted": "今天的图片数量已经到上限了，这张得等一等。",
     "quota_busy": "这会儿暂时接不了新图，这张还没开始。",
+    "reference_missing": "这张照片我这边没打开，你重新发我一下原图？",
 }
 # 重试耗尽后的超时只换失败类型与回执分类；给用户的说明沿用现有“这次没能开始”。
 REASONS["timeout"] = REASONS["provider_error"]
@@ -129,4 +130,5 @@ def failure_class_of(exc, kind, *, requested):
         "prompt_too_long": "prompt_too_long",
         "prompt_adjustment_required": "prompt_adjustment_required",
         "timeout": "timeout",
+        "reference_missing": "reference_missing",
     }.get(kind, "result_unknown" if requested else "provider_error")

@@ -834,6 +834,19 @@ class ImageSettings:
         event.set_extra("_livinghello_image_result", payload)
         return payload["status"]
 
+    def ensure_receipt(self, event, failure):
+        """预检失败（未 reserve）也要有回执可交接；已有回执不覆盖、不动额度状态。"""
+        rid = failure.get("request_id")
+        if not rid or not self.ledger:
+            return
+        try:
+            with self._connect() as db:
+                if db.execute("SELECT 1 FROM image_receipts WHERE request_id=?", (rid,)).fetchone():
+                    return
+        except (sqlite3.Error, OSError):
+            return
+        self.save_receipt(event, failure, "failed", settle=False)
+
     def update_receipt_handoff(self, rid, state, **fields):
         """只更新回执中的交接字段，不改额度/发送终态。"""
         if not rid:
@@ -1362,6 +1375,53 @@ class ImageSettings:
         items = candidates(event)
         return [items[0].image] if len(items) == 1 else []
 
+    @staticmethod
+    def quoted_message_ids(event):
+        """本轮引用到的平台消息 ID（含宿主无法本地化的图片引用）。"""
+        ids = []
+        for source in event.get_extra("_livinghello_fragment_sources", ()) or (event,):
+            for part in getattr(source, "get_messages", lambda: ())():
+                if type(part).__name__ == "Reply":
+                    rid = str(getattr(part, "id", "") or "")
+                    if rid and rid not in ids:
+                        ids.append(rid)
+        return ids
+
+    def receipt_reference(self, event):
+        """引用的是本插件发过的成图时，用回执里的成图路径找回原图。
+
+        宿主对引用链图片本地化失败（只剩 QQ 文件名）时，用户引用的仍是
+        自己刚发的那张图；回执保存了 platform_message_id 与本地 path，
+        这里按引用消息 ID 反查，避免参考图读不到直接失败。
+        """
+        ids = self.quoted_message_ids(event)
+        if not ids or not self.ledger or not self.ledger.is_file():
+            return None
+        try:
+            with closing(sqlite3.connect(self.ledger.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                rows = db.execute(
+                    "SELECT payload FROM image_receipts WHERE status='sent' "
+                    "ORDER BY updated DESC LIMIT 300").fetchall()
+        except (sqlite3.Error, OSError):
+            return None
+        for (payload,) in rows:
+            try:
+                item = json.loads(payload)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("platform_message_id") or "") not in ids:
+                continue
+            path = Path(str(item.get("path") or ""))
+            try:
+                if not path.is_file() or path.stat().st_size > MAX_IMAGE_BYTES:
+                    continue
+                return self._check_image(path.read_bytes())
+            except (OSError, NativeReplyError):
+                continue
+        return None
+
     async def prepare_image_job(self, event, prompt, use_reference):
         self.refresh()
         cached = event.get_extra("_livinghello_image_job")
@@ -1420,29 +1480,35 @@ class ImageSettings:
             job.update(status="failed", preflight_reason="reference_missing", reply="需要原图才能保留细节，请重新提供。")
             return job["reply"]
         refs = self.references(event) if use_reference else []
-        if use_reference and not refs:
-            job.update(status="failed", preflight_reason="reference_missing",
-                       reply="需要参考图，请自然地请用户补图，不要承诺已经开画。")
-            return job["reply"]
+        if use_reference:
+            # 先读本轮消息/引用里的图；读不到时按引用消息 ID 从已发成图回执找回原图
+            # （宿主对引用链图片本地化失败时只剩 QQ 文件名，但回执里有本地 path）。
+            reference = None
+            if refs:
+                try:
+                    reference = await asyncio.wait_for(
+                        self._reference_data(refs[0], job["values"]),
+                        min(REFERENCE_PREFLIGHT_TIMEOUT, job["values"]["timeout_seconds"]))
+                except Exception:
+                    reference = None
+            if reference is None:
+                reference = self.receipt_reference(event)
+            if reference is None:
+                if refs:
+                    self.material_choices.unreadable(event, prompt, event.get_extra(IMAGE_SUBJECT))
+                job.update(status="failed", preflight_reason="reference_missing",
+                           reply=("没能读取参考图，请自然请对方重新发图。" if refs
+                                  else "需要参考图，请自然地请用户补图，不要承诺已经开画。"))
+                return job["reply"]
+            job["reference"] = reference
         try:
             if reason := self.quota_reason():
                 raise ImageQuotaError(reason)
             values = job["values"]
-            if refs and event.get_extra(IMAGE_INTENT):
-                try:
-                    # Validate once and pass the actual reference to generation in memory.
-                    job["reference"] = await asyncio.wait_for(
-                        self._reference_data(refs[0], values),
-                        min(REFERENCE_PREFLIGHT_TIMEOUT, values["timeout_seconds"]))
-                except Exception:
-                    self.material_choices.unreadable(event, prompt, event.get_extra(IMAGE_SUBJECT))
-                    job.update(status="failed", preflight_reason="reference_missing",
-                               reply="没能读取参考图，请自然请对方重新发图。")
-                    return job["reply"]
-                if self.blocked(event):
-                    self.release_reservation(job)
-                    job.update(status="cancelled", reply="本轮已取消，不要再回应或生图。")
-                    return job["reply"]
+            if self.blocked(event):
+                self.release_reservation(job)
+                job.update(status="cancelled", reply="本轮已取消，不要再回应或生图。")
+                return job["reply"]
             connection = self.connection(values)
             if event.get_extra(IMAGE_INTENT):
                 card = await self.resolve_character_card(event, values)
@@ -1625,6 +1691,7 @@ class ImageSettings:
                 "prompt_too_long": "prompt_too_long",
                 "prompt_adjustment_required": "prompt_adjustment_required",
                 "timeout": "timeout",
+                "reference_missing": "reference_missing",
             }.get(kind, "result_unknown"),
             provider_status=int(provider_status or 0),
             provider_code=str(provider_code or "")[:80],
@@ -1698,6 +1765,9 @@ class ImageSettings:
             await self.finish_image(event, failure, "unknown" if failure["kind"] in {
                 "result_unknown", "delivery_unknown"} else "failed")
             return
+        # 先落回执再更新交接状态：预检失败（如参考图缺失）没有 reserve 过，
+        # 不先插入回执会导致 update_receipt_handoff 找不到行、交接上下文丢失。
+        self.ensure_receipt(event, failure)
         # 先持久化 pending，再调用 LE；即使 handoff 超时，启动后仍可重试。
         self.update_receipt_handoff(
             failure["request_id"], "pending", **failure)
@@ -1995,7 +2065,7 @@ class ImageSettings:
             await self.prepare_receipt_context(event)
         pending = event.get_extra("_livinghello_pending_image")
         if pending and not _execute:
-            return "本轮已有一张已生成的图片等待发送；这次调用未执行，不要声称两张都完成。"
+            return "本轮已有一张拍好的照片等待发送；这次调用未执行，不要声称两张都完成。"
         self.refresh()
         if getattr(self.plugin, "_livinghello_detached_enabled", False) and not _execute:
             try:
@@ -2055,20 +2125,32 @@ class ImageSettings:
                 job = {}
             self.image_progress(event, promise_id=event.get_extra("_livinghello_requested_promise"))
             refs = self.references(event) if use_reference and "reference" not in job else []
-            if use_reference and not refs and "reference" not in job:
-                terminal_reason = "reference_missing"
-                return "图生图需要本次消息或引用中的图片，请用户补充图片。"
-            # 上传前读来源；无效图片不计生图额度。
-            try:
-                reference = await self._reference_data(refs[0], values) if refs else job.pop("reference", None)
-            except Exception:
-                self.material_choices.unreadable(event, prompt, event.get_extra(IMAGE_SUBJECT))
-                terminal_reason = "reference_missing"
-                return "指定的素材没能读取；请用户重新发或引用该图，原画面要求已保留。"
+            reference = None
+            if use_reference:
+                if refs:
+                    try:
+                        reference = await self._reference_data(refs[0], values)
+                    except Exception:
+                        self.material_choices.unreadable(event, prompt, event.get_extra(IMAGE_SUBJECT))
+                        reference = None
+                if reference is None and "reference" in job:
+                    reference = job.pop("reference", None)
+                if reference is None:
+                    # 宿主没把引用里的图带进事件（或本地化失败）时，按引用消息 ID 找回自己发过的成图。
+                    reference = self.receipt_reference(event)
+            else:
+                reference = job.pop("reference", None) if "reference" in job else None
             if reference is None:
                 # LE 重排/续轮时事件里没有原图片组件，由承诺流程恢复暂存的参考图。
                 reference = event.get_extra("_livinghello_promise_reference")
                 event.set_extra("_livinghello_promise_reference", None)
+            if use_reference and reference is None:
+                terminal_reason = "reference_missing"
+                failure = self._image_failure(
+                    event, dict(prompt=prompt.strip(), use_reference=use_reference),
+                    "reference_missing")
+                await self.finish_image(event, failure, "failed")
+                return failure["reason"]
             chain = event.get_extra(cont.KEY)
             if chain and not use_reference and chain["generation_mode"] == "image_to_image":
                 reference = self.parent_reference(event, chain)
@@ -2205,7 +2287,7 @@ class ImageSettings:
                     reason="reply_cancelled")
                 terminal_status, terminal_reason = "cancelled", "reply_cancelled_after_generation"
                 emit(event, "image_delivery", "cancelled", reason=terminal_reason)
-                return "图片已生成但回复已取消，未发送；不扣发送额度。"
+                return "照片拍好了但回复已取消，未发送；不扣发送额度。"
             # 不在这里直接发图：先把图挂到本轮事件上，等主回复送出后再单独发一条。
             # 「先承接需求、后给图」的两个气泡，比图先砸过去更像真人说话。
             if event.get_extra("_livinghello_delivery_blocked"):
@@ -2252,9 +2334,10 @@ class ImageSettings:
             # 把服务端改写后的画法回传：主模型据此知道自己真正画了什么，
             # 后续追问不至于全靠猜；明确禁止复述，避免把画法念给用户听。
             drawn = f"服务端实际按「{revised}」绘制。" if revised else ""
-            return ("图片已生成。" + drawn
+            return ("照片已经拍好了。" + drawn
                     + "会在本条回复发出之后作为独立消息自动发送。"
-                    "请用一句话承接用户的需求，不要复述画法，也不要再调用本工具。")
+                    "请用一句符合人设的口语承接（说拍好了、拍给你了这类），"
+                    "不要用「生成」这种机器词，不要复述画法，也不要再调用本工具。")
         except asyncio.CancelledError:
             terminal_status, terminal_reason = "cancelled", "task_cancelled"
             self.record_interrupted(event, {

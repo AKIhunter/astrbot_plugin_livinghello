@@ -45,7 +45,7 @@ class ImageIssueTests(unittest.IsolatedAsyncioTestCase):
         event = fixtures.Event()
         with patch("images.guard_image_settings.asyncio.sleep", new=AsyncMock()):
             result = await self.service.generate(event, "cat", _execute=True)
-        self.assertIn("图片已生成", result)
+        self.assertIn("照片已经拍好了", result)
         self.assertEqual(self.service._request.await_count, 2)
         self.assertEqual(self.service.used(), 0)
         self.assertIsNotNone(event.get_extra("_livinghello_pending_image"))

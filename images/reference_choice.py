@@ -220,6 +220,12 @@ class Choices:
         if number is not None:
             choices = [v for v in choices if type(number) is int and v.index == number]
         prompt = old[2] if mode == "resume" else args.get("prompt", "")
+        if mode == "resume":
+            # 补引用时主模型若给了本轮完整画面描述（比待定时保留的原要求更具体），
+            # 采用本次描述，避免完整的画面要求被用户原话覆盖。
+            fresh = str(args.get("prompt") or "").strip()
+            if len(fresh) >= 20 and len(fresh) > len(str(old[2] or "").strip()):
+                prompt = fresh
         change = args.get("material_update") if mode == "resume" else None
         if change and isinstance(change, str) and not prompt.endswith("：" + change):
             prompt += "\n用户本次明确更新（冲突处以本次为准）：" + change

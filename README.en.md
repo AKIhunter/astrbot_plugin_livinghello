@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.53-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.54-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -118,6 +118,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.54** recovers the reference image from the sent-image receipt when the host cannot localize a quoted image (only the QQ file name survives): it matches the quoted message id against `image_receipts.platform_message_id` and uses the local generated file, so reference requests no longer fail immediately. Missing references now record an explicit `reference_missing` failure instead of `result_unknown`, the preflight resolves and stores the reference before binding a promise, and a resumed quote keeps the full fresh scene description. See the [changelog](CHANGELOG.md).
 
 **2.11.53** lets a failed receipt resume when its scope hash changed across restarts (same `promise_id` and `failed` status), instead of returning to waiting immediately. See the [changelog](CHANGELOG.md).\n\n**2.11.50** includes the current prompt hash and history length in the promise rewrite cache key so a re-run of the same round never reuses proposals made for an older prompt. See the [changelog](CHANGELOG.md).
 
