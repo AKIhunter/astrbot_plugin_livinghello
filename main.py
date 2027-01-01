@@ -12,10 +12,11 @@ import time
 from collections import defaultdict, deque
 from dataclasses import replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from sys import maxsize
 
-from astrbot.api.event import AstrMessageEvent, MessageChain, filter
+from astrbot.api.event import AstrMessageEvent, MessageChain, ResultContentType, filter
 from astrbot.api.message_components import At, Image, Plain, Reply
 from astrbot.api.provider import LLMResponse, ProviderRequest
 from astrbot.api.star import Context, Star, StarTools
@@ -4308,7 +4309,10 @@ class Main(Star):
             return
         result = event.get_result()
         chain = getattr(result, "chain", None) or []
-        if chain and not await self._acquire_scene_send_lock(event):
+        # STREAMING_FINISH 只收尾，宿主在此阶段不会发送或触发 after_message_sent。
+        if (chain
+                and getattr(result, "result_content_type", None) != ResultContentType.STREAMING_FINISH
+                and not await self._acquire_scene_send_lock(event)):
             return
         if not event.get_extra("_livinghello_send_patched", False):
             event.set_extra("_livinghello_sent_text", " ".join(
@@ -4318,7 +4322,7 @@ class Main(Star):
 
     @filter.after_message_sent(priority=99)
     async def release_scene_send_lock(self, event: AstrMessageEvent):
-        """发送完成后释放 scene 锁；失败/异常也由 done 钩子兜底释放。"""
+        """发送完成后立即释放场景锁，未触发此钩子时由请求任务收尾释放。"""
         self._release_scene_send_lock(event)
 
     @filter.after_message_sent(priority=100)
@@ -4638,8 +4642,20 @@ class Main(Star):
         lock = locks.get(scene)
         if lock is None:
             lock = locks[scene] = asyncio.Lock()
-        await lock.acquire()
-        event.set_extra("_livinghello_scene_send_lock", lock)
+        try:
+            await lock.acquire()
+        except asyncio.CancelledError:
+            # 宿主可能捕获装饰钩子的取消异常，清空结果以阻止未持锁的事件发送。
+            result = event.get_result()
+            if result is not None:
+                result.chain = []
+            event.stop_event()
+            raise
+        task = asyncio.current_task()
+        release = partial(self._release_scene_send_lock, event)
+        event.set_extra("_livinghello_scene_send_lock", (lock, task, release))
+        if task is not None:
+            task.add_done_callback(release)
         # 排队期间可能被撤回/水位取消；取消的 turn 不进入发送队列。
         reason = (event.get_extra("_livinghello_delivery_blocked")
                   or self._stale_reason(event, scene))
@@ -4653,16 +4669,19 @@ class Main(Star):
             return False
         return True
 
-    def _release_scene_send_lock(self, event: AstrMessageEvent) -> None:
-        lock = event.get_extra("_livinghello_scene_send_lock")
-        if lock is None:
+    def _release_scene_send_lock(
+        self, event: AstrMessageEvent, finished_task: asyncio.Task | None = None,
+    ) -> None:
+        owner = event.get_extra("_livinghello_scene_send_lock")
+        if owner is None:
             return
-        try:
-            if lock.locked():
-                lock.release()
-        except RuntimeError:
-            pass
+        lock, task, release = owner
+        if finished_task is not None and task is not finished_task:
+            return
         event.set_extra("_livinghello_scene_send_lock", None)
+        if task is not None:
+            task.remove_done_callback(release)
+        lock.release()
 
     def _clear_reply_turn(self, event: AstrMessageEvent) -> None:
         job = event.get_extra("_livinghello_image_job")

@@ -21,6 +21,12 @@ def install_framework_stubs():
     api.logger = logging.getLogger("at-guard-offline")
     events = mod("astrbot.api.event")
     events.AstrMessageEvent = object
+
+    class ResultContentType(enum.Enum):
+        STREAMING_FINISH = enum.auto()
+
+    events.ResultContentType = ResultContentType
+
     class MessageChain:
         def __init__(self):
             self.chain = []
