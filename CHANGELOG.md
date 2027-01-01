@@ -1,5 +1,16 @@
 # 更新日志
 
+## 2.11.72 - 2027-01-02
+
+### 🐛 修复 / 优化
+
+- **提示词模型故障等待不再永久卡住**：上一轮因改词/起稿模型不可用而落下的等待记录（`reason_code=prompt_text_*`）在后续重排或用户追问时不再直接返回等待，而是像普通内容拒绝一样重新进入改词/起稿流程；模型恢复或降级主模型成功后即可继续出图。仍不可用时返回等待且不消耗改词次数（失败不计使用）。
+
+### 🧪 测试
+
+- `tests/test_image_generation.py`：新增等待记录（`kind=content_rejected` 与 `kind=prompt_adjustment_required`）重排后模型恢复出图、仍不可用保持等待且不计数 3 例。
+- 生图与承诺图相关 12 个测试文件 258 passed；`provider_error_repair_e2e`、`promise_followup_verbatim_e2e` 两个回放脚本 OK。
+
 ## 2.11.71 - 2027-01-02
 
 ### 🐛 修复 / 优化

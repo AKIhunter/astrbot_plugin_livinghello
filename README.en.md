@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.71-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.72-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -119,11 +119,11 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 
 ## 📜 Release notes
 
+**2.11.72** Promises that waited because the prompt-text model was unavailable (`prompt_text_*`) are no longer stuck forever: rescheduling or a follow-up retries drafting/rewriting, and once the model recovers or falls back they continue to generate; while still unavailable they keep waiting without consuming an edit attempt. See the [changelog](CHANGELOG.md).
+
 **2.11.71** Prompt-text requests now retry on errors and only successful returns count as a use; after retries fail LH temporarily falls back to the session's main chat model, probes the configured model in the background, switches back when it recovers, and alerts admins with the config item and remediation if it stays down. See the [changelog](CHANGELOG.md).
 
 **2.11.70** Refactor: repairable-failure rules now live once in `guard_image_failure.py` (the promise module's private copy is gone), the two duplicate rewrite-retry branches in `_request_round` are merged into one linear flow, and bound promises now mark prompt-invalid `provider_error` consistently. See the [changelog](CHANGELOG.md).
-
-**2.11.69** Treat 400/200 `content_policy_violation` as a repairable content rejection again: apply verified rewrite rules, then the revise model, up to the batch limit before LE reschedules; only 451 and explicit content-safety/policy refusals stop immediately. See the [changelog](CHANGELOG.md).
 
 **2.11.68** When upstream rejects the prompt as invalid (`invalid_request_error`), LH no longer stops after one try: it applies verified rewrite rules and then the revise model up to the batch limit; exhausted promise batches are rescheduled by LE. Regular requests now record and use their own reservation for reference fallback. See the [changelog](CHANGELOG.md).
 

@@ -130,8 +130,8 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
         # 同一任务的后续轮次（失败交接、LE 自动重排、用户调整后恢复）共用一份改词上下文：
         # 保留已试过的替换记录、被拒描述指纹与原始请求，从最后一次被拒描述继续改写；
         # 只重置本轮尝试计数，新一轮仍有完整重试预算。
-        if str(state.get("reason_code") or "").startswith("prompt_text_"):
-            return result("waiting", failure=state)
+        # 上一轮因提示词模型不可用而等待（reason_code=prompt_text_*）的记录同样允许重试：
+        # 改词失败不计使用次数，模型恢复或降级成功后应能从这里接着起稿/改词出图。
         state["prompt"] = str(state.get("attempted_prompt") or state.get("prompt") or "").strip()
         state.pop("attempted_prompt", None)
         state.pop("prompt_repair", None)

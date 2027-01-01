@@ -271,6 +271,52 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome["failure"]["kind"], "prompt_adjustment_required")
         self.assertEqual(model.await_count, 1)
 
+    async def test_promise_waited_prompt_text_reason_is_retried_after_recovery(self):
+        # 上一次因改词模型不可用停在等待（reason_code=prompt_text_*）的记录，
+        # 重排后必须重新尝试；模型恢复返回有效替换即正常出图。
+        self.service.values["prompt_guard_retry_limit"] = 2
+        model = AsyncMock(side_effect=[
+            '{"changes_scene":false,"substitutions":[{"from":"coat","to":"jacket"}]}',
+        ])
+        outcome = await self.generate_promise(
+            self.promise_event(), model, retry_budget=2,
+            resume={"kind": "content_rejected", "prompt": "cat in a coat",
+                    "original_prompt": "cat in a coat", "use_reference": False,
+                    "reason_code": "prompt_text_unavailable", "prompt_retry_count": 0})
+        self.assertEqual(outcome["status"], "generated")
+        self.assertEqual(outcome["artifact"]["effective_prompt"], "cat in a jacket")
+        self.assertEqual(model.await_count, 1)
+
+    async def test_promise_waited_prompt_text_draft_failure_is_retried(self):
+        # 起稿阶段等待（kind=prompt_adjustment_required）同样不再被永久拦截。
+        model = AsyncMock(side_effect=[
+            '{"changes_scene":false,"substitutions":[{"from":"coat","to":"jacket"}]}',
+        ])
+        outcome = await self.generate_promise(
+            self.promise_event(), model, retry_budget=2,
+            resume={"kind": "prompt_adjustment_required", "prompt": "cat in a coat",
+                    "original_prompt": "cat in a coat", "use_reference": False,
+                    "reason_code": "prompt_text_result_unknown", "prompt_retry_count": 0})
+        self.assertEqual(outcome["status"], "generated")
+        self.assertEqual(outcome["artifact"]["effective_prompt"], "cat in a jacket")
+        self.assertEqual(model.await_count, 1)
+
+    async def test_promise_waited_prompt_text_still_unavailable_not_counted(self):
+        # 模型仍不可用时继续等待，不消耗改词次数、不发起生图请求。
+        model = AsyncMock(side_effect=[
+            PromptTextUnavailable("prompt_text_unavailable"),
+        ])
+        outcome = await self.generate_promise(
+            self.promise_event(), model, retry_budget=2,
+            resume={"kind": "content_rejected", "prompt": "cat in a coat",
+                    "original_prompt": "cat in a coat", "use_reference": False,
+                    "reason_code": "prompt_text_unavailable", "prompt_retry_count": 0})
+        self.assertEqual(outcome["status"], "waiting")
+        self.assertEqual(outcome["failure"]["reason_code"], "prompt_text_unavailable")
+        self.assertEqual(outcome["failure"]["prompt_retry_count"], 0)
+        self.assertEqual(model.await_count, 1)
+        self.service._request.assert_not_awaited()
+
     async def test_promise_refusal_draft_is_not_sent_to_image_model(self):
         refusal = ("抱歉，我不能按这个要求写画面描述，因为其中包含性暗示和情趣化的表达。"
                    "如果你需要，我可以改成中性、非性化的足部展示构图。")

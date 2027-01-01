@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.71-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.72-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -135,11 +135,11 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 
 ## 📜 更新日志
 
+**2.11.72** 上一轮因提示词调整模型不可用而等待（`prompt_text_*`）的记录不再永久卡住：重排或追问后会重新尝试改词/起稿，模型恢复或降级成功后接着出图；仍不可用则继续等待且不计次。详见[更新日志](CHANGELOG.md)。
+
 **2.11.71** 提示词调整模型请求出错先重试、成功返回才计一次使用；连续失败临时降级到主对话模型继续起稿/改词，后台复查原模型，恢复自动切回，仍异常则告警并注明配置项与处理建议（可手动或让 Bot 协助）。详见[更新日志](CHANGELOG.md)。
 
 **2.11.70** 重构：可改写失败判定收拢到 `guard_image_failure.py` 一份（承诺图删除私有副本），`_request_round` 两条重复的改写重试分支合并为一条线性流程，并补齐绑定承诺时描述无效 `provider_error` 的自动重试标记。详见[更新日志](CHANGELOG.md)。
-
-**2.11.69** 400 `content_policy_violation` 恢复为可改写的内容拒绝：先按已验证规则替换、再交改词模型重写，重试用尽后由 LE 按轮续排；只有 451 与明确内容安全/策略拒绝仍立即停止。详见[更新日志](CHANGELOG.md)。
 
 **2.11.68** 上游说描述无效（`invalid_request_error`）时不再一次就停：先按已验证规则改词、再让改词模型重写，用尽本批请求次数；承诺图批次用尽由 LE 按轮重排。普通生图也记录并使用自己的预留 ID 完成参考图降级重试。详见[更新日志](CHANGELOG.md)。
 
