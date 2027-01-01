@@ -126,5 +126,83 @@ class ReceiptRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(event.get_extra(SELECTED))
 
 
+class EarlyRecoveryAndCronToolTests(ReceiptRecoveryTests):
+    """2027-01-01 两个线上卡点的回归：引用图在请求主模型前找回；定时自拍不再被入口参数拒绝。"""
+
+    def request(self):
+        from astrbot.core.agent.message import TextPart
+        return SimpleNamespace(
+            conversation=SimpleNamespace(cid="cid-1"), contexts=[],
+            system_prompt="", extra_user_content_parts=[TextPart(text="换套骚点的衣服宝贝")],
+            func_tool=None, image_urls=[])
+
+    def test_attach_receipts_recovers_quoted_image_before_main_model(self):
+        from astrbot.core.agent.message import TextPart
+        from images.reference_choice import RECOVERED, candidates
+        self.save_sent_receipt("req-0240", "-2078270693", self.output)
+        event = self.quoted_event(quote_id="-2078270693")
+        req = self.request()
+        self.service.attach_receipts(event, req)
+        self.assertEqual([c.kind for c in candidates(event)], ["quoted"])
+        self.assertIsNotNone(event.get_extra(RECOVERED))
+        hints = [p.text for p in req.extra_user_content_parts
+                 if getattr(p, "text", "").startswith("<!--livinghello:quoted-receipt:v1-->")]
+        self.assertEqual(len(hints), 1)
+        self.assertIn("原图已经找回", hints[0])
+        self.assertNotIn("生成", hints[0])
+        # 再挂一次不重复提示。
+        self.service.attach_receipts(event, req)
+        self.assertEqual(sum(1 for p in req.extra_user_content_parts
+                             if getattr(p, "text", "").startswith("<!--livinghello:quoted-receipt:v1-->")), 1)
+        # 主模型按提示选 choose 时能直接选中找回的素材并读出字节。
+        args = {"material_choice": "choose", "use_reference": True, "prompt": PROMPT}
+        self.service.material_choices = Choices()
+        self.assertIsNone(self.service.material_choices.resolve(event, args))
+        self.assertEqual(len(self.service.references(event)), 1)
+
+    def test_attach_receipts_does_not_override_real_image(self):
+        from images.reference_choice import RECOVERED, candidates
+        self.save_sent_receipt("req-0240", "-2078270693", self.output)
+        direct = Event(mid="m-direct", components=[Plain(text="换衣服"), Image(file="https://example.invalid/a.png")])
+        direct.set_extra("_livinghello_fragment_sources", (direct,))
+        req = self.request()
+        self.service.attach_receipts(direct, req)
+        self.assertIsNone(direct.get_extra(RECOVERED))
+        self.assertEqual([c.kind for c in candidates(direct)], ["direct"])
+
+    def cron_tool(self, result):
+        from images.guard_image_tool import GenerateImageTool
+        self.plugin.execute_deferred_image = AsyncMock(return_value=result)
+        event = Event(mid="cron-run")
+        event.set_extra("cron_job", {"id": "c03aac6f"})
+        self.service.material_choices = Choices()
+        return GenerateImageTool(service=self.service), event
+
+    async def test_cron_selfie_with_material_new_still_executes(self):
+        tool, event = self.cron_tool({"status": "sent", "revised": "刚睡醒的样子"})
+        reply = await tool.call(event, prompt=PROMPT, subject="livinghello", material_choice="new")
+        self.plugin.execute_deferred_image.assert_awaited_once()
+        self.assertIn("已经拍好并发到当前会话", reply)
+        self.assertNotIn("生成", reply)
+
+    async def test_cron_selfie_reports_reason_when_not_sent(self):
+        tool, event = self.cron_tool({"status": "failed", "failure": {"kind": "provider_error"}})
+        reply = await tool.call(event, prompt=PROMPT, subject="livinghello",
+                                material_choice="new", use_reference=True)
+        self.plugin.execute_deferred_image.assert_awaited_once()
+        self.assertIn("没拍出来", reply)
+        self.assertIn("provider_error", reply)
+        self.assertIn("send_message_to_user", reply)
+        self.assertNotIn("已经拍了", reply.replace("不要说已经拍了", ""))
+
+    async def test_tool_entry_rejection_is_logged(self):
+        tool, event = self.cron_tool({"status": "sent"})
+        event.set_extra("cron_job", None)
+        tool.feedback_only = True
+        with self.assertLogs("livinghello-image-offline", level="WARNING") as captured:
+            result = await tool.call(event, prompt=PROMPT, subject="livinghello")
+        self.assertIn("当前只能记录", result)
+        self.assertTrue(any("工具入口未执行" in line for line in captured.output))
+
 if __name__ == "__main__":
     unittest.main()

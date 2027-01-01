@@ -4034,6 +4034,21 @@ class Main(Star):
         touch(event, "response")
         emit(event, "response", "success" if response is not None else "uncollected")
         text = str(getattr(response, "completion_text", "") or "").strip()
+        # 用户本轮明确要看/改照片，主模型却只回了文字：必须留痕，否则宿主只记
+        # WARNING，排查时看不到主模型到底说了什么（2027-01-01 05:05 引用图改衣）。
+        try:
+            if (text and not getattr(response, "tools_call_name", None)
+                    and not getattr(response, "tools_call_ids", None)
+                    and event.get_extra(IMAGE_INTENT)
+                    and not event.get_extra("_livinghello_image_job")
+                    and not event.get_extra("_livinghello_pending_image")
+                    and not event.get_extra("_livinghello_image_failure")
+                    and not event.get_extra("_livinghello_deferred_image_attempted")):
+                self.logger.warning(
+                    "[LH-img] 本轮有拍照意图但主模型未调用照片工具，直接文字回复：%r",
+                    text[:120])
+        except Exception:
+            pass
         if (text and response is not None
                 and not getattr(response, "tools_call_name", None)
                 and not getattr(response, "tools_call_ids", None)):

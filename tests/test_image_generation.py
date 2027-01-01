@@ -656,7 +656,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         event = Event(mid="cron:one")
         event.set_extra("cron_job", {"id": "one"})
         result = await tool.call(SimpleNamespace(context=SimpleNamespace(event=event)), prompt="猫")
-        self.assertIn("图片已发送", result)
+        self.assertIn("已经拍好并发到当前会话", result)
         self.context.send_message.assert_awaited_once()
         self.assertIsNone(event.get_extra("_livinghello_pending_image"))
         with self.service._connect() as db:
@@ -670,9 +670,9 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         event = Event(mid="cron:failure")
         event.set_extra("cron_job", {"id": "failure"})
         result = await tool.call(event, prompt="猫")
-        self.assertIn("未确认发送", result)
+        self.assertIn("没有发出", result)
         again = await tool.call(event, prompt="狗")
-        self.assertIn("未确认发送", again)
+        self.assertIn("尚未确认", again)
         self.service._request.assert_awaited_once()
         self.context.send_message.assert_awaited_once()
 

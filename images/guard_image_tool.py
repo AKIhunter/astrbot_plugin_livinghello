@@ -1,6 +1,7 @@
 """原生 FunctionTool 包装，供当前主模型按需选择文生图或图生图。"""
 from dataclasses import field
 import hashlib
+import json
 from typing import Any
 
 from pydantic.dataclasses import dataclass
@@ -61,6 +62,22 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
             if callable(getter):
                 self.execution_timeout = getter()
 
+    def _reject(self, node, reason, kwargs):
+        """入口拒绝必须留痕。
+        2027-01-01 08:00 定时自拍：主模型已调用生图工具，却因参数校验在入口
+        被拒，20ms 返回，既无日志也无轨迹和回执，只能靠排除法定位。这里统一
+        记录原因与参数（不含画面描述），并保留原返回文案。
+        """
+        try:
+            self.service.plugin.logger.warning(
+                "[LH-img] 工具入口未执行 reason=%s cron=%s args=%s", reason,
+                bool(node.get_extra("cron_job")),
+                json.dumps({k: v for k, v in kwargs.items() if k != "prompt"},
+                           ensure_ascii=False, default=str)[:300])
+        except Exception:
+            pass
+        return reason
+
     async def call(self, context, **kwargs):
         node = context
         for _ in range(5):
@@ -82,7 +99,12 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
         special = (self.feedback_only or node.get_extra("cron_job") or any(
                 kwargs.get(k) for k in ("feedback_action","feedback_image_id","followup_id","promise_id")))
         if special and kwargs.get("material_choice") not in (None, "existing", "previous"):
-            return "素材选择与反馈或待办操作冲突；未执行，请按本次意图选择一种操作。"
+            if node.get_extra("cron_job") and not kwargs.get("feedback_action"):
+                # 定时任务没有本轮用户素材；主模型按工具说明给普通生图填 new
+                # 是合理的，按 existing 执行，不能因此把整次定时拍照拒掉。
+                kwargs["material_choice"] = "existing"
+            else:
+                return self._reject(node, "素材选择与反馈或待办操作冲突；未执行，请按本次意图选择一种操作。", kwargs)
         if (not special and not node.get_extra("_livinghello_image_job")
                 and not node.get_extra("_livinghello_pending_image")):
             if reason := self.service.material_choices.resolve(node, kwargs):
@@ -92,18 +114,18 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
         if type(strict) is not bool or (strict and (kwargs.get("use_reference") or kwargs.get("promise_id")
                 or kwargs.get("followup_id") or node.get_extra("cron_job")
                 or (subject != "previous" and kwargs.get("feedback_action") != "redraw"))):
-            return "请确认要保留的上一张图片，本次未生图。"
+            return self._reject(node, "请确认要保留的上一张图片，本次未生图。", kwargs)
         if "subject" in kwargs and (not isinstance(subject, str) or subject not in IMAGE_SUBJECTS):
-            return "生图主体无效，本次未生图。"
+            return self._reject(node, "生图主体无效，本次未生图。", kwargs)
         if self.feedback_only and kwargs.get("feedback_action") not in ("record", "confirm"):
-            return "当前只能记录已发图片的问题或确认修正，本次未出图。"
+            return self._reject(node, "当前只能记录已发图片的问题或确认修正，本次未出图。", kwargs)
         if kwargs.get("material_choice") == "previous" and kwargs.get("feedback_action") == "redraw":
             strict = True
         if "feedback_action" in kwargs or "feedback_image_id" in kwargs:
             if (kwargs.get("feedback_action") not in ("record", "redraw", "confirm")
                     or kwargs.get("promise_id") is not None or kwargs.get("followup_id") is not None
                     or kwargs.get("use_reference", False) or node.get_extra("cron_job")):
-                return "图片反馈参数不匹配，本次未生图。"
+                return self._reject(node, "图片反馈参数不匹配，本次未生图。", kwargs)
             return await self.service.apply_feedback(
                 node, kwargs["feedback_action"], kwargs.get("feedback_image_id"),
                 kwargs.get("prompt"), subject, strict=strict)
@@ -112,29 +134,29 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
             if (not isinstance(pid, str) or not 1 <= len(pid) <= 128
                     or kwargs.get("followup_id") is not None
                     or node.get_extra("cron_job")):
-                return "原图片事项参数无效；暂停项先按原规则恢复，不要绕过。"
+                return self._reject(node, "原图片事项参数无效；暂停项先按原规则恢复，不要绕过。", kwargs)
         cached = node.get_extra("_livinghello_image_job")
         if cached and cached.get("promise_id") != pid:
-            return "本轮已有另一张图片决定；这次事项未执行，不要声称已完成。"
+            return self._reject(node, "本轮已有另一张图片决定；这次事项未执行，不要声称已完成。", kwargs)
         if kwargs.get("followup_id") is not None:
             if node.get_extra("cron_job"):
-                return "该待办需要用户新一轮调整文生图需求，不能用定时任务强行恢复。"
+                return self._reject(node, "该待办需要用户新一轮调整文生图需求，不能用定时任务强行恢复。", kwargs)
             asset = ""
             if kwargs.get("use_reference", False):
                 refs = self.service.references(node)
                 if not refs:
-                    return "图生图需要本次消息或引用中的图片，请用户补充图片。"
+                    return self._reject(node, "图生图需要本次消息或引用中的图片，请用户补充图片。", kwargs)
                 try:
                     reference = await self.service._reference_data(refs[0], self.service.values)
                 except Exception:
-                    return "指定的素材没能读取；请用户重新发或引用该图。"
+                    return self._reject(node, "指定的素材没能读取；请用户重新发或引用该图。", kwargs)
                 key = hashlib.sha256(
                     ("followup|" + str(getattr(node, "unified_msg_origin", "")) + "|"
                      + str(getattr(getattr(node, "message_obj", None), "message_id", "")) + "|"
                      + str(kwargs.get("prompt") or "")).encode()).hexdigest()
                 asset = self.service.save_reference_asset(key, reference)
                 if not asset:
-                    return "参考图暂存失败，请稍后再试。"
+                    return self._reject(node, "参考图暂存失败，请稍后再试。", kwargs)
             try:
                 from ..integrations.guard_livingemotion import image_followup
             except ImportError:
@@ -155,9 +177,9 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
         if subject == "previous":
             subject = self.service.previous_image_subject(node)
             if subject is None:
-                return "没能确认上一张的主体，本次未生图。若用户是在让你自己出镜（你/宝贝/你穿什么），请改用 subject=livinghello 重新调用一次；其他情况自然确认要画谁，不要承诺。"
+                return self._reject(node, "没能确认上一张的主体，本次未生图。若用户是在让你自己出镜（你/宝贝/你穿什么），请改用 subject=livinghello 重新调用一次；其他情况自然确认要画谁，不要承诺。", kwargs)
         if cached and cached.get("subject") != subject:
-            return "本轮已有一张图片决定；新主体未执行，不要声称已完成。"
+            return self._reject(node, "本轮已有一张图片决定；新主体未执行，不要声称已完成。", kwargs)
         if not cached and not node.get_extra("_livinghello_pending_image"):
             from .continuation import KEY
             node.set_extra(KEY, None)
@@ -167,10 +189,27 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
         if node.get_extra("cron_job"):
             # 定时主代理没有普通回复发送阶段，不能把图片挂着等 after-sent。
             if kwargs.get("use_reference", False):
-                return "定时生图没有本次用户参考图片，请使用文生图。"
+                # 定时任务同样可能由主模型顺手填 use_reference；忽略该开关按文生图执行。
+                kwargs["use_reference"] = False
             result = await self.service.plugin.execute_deferred_image(node, kwargs.get("prompt"))
             if result.get("status") == "sent":
                 detail = str(result.get("revised") or "")
-                return "图片已发送到当前会话。" + (f"实际画面：{detail}。" if detail else "")
-            return "定时图片未确认发送，请勿再次调用生图工具。"
+                return "这张照片已经拍好并发到当前会话。" + (f"实际画面：{detail}。" if detail else "")
+            # 未拍成时把原因交给主模型，并要求它用生活化的话说明，而不是沉默或声称已拍。
+            failure = result.get("failure") if isinstance(result.get("failure"), dict) else {}
+            why = str(result.get("reason") or failure.get("reason_code") or failure.get("kind")
+                      or result.get("status") or "unknown")
+            if result.get("status") == "unknown" and why in ("already_attempted", "claim_failed"):
+                # 同一轮已经调用过，结果未确认：不能再说“没拍出来”，也不能诱导再拍一次。
+                return ("这次调用没有重复拍：同一轮定时任务已经调用过一次照片，结果尚未确认"
+                        "（原因代码：" + why + "）。不要再次调用生图工具；"
+                        "不要说已经拍了或已经发出去，也不要说一定没拍。")
+            try:
+                self.service.plugin.logger.warning(
+                    "[LH-img] 定时拍照未发出 status=%s reason=%s", result.get("status"), why)
+            except Exception:
+                pass
+            return ("这张照片这次没拍出来，也没有发出（原因代码：" + why + "）。"
+                    "不要再次调用生图工具，不要说已经拍了或已经发出去；"
+                    "如需告知对方，用 send_message_to_user 用一句符合当下状态的话说明今天这张没拍成。")
         return await self.service.generate(node, kwargs.get("prompt"), kwargs.get("use_reference", False))

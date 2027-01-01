@@ -1137,6 +1137,11 @@ class ImageSettings:
         if parts is None:
             req.extra_user_content_parts = parts = []
         parts[:] = [p for p in parts if not getattr(p, "text", "").startswith(marker)]
+        # 宿主丢掉引用图时，在主模型看到请求之前找回并登记为本轮素材。
+        try:
+            self.recover_quoted_reference(event, parts)
+        except Exception as exc:
+            self.plugin.logger.warning("[LH-img] 引用图找回失败 type=%s", type(exc).__name__)
         if self.material_choices.pending(event):
             part = TextPart(text="此用户在当前会话有待选素材。补引用或序号时用 material_choice=resume；"
                                  "只传本次明确新增的修改。取消用 cancel，独立新画用 new。普通闲聊不生图。")
@@ -1387,13 +1392,8 @@ class ImageSettings:
                         ids.append(rid)
         return ids
 
-    def receipt_reference(self, event):
-        """引用的是本插件发过的成图时，用回执里的成图路径找回原图。
-
-        宿主对引用链图片本地化失败（只剩 QQ 文件名）时，用户引用的仍是
-        自己刚发的那张图；回执保存了 platform_message_id 与本地 path，
-        这里按引用消息 ID 反查，避免参考图读不到直接失败。
-        """
+    def receipt_path(self, event):
+        """按引用消息 ID 找回本插件已发成图的本地路径；返回 (路径, 引用消息ID)。"""
         ids = self.quoted_message_ids(event)
         if not ids or not self.ledger or not self.ledger.is_file():
             return None
@@ -1417,10 +1417,63 @@ class ImageSettings:
             try:
                 if not path.is_file() or path.stat().st_size > MAX_IMAGE_BYTES:
                     continue
-                return self._check_image(path.read_bytes())
-            except (OSError, NativeReplyError):
+            except OSError:
                 continue
+            return path, str(item.get("platform_message_id"))
         return None
+
+    def receipt_reference(self, event):
+        """引用的是本插件发过的成图时，用回执里的成图路径找回原图。
+
+        宿主对引用链图片本地化失败（只剩 QQ 文件名）时，用户引用的仍是
+        自己刚发的那张图；回执保存了 platform_message_id 与本地 path，
+        这里按引用消息 ID 反查，避免参考图读不到直接失败。
+        """
+        found = self.receipt_path(event)
+        if not found:
+            return None
+        try:
+            return self._check_image(found[0].read_bytes())
+        except (OSError, NativeReplyError):
+            return None
+
+    def recover_quoted_reference(self, event, parts):
+        """请求主模型之前找回被宿主丢掉的引用成图，并把它登记为本轮可用素材。
+
+        2027-01-01 05:05：宿主对引用链图片本地化失败后直接丢弃，主模型既看不到
+        图也不知道有引用，只会回一句文字；回执找回原先只在生图工具内部生效，
+        主模型不调用工具就永远走不到。这里提前找回并明确告知主模型。
+        """
+        from astrbot.core.agent.message import TextPart
+        from .reference_choice import RECOVERED, SELECTED, Candidate, candidates
+        if (any(c.kind == "direct" for c in candidates(event))
+                or event.get_extra(SELECTED) is not None):
+            return None
+        for item in candidates(event):
+            # 引用链里可能带着宿主没能本地化的图片组件（只剩 QQ 文件名），不算可读素材。
+            value = str(getattr(item.image, "url", "") or getattr(item.image, "file", "")
+                        or getattr(item.image, "path", "") or "")
+            if value.startswith(("https://", "http://", "data:", "base64://", "file://")) or (
+                    value and Path(value).is_file()):
+                return None
+        found = self.receipt_path(event)
+        if not found:
+            return None
+        path, quoted = found
+        # 用本地文件地址登记成引用素材，后续读取仍走平台组件同一条路径校验。
+        event.set_extra(RECOVERED, Candidate("quoted", quoted, 1, SimpleNamespace(url=path.as_uri())))
+        emit(event, "image_reference", "recovered", source="receipt")
+        self.plugin.logger.warning("[LH-img] 引用图已从成图回执找回 message_id=%s", quoted)
+        marker = "<!--livinghello:quoted-receipt:v1-->"
+        if isinstance(parts, list) and not any(
+                getattr(p, "text", "").startswith(marker) for p in parts):
+            part = TextPart(text=(
+                marker + "\n对方这条消息引用的是你之前拍好并发给对方的照片，原图已经找回，"
+                "等同对方把这张照片重新发给了你。不要说看不到、识别不到或让对方重发。"
+                "要在这张照片的基础上调整（换衣服、换姿势、换场景等）时直接调用照片工具："
+                "material_choice=choose、use_reference=true，prompt 写清保留什么、改变什么。"))
+            parts.append(part.mark_as_temp() if callable(getattr(part, "mark_as_temp", None)) else part)
+        return event.get_extra(RECOVERED)
 
     async def prepare_image_job(self, event, prompt, use_reference):
         self.refresh()

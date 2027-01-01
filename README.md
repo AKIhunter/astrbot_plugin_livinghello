@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.54-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.55-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -134,6 +134,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.55** 定时任务（如每日早安自拍）调用生图工具时，`material_choice=new` 不再被入口静默拒绝，按 `existing` 执行；引用自己发过的成图时在请求主模型之前就从发图回执找回原图并告知主模型，不再因宿主丢弃引用图而只回一句文字；工具入口的参数拒绝一律写日志。详见[更新日志](CHANGELOG.md)。
 
 **2.11.54** 引用自己发过的成图时（宿主把引用图片本地化失败只剩 QQ 文件名），按引用消息 ID 从发图回执的 `platform_message_id` 找回本地成图作为参考图，不再直接失败；参考图缺失改为明确的 `reference_missing` 失败类型（不再落成 `result_unknown`），预检阶段先找回参考图并在绑定承诺时保存 `reference_asset`；补引用时保留主模型给出的完整画面描述。详见[更新日志](CHANGELOG.md)。
 

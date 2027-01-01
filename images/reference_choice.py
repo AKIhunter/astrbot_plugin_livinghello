@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from .continuation import CID
 
 SELECTED = "_livinghello_selected_reference"
+# 按引用消息 ID 从成图回执找回的引用素材（Candidate），只在当轮事件内有效。
+RECOVERED = "_livinghello_recovered_reference"
 TTL = 15 * 60
 RECENT_ORIGINAL_SECONDS = 10 * 60
 RECENT = "_livinghello_recent_private_originals"
@@ -62,6 +64,11 @@ def candidates(event):
                 if key not in seen:
                     result.append(item)
                     seen.add(key)
+    # 宿主没能带出引用链图片时，本插件按成图回执找回的那张才是真实可读的素材，
+    # 此时引用链里剩下的只是读不出的文件名，不再作为候选。
+    recovered = event.get_extra(RECOVERED)
+    if recovered is not None:
+        return [recovered]
     return result
 
 
