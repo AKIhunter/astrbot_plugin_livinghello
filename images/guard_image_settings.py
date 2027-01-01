@@ -1879,9 +1879,17 @@ class ImageSettings:
             # 已被承诺接管的内部重试失败：回执标 owned，重启后 reconcile 不得再建重复承诺。
             failure.update(promise_id=str(owned_promise), handoff_state="owned")
         guard = event.get_extra("_livinghello_prompt_guard") or {}
+        # 本轮做过降级重试（换本地原图 / 去图重拍）却仍失败：交给 LE 自动调度。
+        fallbacks = int(event.get_extra("_livinghello_reference_fallbacks") or 0)
+        if not fallbacks and (event.get_extra("_livinghello_reference_local_swap")
+                              or event.get_extra("_livinghello_reference_dropped")):
+            fallbacks = 1
         failure.update(original_prompt=event.get_extra("_livinghello_image_original_prompt") or job["prompt"],
                        attempted_prompt=guard.get("prompt", job["prompt"]),
-                       prompt_retry_count=int(event.get_extra("_livinghello_prompt_retry_count") or 0))
+                       prompt_retry_count=int(event.get_extra("_livinghello_prompt_retry_count") or 0),
+                       lh_attempts=int(event.get_extra("_livinghello_image_api_requests") or 0),
+                       reference_fallbacks=fallbacks,
+                       auto_reference_retry=fallbacks > 0)
         asset = str(event.get_extra("_livinghello_reference_asset") or "")
         if asset:
             failure["reference_asset"] = asset
@@ -2477,6 +2485,8 @@ class ImageSettings:
                 "prompt_scope": effective["scope"],
                 "uses_character_card": effective["uses_character_card"],
                 "feedback_model": model_scope,
+                **({"reference_fallbacks": int(event.get_extra("_livinghello_reference_fallbacks") or 0)}
+                   if event.get_extra("_livinghello_reference_fallbacks") else {}),
             })
             if feedback and feedback.get("learn", True) and correction:
                 try:
@@ -2499,7 +2509,9 @@ class ImageSettings:
             drawn = f"服务端实际按「{revised}」绘制。" if revised else ""
             chain = event.get_extra(cont.KEY) or {}
             redrawn = ("这张是照着原图的描述重新拍的，和原图会有差别；如实告诉对方，"
-                       "不要说成是在原图上改的。" if chain.get("generation_mode") == "text_unsupported" else "")
+                       "不要说成是在原图上改的。"
+                       if chain.get("generation_mode") == "text_unsupported"
+                       or event.get_extra("_livinghello_text_redrawn") else "")
             return ("照片已经拍好了。" + drawn + redrawn
                     + "会在本条回复发出之后作为独立消息自动发送。"
                     "请用一句符合人设的口语承接（说拍好了、拍给你了这类），"
@@ -2781,6 +2793,81 @@ class ImageSettings:
         或（定时任务无人确认时）停手，不再发下一次请求。
         LE 承诺图片的内容拒绝/限流仍沿用现有移交；超时允许在该链路内重试。
         无错误码/类型且无法确认结果的响应不自动重发。"""
+        current = prompt
+        fallbacks = 0
+        while True:
+            try:
+                return await self._request_round(values, connection, current, reference)
+            except (asyncio.CancelledError, ImageTimeoutError):
+                raise
+            except Exception as exc:
+                if fallbacks >= 2:
+                    raise
+                action = await self._reference_fallback(values, connection, current, reference, exc)
+                if action is None:
+                    raise
+                current, reference = action
+                fallbacks += 1
+                event = IMAGE_EVENT.get()
+                if event:
+                    event.set_extra("_livinghello_reference_fallbacks", fallbacks)
+
+    async def _reference_fallback(self, values, connection, current, reference, exc):
+        """带原图被上游拒绝（请求无效）时，不问用户先换办法重试。
+
+        顺序：换回发图记录里的本地原图 → 去掉原图按原图描述重拍；每步最多一次。
+        结果未知、强制保留原图、无描述可取或授权已变时不换。返回下一次的
+        (prompt, reference) 或 None（保留原失败）。
+        """
+        event = IMAGE_EVENT.get()
+        if (not event or not reference
+                or getattr(exc, "kind", "") != "provider_error"
+                or getattr(exc, "failure_class", "") != "provider_error"
+                or describe_failure(exc, requested=True)[0] in {"result_unknown", "delivery_unknown"}):
+            return None
+        authorize = event.get_extra("_livinghello_chain_authorize")
+        self.refresh()
+        if (event.get_extra("_livinghello_text_redrawn")
+                or (authorize and not await authorize()) or self.blocked(event)
+                or self.drain_requested() or self.values != values
+                or not self.renew_reservation(event.get_extra("_livinghello_chain_reservation"))):
+            return None
+        # 1) 下载版本被拒：改用发图记录里的本地原图；字节相同说明本来就是本地原图。
+        if not event.get_extra("_livinghello_reference_local_swap"):
+            local = self.receipt_reference(event)
+            if local and local[0] != reference[0]:
+                event.set_extra("_livinghello_reference_local_swap", True)
+                self.plugin.logger.warning(
+                    "[LH-img] 带原图被拒，换回本地原图重发 字节=%d 指纹=%s",
+                    len(local[0]), hashlib.sha256(local[0]).hexdigest()[:16])
+                emit(event, "image_retry", "retry", reason="reference_local_original")
+                return current, local
+        # 2) 去掉原图，按原图描述重拍（用户强制保留原图时不做）。
+        if event.get_extra("_livinghello_reference_dropped"):
+            return None
+        chain = event.get_extra(cont.KEY) or {}
+        if chain.get("reference_required"):
+            return None
+        event.set_extra("_livinghello_reference_dropped", True)
+        baseline, source = await self.photo_baseline(event, reference)
+        if not baseline:
+            return None
+        merged = ("以原图为基准（人物、姿势、构图、场景保持不变）："
+                  + baseline[:800] + "\n在此基础上修改：" + current)
+        guard = event.get_extra("_livinghello_prompt_guard") or {}
+        event.set_extra("_livinghello_prompt_guard", self._prepare_guarded_prompt(
+            event, values, connection, merged,
+            guard.get("character_card", "") if isinstance(guard, dict) else "", review=False))
+        if chain:
+            chain["generation_mode"] = "text_unsupported"
+        event.set_extra("_livinghello_text_redrawn", True)
+        self.plugin.logger.warning(
+            "[LH-img] 带原图被拒，改用原图描述文字拍照 baseline=%s", source or "none")
+        emit(event, "image_retry", "retry", reason="reference_dropped", baseline=source)
+        return merged, None
+
+    async def _request_round(self, values, connection, prompt, reference):
+        """一轮请求：首次原文，之后按现有校验/改写重试（总次数 1+prompt_guard_retry_limit）。"""
         attempts = self.image_attempts(values)
         current = prompt
         retries = 0
@@ -2820,7 +2907,10 @@ class ImageSettings:
                                 guard.get("character_card", "") if isinstance(guard, dict) else "",
                                 review=False))
                         reference = None
-                        chain["generation_mode"] = "text_unsupported"
+                        # 没有续集（chain）时也要标文字重拍，供工具返回如实说明。
+                        if chain:
+                            chain["generation_mode"] = "text_unsupported"
+                        event.set_extra("_livinghello_text_redrawn", True)
                         retries += 1
                         self._record_retry(event, revised=False, retried=retries)
                         self.plugin.logger.warning(
@@ -3109,6 +3199,8 @@ class ImageSettings:
                             selected.message if selected else chain.get("parent_image_id", "-"),
                             selected.index if selected else "-", len(reference[0]), reference[1],
                             hashlib.sha256(reference[0]).hexdigest()[:16])
+                event.set_extra("_livinghello_image_api_requests",
+                                int(event.get_extra("_livinghello_image_api_requests") or 0) + 1)
                 service = event.get_extra(TRACE_KEY)
                 if service:
                     service.increment(event, "image_api_calls")

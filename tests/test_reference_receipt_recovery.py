@@ -354,6 +354,111 @@ class EarlyRecoveryAndCronToolTests(ReceiptRecoveryTests):
         self.assertIn("W形坐", second_prompt)
         self.assertIn("在此基础上修改", second_prompt)
 
+    async def test_invalid_request_with_downloaded_reference_swaps_to_local_original(self):
+        from images import guard_image_settings as settings
+        from images.guard_image_failure import http_failure
+        local = self.output.read_bytes()
+        self.save_sent_receipt("req-0401", "-895395056", self.output)
+        event = self.quoted_event()
+        calls = []
+
+        async def flaky(values, connection, prompt, reference):
+            calls.append((prompt, reference))
+            if len(calls) == 1:
+                raise http_failure(200, json.dumps({"error": {
+                    "type": "invalid_request_error", "message": "bad image"}}))
+            return (self.output, "")
+
+        self.service._request = flaky
+        self.service.renew_reservation = lambda rid: True
+        token = settings.IMAGE_EVENT.set(event)
+        try:
+            await self.service._request_with_retry(
+                self.service.values, self.service.connection(self.service.values), "换一身黑裙子",
+                (b"downloaded-jpeg", "image/jpeg"))
+        finally:
+            settings.IMAGE_EVENT.reset(token)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1][1][0], local)          # 换回本地原图
+        self.assertEqual(calls[1][0], "换一身黑裙子")      # 描述不变
+        self.assertEqual(event.get_extra("_livinghello_reference_fallbacks"), 1)
+        failure = self.service._image_failure(event, {"prompt": "换一身黑裙子",
+                                         "use_reference": True}, "provider_error")
+        self.assertTrue(failure["auto_reference_retry"])
+
+    async def test_local_original_rejected_falls_back_to_text_redraw(self):
+        from images import guard_image_settings as settings
+        from images.guard_image_failure import http_failure
+        from images.continuation import KEY
+        self.save_sent_receipt("req-0402", "-895395056", self.output)
+        with self.service._connect() as db:
+            payload = json.loads(db.execute(
+                "SELECT payload FROM image_receipts WHERE request_id='req-0402'").fetchone()[0])
+            payload.update(effective_prompt="浅色地毯上W形坐，白布幕前。")
+            db.execute("UPDATE image_receipts SET payload=? WHERE request_id='req-0402'",
+                       (json.dumps(payload, ensure_ascii=False),))
+        event = self.quoted_event()
+        event.set_extra(KEY, dict(parent_image_id="req-0402", root_image_id="req-0402",
+                                  reference_required=False, generation_mode="image_to_image"))
+        calls = []
+        original = (b"\x89PNG\r\n\x1a\n" + b"another-local-file", "image/png")
+
+        async def flaky(values, connection, prompt, reference):
+            calls.append((prompt, reference))
+            if len(calls) <= 2:
+                raise http_failure(200, json.dumps({"error": {
+                    "type": "invalid_request_error", "message": "bad image"}}))
+            return (self.output, "")
+
+        self.service._request = flaky
+        self.service.renew_reservation = lambda rid: True
+        token = settings.IMAGE_EVENT.set(event)
+        try:
+            await self.service._request_with_retry(
+                self.service.values, self.service.connection(self.service.values), "换一身黑裙子", original)
+        finally:
+            settings.IMAGE_EVENT.reset(token)
+        self.assertEqual(len(calls), 3)
+        self.assertIsNotNone(calls[1][1])                # 第一次仍是本地原图（不重复换）
+        self.assertIsNone(calls[2][1])                   # 最后去掉原图
+        self.assertIn("以原图为基准", calls[2][0])
+        self.assertIn("W形坐", calls[2][0])
+        self.assertIn("在此基础上修改", calls[2][0])
+        self.assertEqual(calls[1][0], "换一身黑裙子")
+        self.assertEqual(event.get_extra("_livinghello_reference_fallbacks"), 2)
+
+    async def test_required_reference_is_not_dropped_and_plain_failure_not_retried(self):
+        from images import guard_image_settings as settings
+        from images.guard_image_failure import http_failure
+        from images.continuation import KEY
+        self.save_sent_receipt("req-0403", "-895395056", self.output)
+        event = self.quoted_event()
+        event.set_extra(KEY, dict(parent_image_id="req-0403", root_image_id="req-0403",
+                                  reference_required=True, generation_mode="image_to_image"))
+        calls = []
+
+        async def flaky(values, connection, prompt, reference):
+            calls.append((prompt, reference))
+            raise http_failure(200, json.dumps({"error": {
+                "type": "invalid_request_error", "message": "bad request"}}))
+
+        self.service._request = flaky
+        self.service.renew_reservation = lambda rid: True
+        token = settings.IMAGE_EVENT.set(event)
+        try:
+            with self.assertRaises(Exception):
+                await self.service._request_with_retry(
+                    self.service.values, self.service.connection(self.service.values), "换一身黑裙子",
+                    (self.output.read_bytes(), "image/png"))
+            # 不带原图的请求无效（如密钥、模型名不对）：不重试。
+            calls.clear()
+            with self.assertRaises(Exception):
+                await self.service._request_with_retry(
+                    self.service.values, self.service.connection(self.service.values), "画一只猫", None)
+        finally:
+            settings.IMAGE_EVENT.reset(token)
+        self.assertEqual(len(calls), 1)
+
     def test_nested_quote_without_any_source_stays_unresolved(self):
         from images.reference_choice import RECOVERED, candidates
         event = self.nested_event(inner="-9999")
