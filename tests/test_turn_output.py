@@ -1,5 +1,6 @@
 """Replay the real AstrBot runner, buffer, and QQ adapter with fake API responses."""
 import asyncio
+import gc
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,7 +18,10 @@ try:
     from astrbot.core.agent.run_context import ContextWrapper
     from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
     from astrbot.core.agent.tool import FunctionTool, ToolSet
-    from astrbot.core.astr_agent_run_util import run_agent
+    try:
+        from astrbot.core.astr_agent_runtime.runner import run_agent
+    except ImportError:
+        from astrbot.core.astr_agent_run_util import run_agent
     from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
     from astrbot.core.platform.astr_message_event import AstrMessageEvent
     from astrbot.core.platform.message_type import MessageType
@@ -42,7 +46,7 @@ from reply.guard_native_reply import NativeReplyError, managed_regex
 
 DRAFT = "这是工具步骤草稿，不应进气泡或历史"
 FINAL = "这是模型对本轮的完整答复"
-INTENT = "按这张蹲着的姿势拍一张"
+INTENT = "蹲着拍一张照片"
 ACK = "好呀，等我一下。"
 ARGS = {"prompt": "离线测试画面", "use_reference": False, "reply": ACK}
 IMMEDIATE = {"prompt": ARGS["prompt"], "use_reference": False, "immediate": True}
@@ -56,6 +60,7 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
         self.guard.context.get_config = lambda *_a, **_k: {"provider_tts_settings": {"enable": False}}
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
+        self.addCleanup(gc.collect)
         self.guard.data_dir = Path(folder.name)
         self.guard._livinghello_detached_enabled = True
         self.image = ImageSettings(self.guard)
@@ -196,7 +201,7 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
             agent_hooks=SimpleNamespace(
                 on_agent_begin=lambda scope: self.guard.trace_agent_begin(event, scope),
                 on_agent_done=lambda scope, reply: self.guard.trace_agent_done(event, scope, reply),
-                on_tool_start=AsyncMock(), on_tool_end=AsyncMock(),
+                on_llm_response=AsyncMock(), on_tool_start=AsyncMock(), on_tool_end=AsyncMock(),
             ),
         )
         class PipelineScheduler:
@@ -263,9 +268,26 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
             return next(remaining)
         return model
 
+    async def test_followup_receipt_owns_bubble_before_next_model_step(self):
+        for mid, data, expected in [
+            ("a", {"status": "resumed"}, "已经重新排好了"),
+            ("b", {"status": "rejected", "reason": "status_only"}, "这次没有重新拍"),
+            ("c", {"status": "rejected", "reason": "result_unknown"}, "上次的结果还没确认"),
+        ]:
+            tool = self.draft(args=dict(followup_id="pause", prompt="", immediate=True,
+                                        material_choice="resume", subject="livinghello"))
+            with patch("integrations.guard_livingemotion.image_followup", AsyncMock(return_value=data)) as resume:
+                trace = await self.replay(text="你再试试看", draft=tool, mid=mid)
+            resume.assert_awaited_once()
+            self.assertEqual(len(trace.sent), 1)
+            self.assertIn(expected, trace.sent[0])
+            self.assertEqual(len(trace.contexts), 1)
+            self.assertEqual(trace.started, 0)
+            self.assertIn(expected, str(trace.messages[-1].content))
+
     async def test_remove_draft_keep_tool_history_and_use_one_model_call(self):
         for mid, text, result, ack, receipt in (
-                ("1", "按这张的姿势拍一张", -901, ACK, "sent"),
+                ("1", "坐在花园里拍一张照片", -901, ACK, "sent"),
                 ("2", INTENT, None, ACK, "cancelled"),
                 ("3", INTENT, "903", ACK, "sent")):
             with self.subTest(mid=mid):
@@ -479,6 +501,8 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(trace.job.get("status"), None if mode == "prompt" else "cancelled")
 
     async def test_preflight_failure_only_repairs_reply_with_actual_reason(self):
+        # 单独测试素材选定之后的图片读取和预检，素材选择由 reference_choice 专项覆盖。
+        self.image.material_choices.resolve = lambda event, args: None
         def use_last_slot(event):
             self.image.values["daily_limit"] = 1
             with self.image._connect() as db:
@@ -556,6 +580,8 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.image.quota_reason())
 
     async def test_reference_is_read_once_before_positive_reply_and_reused(self):
+        # 单独测试素材选定之后的图片读取和预检，素材选择由 reference_choice 专项覆盖。
+        self.image.material_choices.resolve = lambda event, args: None
         self.image.references = lambda _: [object()]
         draft = self.draft(args={**IMMEDIATE, "reply": ACK, "use_reference": True})
         with patch.object(self.image, "_reference_data", new=AsyncMock(
@@ -741,6 +767,8 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(marked.started, 0)
 
     async def test_unsafe_failure_reply_does_not_send_or_request_an_image(self):
+        # 单独测试素材选定之后的图片读取和预检，素材选择由 reference_choice 专项覆盖。
+        self.image.material_choices.resolve = lambda event, args: None
         trace = await self.replay(model=self.script(
             self.draft(args={**IMMEDIATE, "reply": ACK, "use_reference": True}),
             self.fields(reply="我马上画给你。"), self.fields(reply="等我一下哦。")))
@@ -829,7 +857,8 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("onebot_image", slow.steps)
 
     async def test_missing_hook_and_hung_text_release_pending_resources(self):
-        missing = await self.replay(mid="no-hook", skip_hook=True)
+        with patch("images.guard_image_settings.TEXT_DELIVERY_TIMEOUT", 0.25):
+            missing = await self.replay(mid="no-hook", skip_hook=True)
         self.assertEqual(missing.local["receipt"], "123")
         self.assertEqual(missing.image_receipt, "cancelled")
         self.assertNotIn("onebot_image", missing.steps)

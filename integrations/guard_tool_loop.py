@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import copy
 import hashlib
 import json
 from typing import Any
@@ -56,6 +57,7 @@ SIDE_EFFECT_TOOLS = frozenset({
     "bili_block_user",
     "bili_owner_feedback",
     "watch_and_share_video_private",
+    "ops_action",
     "transfer_to_ops_assistant",
     "watch_video",
     "bili_watch_videos",
@@ -75,6 +77,45 @@ NO_RETRY_MARKERS = (
     "无权",
     "权限",
 )
+
+
+_RESTRICTED = "_livinghello_restricted_tools"
+_OPS = {"ops_action", "transfer_to_ops_assistant"}
+_WALLET = {"get_wallet_balance"}
+
+
+def scope_admin_tools(event, req):
+    """按当前用户原话缩减权限，绝不从模型上下文、日志或角色提示获得运维权限。"""
+    if is_cron_event(event):
+        return
+    getter = getattr(event, "get_message_str", None)
+    text = str((getter() if callable(getter) else getattr(event, "message_str", "")) or "").lower()
+    denied = _OPS | _WALLET
+    if not any(x in text for x in ("不要", "不用", "别查", "禁止")):
+        # 只保留原本已经由宿主授权的工具。查图片用量或失败原因不等于查独立钱包。
+        if ("get_wallet_balance" in text or (
+                any(x in text for x in ("钱包", "deepseek", "深度求索"))
+                and any(x in text for x in ("余额", "多少钱", "还剩", "查账"))
+                and any(x in text for x in ("查", "看", "多少", "还剩", "余额呢", "余额？")))):
+            denied -= _WALLET
+        if ("ops_action" in text or any(x in text for x in (
+                "服务器", "运维", "日志", "插件", "服务状态", "进程", "磁盘", "内存", "cpu"))
+                and any(x in text for x in (
+                    "查看", "查", "列出", "看看", "检查", "重启", "更新", "启动", "停止", "禁用", "启用", "部署", "排查"))):
+            denied -= _OPS
+    # 工具选择与执行共用这一份决定。即使宿主稍后动态加载工具，仍在执行前拦截。
+    event.set_extra(_RESTRICTED, tuple(sorted(denied)))
+    tools = getattr(req, "func_tool", None)
+    existing = getattr(tools, "tools", None)
+    if existing and any(t.name in denied for t in existing):
+        local = copy(tools)
+        local.tools = [t for t in existing if t.name not in denied]
+        req.func_tool = local
+    parts = getattr(req, "extra_user_content_parts", None)
+    if parts and "ops_action" in denied:
+        req.extra_user_content_parts = [
+            part for part in parts
+            if not str(getattr(part, "text", part)).lstrip().startswith("<ops_capability ")]
 
 
 def _event_of(run_context):
@@ -273,6 +314,13 @@ class GuardedToolExecutor:
             async for item in self.original.execute(
                     tool=tool, run_context=run_context, **tool_args):
                 yield item
+            return
+
+        if name in (event.get_extra(_RESTRICTED) or ()) or (
+                event.get_extra("_livinghello_followup_closed")
+                and name in (_OPS | _WALLET | {"send_message_to_user"})):
+            emit(event, "tool_loop", "skipped", tool=name, reason="outside_user_request")
+            yield _text_notice("该操作不属于本轮请求。未调用，不推断账户余额或图片失败原因。", is_error=True)
             return
 
         # 所有工具都去重；只有只读工具允许本地自动重试。

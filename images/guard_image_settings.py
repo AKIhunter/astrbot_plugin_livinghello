@@ -162,7 +162,6 @@ IMAGE_EVENT = ContextVar("livinghello_image_event", default=None)
 FIELDS = {
     "enabled": ("启用AI生图", "bool", "主模型可按需要调用文生图或图生图工具，关闭后不提供工具。"),
     "provider_id": ("生图模型 / 路由上游", "provider", "复用AstrBot已注册模型或多API路由的具体上游连接，不读取BiliBot。所选API必须实际支持生图。"),
-    "model": ("生图模型名称（可选）", "string", "留空使用所选模型名；同一API的生图模型名可在此指定。不会更改主对话模型。"),
     "protocol": ("生图接口", "protocol", "标准图片接口使用images/generations和images/edits；对话生图接口使用chat/completions的image模态。"),
     "daily_limit": ("每日发图上限", "int", "全插件共用，按服务器本地自然日统计确认发送的图片。每张只计一次，未确认发送不扣次；0禁止生图，重载不清零。"),
     "size": ("生成尺寸", "size", "使用服务支持的尺寸，建议分辨率范围512x512~2048x2048；可选自定义宽高。每次只请求1张图片。"),
@@ -176,7 +175,7 @@ FIELDS = {
     "prompt_guard_learn_enabled": ("记录并复用成功用词", "bool", "开启后按实际生图连接、模型及协议记录成功请求中使用的局部替换，后续自动复用；关闭停止记录与复用，保留已有数据。需开启提示词映射，记录保存在插件数据目录image_prompt_mappings.sqlite3。"),
     "timeout_seconds": ("生图超时（秒）", "int", "10~500 秒。单次上游请求和参考图下载使用此上限。超时后结果未知，不自动重发。"),
 }
-DEFAULTS = dict(enabled=False, provider_id="", model="", protocol="images",
+DEFAULTS = dict(enabled=False, provider_id="", protocol="images",
                 daily_limit=20, size="1024x1024",
                 style_prompt="写实生活照质感，自然真实光线，真实摄影风格。Realistic candid photo, natural lighting.",
                 character_card="22岁成年女性，甜美的东亚面孔，银白色长发，淡紫色眼眸，人类耳朵，身材匀称；头顶一对白色龙角，背后一对白色龙翼自然收拢，身后一条覆有白鳞的龙尾。",
@@ -273,6 +272,7 @@ class ImageSettings:
         """
         loaded = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(loaded, dict):
+            loaded.pop("model", None)  # 模型名始终跟随选中的连接，兼容旧配置。
             loaded.pop("prompt_text_daily_limit", None)  # retired; retain provider selection only
         if (not isinstance(loaded, dict) or set(loaded) - set(DEFAULTS)
                 or set(DEFAULTS) - OPTIONAL_KEYS - set(loaded)):
@@ -511,7 +511,7 @@ class ImageSettings:
         base = str(config.get("api_base") or config.get("base_url") or "").strip().rstrip("/")
         key = config.get("key") or config.get("api_key")
         key = next((v for v in key if isinstance(v, str) and v), "") if isinstance(key, list) else key
-        model = values["model"].strip() or str(provider.get_model() or "")
+        model = str(provider.get_model() or "").strip()
         if urlsplit(base).scheme not in {"https", "http"} or not urlsplit(base).netloc:
             raise NativeReplyError("所选模型没有可用的OpenAI兼容API地址", 503)
         if urlsplit(base).username or urlsplit(base).password or urlsplit(base).query or urlsplit(base).fragment:
@@ -2511,7 +2511,7 @@ class ImageSettings:
             try:
                 await self.plugin._reply_health().model_recovered(
                     values.get("provider_id") or "-",
-                    (connection[2] if connection else values.get("model")) or "-",
+                    (connection[2] if connection else "") or "-",
                     event)
             except Exception:
                 pass
@@ -2608,7 +2608,7 @@ class ImageSettings:
                 report_model_fault(
                     self.plugin, "image_gen", terminal_status, event=event,
                     provider_id=str(values.get("provider_id") or ""),
-                    model=str((connection[2] if connection else values.get("model")) or ""),
+                    model=str((connection[2] if connection else "") or ""),
                     error=exc)
             if service:
                 row = service.rows.get(event.get_extra("_livinghello_request_id"), {})

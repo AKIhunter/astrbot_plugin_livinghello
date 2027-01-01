@@ -223,6 +223,15 @@ def reply_context(messages):
     return context + list(reversed(recent))
 
 
+def image_receipt_text(event):
+    """只接管未执行或转调度的回执，实际生图与消息投递仍由各自的状态机处理。"""
+    if any(event.get_extra(k) for k in (
+            IMAGE_JOB, "_livinghello_pending_image", "_livinghello_image_failure", "_livinghello_image_api_requests",
+            "_livinghello_deferred_image_attempted", "cron_job", "_livinghello_any_send_attempted")):
+        return ""
+    return event.get_extra("_livinghello_image_receipt_text") or ""
+
+
 def strip_tool_text(response):
     if (response is None or getattr(response, "role", None) != "assistant"
             or response.is_chunk or not response.tools_call_name):
@@ -476,6 +485,10 @@ class TurnOutput:
         async def wrapped():
             nonlocal step, draft, provider, model, first_messages
             step += 1
+            if step > 1 and (receipt := image_receipt_text(event)):
+                emit(event, "turn_output", "success", reason="image_tool_receipt", calls=0)
+                yield LLMResponse(role="assistant", completion_text=receipt)
+                return
             if step == 2 and draft:
                 policy = TOOL_REPLIES[draft.name]
                 job = self.job_for_result(event, runner, policy, draft)

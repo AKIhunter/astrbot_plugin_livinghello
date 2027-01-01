@@ -986,11 +986,24 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_atomic_save_reload_and_stale_revision(self):
         before=self.service.read()["revision"]
-        await self.service.save(self.body(model="image-two",daily_limit=10))
+        await self.service.save(self.body(daily_limit=10))
         new=ImageSettings(self.plugin)
-        self.assertEqual(new.values["model"],"image-two")
+        self.assertEqual(new.values["daily_limit"],10)
         with self.assertRaises(NativeReplyError):
             await self.service.save(dict(expected_revision=before,values={"daily_limit":20}))
+
+    async def test_legacy_override_never_changes_selected_model(self):
+        self.service.path.write_text(json.dumps(dict(self.service.values, model="obsolete")), encoding="utf8")
+        new = ImageSettings(self.plugin)
+        self.assertFalse(new.error)
+        self.assertNotIn("model", new.read()["values"])
+        self.assertEqual(new.connection(dict(new.values, model="obsolete"))[2], "image-one")
+        self.native.get_model = lambda: "updated-image"
+        self.assertEqual(new.connection(new.values)[2], "updated-image")
+        with self.assertRaises(NativeReplyError):
+            await new.save(self.body(model="obsolete"))
+        await new.save(self.body(daily_limit=9))
+        self.assertNotIn("model", json.loads(new.path.read_text(encoding="utf8")))
 
     async def test_bad_model_unknown_field_and_bounds_rejected(self):
         for values in (dict(provider_id="missing"),dict(api_key="cannot-edit"),
@@ -1243,7 +1256,7 @@ class ImageHttpTests(unittest.IsolatedAsyncioTestCase):
         async def handler(request):
             if request.content_type=="multipart/form-data":
                 form=await request.post()
-                self.received.append((request.path,dict(model=form["model"],n=form["n"],
+                self.received.append((request.path,dict(model=form["model"],n=form["n"],prompt=form["prompt"],
                                                       image=form["image"].file.read())))
             else:self.received.append((request.path,await request.json()))
             return web.json_response(self.response_payload or
@@ -1279,6 +1292,17 @@ class ImageHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.received[0][1]["n"],1)
         self.assertEqual(self.received[1][1]["image"],self.output.read_bytes())
         self.assertEqual(self.received[2][1]["modalities"],["image"])
+
+    async def test_long_multiline_scene_uses_selected_model_in_both_images_requests(self):
+        values = dict(self.service.values, style_prompt="自然光", character_card=TEST_CARD, model="obsolete")
+        self.native.provider_config["api_base"] = self.base
+        scene = "远处的山和湖面。\n" + "白云在水面上留下倒影。\n" * 65 + "画面右侧保留小船。"
+        for ref in (None, (self.output.read_bytes(), "image/png")):
+            await ImageSettings._request(self.service, values, self.service.connection(values), scene, ref)
+            sent = self.received[-1][1]
+            self.assertIn(scene, sent["prompt"])
+            self.assertEqual(sent["model"], "image-one")
+        self.assertEqual(self.received[1][1]["image"], self.output.read_bytes())
 
     async def test_style_prompt_reaches_both_generation_protocols(self):
         values={**self.service.values,"style_prompt":"统一水彩风格",

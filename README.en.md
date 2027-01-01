@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.63-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.64-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -118,6 +118,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.64** Image follow-ups use the scheduler receipt. Admin tools are scoped to the current request. The selected provider supplies the image model name.
 
 **2.11.63** Image follow-ups distinguish ambiguous targets, missing references and unknown outcomes. Keep image attempts and reference context across retries. Match a single relevant photo within ten minutes, reuse its description for fallback and honor the configured request timeout.
 

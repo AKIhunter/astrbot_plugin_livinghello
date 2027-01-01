@@ -47,11 +47,14 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
             "promise_id": {"type": "string", "description": (
                 "本轮兑现当前会话已经接受、尚未执行的图片事项时填写原ID。"
                 "发送成功才完成该项；暂停项须先按followup_id规则恢复，不绕过未知结果。")},
+            "followup_action": {"type": "string", "enum": ["retry_original", "adjust", "status"],
+                "description": "仅与 followup_id 一起用，素材填 existing。明确原样重试选 retry_original，"
+                               "prompt 为空；具体修改选 adjust。仅问状态、说明换了模型选 status，不重拍。"},
             "followup_id": {"type": "string", "description": (
                 "用户给出新画面或具体修改后，填当前会话待办ID，恢复原待办并重新调度。"
                 "原有参考图由原任务保留；内容拒绝须调整，结果明确未开始时可按原要求重试；"
                 "结果未知、发送未知和无法确认是否已开始的失败不能用它强行重试。"
-                "用户要求再试或追问进度而没有新要求时，只选可原样恢复的一项，填 followup_id，"
+                "用户要求再试而没有新要求时，只选可原样恢复的一项，填 followup_id，"
                 "prompt 必须留空，插件会按原画面原样恢复一次（不要把用户那句追问填进 prompt）；"
                 "不要要求用户重新描述，也不要说没画面拍不了。")},
         },
@@ -72,6 +75,8 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
         被拒，20ms 返回，既无日志也无轨迹和回执，只能靠排除法定位。这里统一
         记录原因与参数（不含画面描述），并保留原返回文案。
         """
+        if not node.get_extra("cron_job") and not node.get_extra("_livinghello_image_receipt_text"):
+            node.set_extra("_livinghello_image_receipt_text", "这次还没开始拍，我没能确认要用的画面或素材。")
         try:
             self.service.plugin.logger.warning(
                 "[LH-img] 工具入口未执行 reason=%s cron=%s args=%s", reason,
@@ -114,6 +119,23 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
             from .execution_audit import observe
             observe(node, "tool")
         subject = kwargs.get("subject")
+        if node.get_extra("_livinghello_followup_closed"):
+            return "本轮已经处理了图片待办，不能重复生图或重新登记。"
+        if kwargs.get("followup_action") is not None and not kwargs.get("followup_id"):
+            return self._reject(node, "需要明确暂停的图片事项，本轮未执行。", kwargs)
+        if kwargs.get("followup_id") is not None:
+            if (not kwargs["followup_id"] or node.get_extra("_livinghello_image_job")
+                    or (kwargs.get("followup_action") in ("status", "retry_original")
+                        and kwargs.get("use_reference"))
+                    or node.get_extra("_livinghello_pending_image")
+                    or any(kwargs.get(k) is not None for k in (
+                        "promise_id", "feedback_action", "feedback_image_id", "material_number"))
+                    or kwargs.get("material_source") not in (None, "any") or kwargs.get("material_update")
+                    or (kwargs.get("material_choice") == "resume" and kwargs.get("use_reference"))):
+                return self._reject(node, "恢复待办不能同时选择其他操作或素材，未执行。", kwargs)
+            # 在指定暂停 ID 时 resume 与 existing 都指取回原任务，绝不重选底图。
+            if kwargs.get("material_choice") == "resume":
+                kwargs["material_choice"] = "existing"
         special = (self.feedback_only or node.get_extra("cron_job") or any(
                 kwargs.get(k) for k in ("feedback_action","feedback_image_id","followup_id","promise_id")))
         if special and kwargs.get("material_choice") not in (None, "existing", "previous"):
@@ -188,14 +210,30 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
                 from ..integrations.guard_livingemotion import image_followup
             except ImportError:
                 from integrations.guard_livingemotion import image_followup
+            node.set_extra("_livinghello_followup_closed", True)
             receipt = await image_followup(
                 self.service.context, node, getattr(self.service.plugin, "config", None),
                 promise_id=kwargs["followup_id"], prompt=kwargs.get("prompt"),
-                reference_asset=asset or None)
+                reference_asset=asset or None, followup_action=kwargs.get("followup_action"))
+            # 门面超时也可能已经落库，禁止在同一轮重新领取或改走独立生图。
             if receipt and receipt.get("status") == "resumed":
+                node.set_extra("_livinghello_image_receipt_text", "已经重新排好了，等有了结果我再告诉你。")
                 return "已恢复原待办，已排期但尚未出图，不要重复生图或新建承诺。"
             detail = (receipt or {}).get("detail") or (receipt or {}).get("reason")
+            public = {
+                "ambiguous_image_adjustment": "你指的是哪张照片？我先确认一下，这次还没重拍。",
+                "result_unknown": "上次的结果还没确认，我先不重复拍。",
+                "policy_rejected": "这张受安全限制，不能按原样重拍。",
+                "reference_missing": "原来的参考图找不到了，可以再发我一次吗？",
+                "restore_used": "这张已经按原样重试过一次了，这次没再拍。",
+                "user_adjustment_required": "这次还没重拍。要按原来的画面再试一次吗？",
+                "adjustment_required": "这次还没重拍。你想按原来的画面再试，还是改一下？",
+                "duplicate_event": "这条消息已经处理过了，我没再重复拍。",
+                "status_only": "这张还暂停着，这次没有重新拍。要按原来的画面再试吗？",
+            }.get(detail, "我还没确认这张有没有重新排上，先不重复拍。")
+            node.set_extra("_livinghello_image_receipt_text", public)
             hint = {
+                "status_only": "只查状态，未重拍。",
                 "ambiguous_image_adjustment": "请确认用户指的是哪张图，无需更改画面。",
                 "result_unknown": "上次生成或发送结果未知，须先核对，不能强行重拍。",
                 "policy_rejected": "原请求受安全限制，不能重试。",

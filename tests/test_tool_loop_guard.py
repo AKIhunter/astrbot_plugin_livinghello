@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import mcp.types
 
-from integrations.guard_tool_loop import GuardedToolExecutor
+from integrations.guard_tool_loop import GuardedToolExecutor, scope_admin_tools
 
 
 class Event:
@@ -61,6 +61,28 @@ class ToolLoopGuardTests(unittest.IsolatedAsyncioTestCase):
     async def collect(self, executor, tool=None, **args):
         return [item async for item in executor.execute(
             tool=tool or self.tool, run_context=self.context, **args)]
+
+    async def test_image_turn_cannot_read_admin_tools_or_hint(self):
+        shared = SimpleNamespace(tools=[SimpleNamespace(name=n) for n in
+            ("ops_action", "get_wallet_balance", "livinghello_generate_image")])
+        hints = [SimpleNamespace(text='<ops_capability scope="this_turn_only">ops_action</ops_capability>'), "persona"]
+        def scope(text):
+            req = SimpleNamespace(func_tool=shared, extra_user_content_parts=hints, prompt="查日志和钱包余额")
+            self.event.message_str = text
+            scope_admin_tools(self.event, req)
+            return [t.name for t in req.func_tool.tools], req.extra_user_content_parts
+        image = "livinghello_generate_image"
+        self.assertEqual(scope("查看服务器日志"), (["ops_action", image], hints))
+        self.assertEqual(scope("查一下 DeepSeek 钱包余额"), (["get_wallet_balance", image], ["persona"]))
+        for text in ("你再试试看", "我换了拍照的模型", "查一下为什么没拍出来", "生图余额还剩多少", "我换了模型，和钱包余额无关"):
+            self.assertEqual(scope(text), ([image], ["persona"]))
+        self.assertEqual(len(shared.tools), 3)
+        self.assertEqual(len(hints), 2)
+        original = OriginalExecutor([])
+        for tool in shared.tools[:2]:
+            result = await self.collect(GuardedToolExecutor(original, self.plugin), tool=tool)
+            self.assertTrue(result[0].isError)
+        self.assertEqual(original.calls, 0)
 
     async def test_identical_call_runs_once_and_reuses_result(self):
         result = mcp.types.CallToolResult(

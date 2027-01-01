@@ -58,7 +58,7 @@ if __package__:  # 作为插件包加载时走相对导入
     )
     from .reply.guard_turn_output import (
         IMAGE_INTENT, IMAGE_JOB, LOCAL_REPLY, IMAGE_PUNCTUATION_FALLBACK_TEXT,
-        TurnOutput, apply_image_punctuation_fallback, reply_body,
+        TurnOutput, apply_image_punctuation_fallback, image_receipt_text, reply_body,
     )
     from .input.guard_history_view import HistoryView
     from .reply.guard_reasoning_retry import ReasoningRetry
@@ -67,7 +67,7 @@ if __package__:  # 作为插件包加载时走相对导入
     from .integrations.guard_livingemotion import availability_reason, is_state_line, state_lines
     from .integrations.guard_coupling import snapshot as coupling_snapshot, enabled as coupling_enabled, clean_request
     from .integrations.guard_steering import bind_current as bind_steering
-    from .integrations.guard_tool_loop import bind_current as bind_tool_loop
+    from .integrations.guard_tool_loop import bind_current as bind_tool_loop, scope_admin_tools
     from .integrations.guard_tool_result import failed as tool_result_failed
     from .gate.guard_classifier_outage import (
         BackfillStatus,
@@ -122,7 +122,7 @@ else:  # 单文件调试兜底
     )
     from reply.guard_turn_output import (
         IMAGE_INTENT, IMAGE_JOB, LOCAL_REPLY, IMAGE_PUNCTUATION_FALLBACK_TEXT,
-        TurnOutput, apply_image_punctuation_fallback, reply_body,
+        TurnOutput, apply_image_punctuation_fallback, image_receipt_text, reply_body,
     )
     from input.guard_history_view import HistoryView
     from reply.guard_reasoning_retry import ReasoningRetry
@@ -131,7 +131,7 @@ else:  # 单文件调试兜底
     from integrations.guard_livingemotion import availability_reason, is_state_line, state_lines
     from integrations.guard_coupling import snapshot as coupling_snapshot, enabled as coupling_enabled, clean_request
     from integrations.guard_steering import bind_current as bind_steering
-    from integrations.guard_tool_loop import bind_current as bind_tool_loop
+    from integrations.guard_tool_loop import bind_current as bind_tool_loop, scope_admin_tools
     from integrations.guard_tool_result import failed as tool_result_failed
     from gate.guard_classifier_outage import (
         BackfillStatus,
@@ -1780,12 +1780,8 @@ class Main(Star):
 
     @filter.on_llm_request(priority=-maxsize - 10)
     async def verify_image_tool(self, event: AstrMessageEvent, req: ProviderRequest):
-        """诊断：最后一个请求钩子跑完时，核对生图工具是否还留在请求里。
-
-        生图工具在 attach_reply_contract(-maxsize) 挂上；若有更晚执行的插件
-        重置了 req.func_tool，模型会看不见它却不会有任何报错。这里只读不写，
-        结果写进请求轨迹的 image_tool_verify 事件。
-        """
+        """按用户本轮请求收窄特权工具，并核对生图工具是否仍在请求里。"""
+        scope_admin_tools(event, req)
         emit(event, "request_hooks", "ready")
         if not event.get_extra("_livinghello_image_tool_attached"):
             return
@@ -4120,6 +4116,9 @@ class Main(Star):
         text = (response.completion_text or "").strip()
         has_tools = bool(getattr(response, "tools_call_name", None)
                          or getattr(response, "tools_call_ids", None))
+        if not has_tools and not getattr(response, "is_chunk", False) and (receipt := image_receipt_text(event)):
+            response.result_chain = MessageChain().message(receipt)
+            response.completion_text = text = receipt
         chain_visible = self._chain_visible(response)
         if (NO_REPLY_TOKEN in text and not has_tools
                 and not getattr(response, "is_chunk", False)):
