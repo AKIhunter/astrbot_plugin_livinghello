@@ -228,6 +228,26 @@ class UnderstandingTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("直接引用", observation.text)
         self.assertNotIn("更深引用", observation.text)
 
+    async def test_foreign_quote_is_not_expanded_or_fetched(self):
+        self.event.bot = SimpleNamespace(call_action=AsyncMock())
+        quote = Reply(id="foreign", chain=[Plain("foreign text"), Image(url="foreign.png")])
+        object.__setattr__(quote, "group_id", "1002")
+        observation = await self.parse([quote, Plain("current text")])
+        self.assertIn("current text", observation.text)
+        self.assertNotIn("foreign text", observation.text)
+        self.assertFalse(observation.quoted)
+        self.assertFalse(observation.images)
+        self.event.bot.call_action.assert_not_awaited()
+
+    async def test_fetched_quote_checks_group_before_expansion(self):
+        self.event.bot = SimpleNamespace(call_action=AsyncMock(return_value={"data": {
+            "group_id": 1002, "message": [Plain("foreign text"), Image(url="foreign.png")]}}))
+        observation = await self.parse([Reply(id="history")])
+        self.event.bot.call_action.assert_awaited_once_with("get_msg", message_id="history")
+        self.assertNotIn("foreign text", observation.text)
+        self.assertFalse(observation.quoted)
+        self.assertFalse(observation.images)
+
     async def test_fetched_quote_mapping_keeps_image_source(self):
         self.event.bot = SimpleNamespace(call_action=AsyncMock(return_value={"data": {
             "message": [{"type": "image", "data": {"url": "history.png"}}]}}))

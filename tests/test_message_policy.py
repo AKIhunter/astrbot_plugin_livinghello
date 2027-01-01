@@ -1,11 +1,12 @@
 """名单规范化、决策矩阵和配置事务；只使用合成合法 QQ 标识。"""
 import asyncio
 import itertools
+import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from astrbot.api.message_components import At
+from astrbot.api.message_components import At, Image, Plain, Reply
 from gate.guard_message_policy import FIELDS, MessagePolicy, validate_policy_config
 from console import guard_webui
 from test_gate import gate_config, plugin
@@ -153,6 +154,43 @@ class PolicyTest(unittest.TestCase):
         policy = MessagePolicy({"message_blacklist_qq": ["123"]})
         self.assertFalse(policy.check(platform="qq", session_kind="group", group_id="456")["read_allowed"])
         self.assertFalse(policy.check(platform="", session_kind="private", sender_id="456")["read_allowed"])
+
+    def test_none_quote_author_is_isolated_from_summary_and_images(self):
+        guard = plugin(gate_config(message_blacklist_qq=["456"]))
+        event = Event()
+        event.get_platform_name = lambda: "aiocqhttp"
+        for index, sender_id in enumerate((None, "", 0), 1):
+            with self.subTest(sender_id=sender_id):
+                quote = Reply(id=str(index), sender_id=sender_id,
+                              chain=[Plain("TAIL_MARK"), Image.fromURL("https://example.org/a.jpg")])
+                event._mentions = [quote]
+                self.assertEqual(guard._message_meta(event)["reply_to"], [])
+                self.assertEqual(guard._event_images(event), [])
+
+        blocked = Reply(id="2", sender_id="456",
+                        chain=[Plain("BLOCKED_MARK"), Image.fromURL("https://example.org/b.jpg")])
+        event._mentions = [blocked]
+        self.assertEqual(guard._message_meta(event)["reply_to"], [])
+        self.assertEqual(guard._event_images(event), [])
+
+        url = "https://example.org/c.jpg"
+        for quote_group, allowed in (("2002", False), ("1001", True), (None, True), ("", True)):
+            with self.subTest(quote_group=quote_group):
+                event = Event(mid=f"quote-{quote_group}")
+                event.get_platform_name = lambda: "aiocqhttp"
+                quote = Reply(id="3", sender_id="789", chain=[Plain("ALLOWED_MARK"), Image.fromURL(url)])
+                object.__setattr__(quote, "group_id", quote_group)
+                event._mentions = [quote]
+
+                group_key = guard._group_key(event)
+                guard._record_incoming(event, group_key)
+                _, stored_message = guard.recent_messages[group_key][-1]
+                _, images = guard.recent_images[group_key][-1]
+                metadata = json.loads(stored_message)
+                self.assertEqual([reply["text"] for reply in metadata["reply_to"]],
+                                 ["ALLOWED_MARK"] if allowed else [])
+                self.assertEqual([image["url"] for image in images], [url] if allowed else [])
+                self.assertEqual(metadata["has_images"], allowed)
 
     def test_invalid_cold_start_and_old_snapshot_protection(self):
         policy = MessagePolicy({"message_blacklist_qq": ["坏号"]})

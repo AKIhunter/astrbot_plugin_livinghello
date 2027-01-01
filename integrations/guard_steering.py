@@ -75,6 +75,14 @@ def decision(plugin, active_event, incoming):
         return False, "missing_event"
     if incoming is active_event:
         return False, "same_event"
+    if _getter(incoming, "_livinghello_group_request") is not None:
+        # Explicit plugin prompts must pass their own gate/persona preparation;
+        # capturing them as plain steering would bypass that request boundary.
+        return False, "group_request_requires_admission"
+    if _getter(active_event, "_livinghello_private_group_turn") is not None:
+        # A raw follow-up bypasses waiting/request hooks. Under member blocks it
+        # must take its own admission path, including quote and history checks.
+        return False, "private_group_requires_admission"
     owner = _owner(plugin, active_event)
     sender = _sender(incoming)
     if not owner or not sender or sender != owner:

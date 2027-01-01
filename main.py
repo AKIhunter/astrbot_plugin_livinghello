@@ -29,7 +29,7 @@ else:
 
 if __package__:  # 作为插件包加载时走相对导入
     from .gate.guard_message_policy import (
-        FIELDS, MessagePolicy, event_source, HISTORY_CONTRACT,
+        FIELDS, MessagePolicy, QQ_PLATFORMS, event_source, quote_readable, HISTORY_CONTRACT,
     )
     from .gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from .images.guard_image_cache import ImageObservationCache
@@ -87,13 +87,13 @@ if __package__:  # 作为插件包加载时走相对导入
     from .face_catalog import FACE_COMPONENT_NAMES, format_face, load_face_names, rewrite_faces
     from .reply.guard_segments import ReplySegments
     from .reply.guard_prompt_injection import TOPIC_CONTRACT, MARKER as EXPRESSION_MARKER, expression_text, attach_shared, shared_snapshot, request_config
-    from .reply.guard_history_prompt import age_label, history_row, message_row, scene_line, topic_text
+    from .reply.guard_history_prompt import age_label, history_body, history_row, message_row, scene_line, topic_text
     from .integrations.guard_evidence import EvidenceMemory
     from .observability.guard_request_trace import RequestTrace, emit, touch
     from .observability.guard_diagnostics import record_boundary
 else:  # 单文件调试兜底
     from gate.guard_message_policy import (
-        FIELDS, MessagePolicy, event_source, HISTORY_CONTRACT,
+        FIELDS, MessagePolicy, QQ_PLATFORMS, event_source, quote_readable, HISTORY_CONTRACT,
     )
     from gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from images.guard_image_cache import ImageObservationCache
@@ -151,7 +151,7 @@ else:  # 单文件调试兜底
     from face_catalog import FACE_COMPONENT_NAMES, format_face, load_face_names, rewrite_faces
     from reply.guard_segments import ReplySegments
     from reply.guard_prompt_injection import TOPIC_CONTRACT, MARKER as EXPRESSION_MARKER, expression_text, attach_shared, shared_snapshot, request_config
-    from reply.guard_history_prompt import age_label, history_row, message_row, scene_line, topic_text
+    from reply.guard_history_prompt import age_label, history_body, history_row, message_row, scene_line, topic_text
     from integrations.guard_evidence import EvidenceMemory
     from observability.guard_request_trace import RequestTrace, emit, touch
     from observability.guard_diagnostics import record_boundary
@@ -1896,6 +1896,8 @@ class Main(Star):
             # on_agent_done 时 step 栈帧已结束；留一个引用给受控回复兜底。
             event.set_extra("_livinghello_agent_runner", runner)
         self._history_view().bind(event, runner)
+        if not self._group_requests().bind(event, runner):
+            return
         output = self._turn_output()
         bind_output = output.watch(event, runner, run_context)
         self._reply_fallback().bind_current(event, run_context)
@@ -2007,6 +2009,7 @@ class Main(Star):
                 emit(event, "tools", "skipped", calls=0, reason="agent_finished_without_tools")
             else:
                 emit(event, "tools", "uncollected", reason="tool_listener_unverified")
+        self._group_requests().finish(event, run_context, response)
         self._release_scene_send_lock(event)
 
     @staticmethod
@@ -2523,7 +2526,7 @@ class Main(Star):
             return
         if ticket is None:
             # 没有碎片批次（等待关闭/私聊/通知）时合并已天然完成。
-            request = self._proactive_group_request(event)
+            request = await self._proactive_group_request(event)
             if request is not None:
                 yield request
             return
@@ -2560,14 +2563,14 @@ class Main(Star):
                                                       str(event.get_self_id())) for item in items)):
             if self._empty_mention_mode() == "persona":
                 event.set_extra("_livinghello_empty_mention_persona", True)
-                yield event.request_llm(prompt=self._empty_mention_persona_prompt())
+                yield await self._request_group_llm(event, self._empty_mention_persona_prompt())
             else:
                 yield event.plain_result(str(self.config.get("empty_mention_reply", "嗯？有事就说。")))
             event.stop_event()
             return
         # 白名单为空时，宿主不会为普通群消息构造请求；这里补一次，
         # 仍走 guard_llm_request，判定静默/冷却/名单规则全部照旧生效。
-        request = self._proactive_group_request(event)
+        request = await self._proactive_group_request(event)
         if request is not None:
             yield request
 
@@ -2600,7 +2603,7 @@ class Main(Star):
         except Exception:
             pass
 
-    def _proactive_group_request(self, event: AstrMessageEvent):
+    async def _proactive_group_request(self, event: AstrMessageEvent):
         """普通群消息的主动判定入口；返回 None 表示不补请求。
 
         只做与门禁同口径的低成本预筛：名单、显式呼叫、自身消息与冷却。
@@ -2612,7 +2615,27 @@ class Main(Star):
             return None
         # 在途状态只在 guard_llm_request 中提供谨慎接话提示，不能在入口吞掉新问题。
         event.set_extra("_livinghello_proactive_judge_requested", True)
-        return event.request_llm(prompt=self._fragment_text(event))
+        return await self._request_group_llm(event, self._fragment_text(event))
+
+    async def _request_group_llm(self, event: AstrMessageEvent, prompt: str) -> ProviderRequest:
+        return self._group_requests().create(event, prompt)
+
+    def _group_requests(self):
+        if not hasattr(self, "group_requests"):
+            try:
+                from .input.guard_group_request import GroupRequests
+            except ImportError:
+                from input.guard_group_request import GroupRequests
+            self.group_requests = GroupRequests(self)
+        return self.group_requests
+
+    @filter.on_waiting_llm_request(priority=-maxsize)
+    async def bind_group_request_to_core(self, event: AstrMessageEvent):
+        self._group_requests().handoff(event)
+
+    @filter.on_llm_request(priority=maxsize + 50)
+    async def restore_group_request_input(self, event: AstrMessageEvent, req: ProviderRequest):
+        self._group_requests().prepared(event, req)
 
     def _proactive_group_request_reason(self, event: AstrMessageEvent) -> str:
         """能补判定时返回空串，否则返回不补的具体原因（用于诊断日志）。"""
@@ -2699,6 +2722,11 @@ class Main(Star):
         rows = event.get_extra("_livinghello_fragments", [])
         return "\n".join(row["text"] for row in rows) if rows else self._text_or_face(event)
 
+    @staticmethod
+    def _bound_group_request(event, req):
+        cid = event.get_extra("_livinghello_group_conversation_id")
+        return bool(cid and cid == getattr(getattr(req, "conversation", None), "cid", None))
+
     def _attach_fragments(self, event, req):
         rows = event.get_extra("_livinghello_fragments")
         if not rows:
@@ -2709,6 +2737,8 @@ class Main(Star):
             return
         sources = event.get_extra("_livinghello_fragment_sources", ()) or ()
         host_prompt = getattr(req, "prompt", None)
+        batch_in_prompt = (self._bound_group_request(event, req)
+                           and host_prompt == "\n".join(row.get("text", "") for row in rows))
         formatted = [html.escape(scene_line(self._message_meta(event)), quote=False)]
         for index, row in enumerate(rows):
             source = sources[index] if index < len(sources) else None
@@ -2716,9 +2746,10 @@ class Main(Star):
             if stamp is None and source is not None:
                 stamp = source.get_extra("_livinghello_received_at")
             age = max(0, time.monotonic() - stamp) if isinstance(stamp, (int, float)) else None
-            # 只认领当前事件的同一原文；相同文字的较早消息不能被误删。
-            body_source = ("宿主当前消息" if source is event and row.get("text")
-                           and host_prompt == row["text"] else "")
+            # 仅引用请求中已有的完整批次正文或当前一条原文。
+            body_source = ("宿主当前消息" if row.get("text") and
+                           (batch_in_prompt or (source is event and host_prompt == row["text"]))
+                           else "")
             formatted.append(html.escape(age_label(age) + " " + message_row(
                 row, row.get("text", ""), body_source=body_source, quote_limit=None), quote=False))
         # 临时参考保留宿主构建的prompt，原消息文本/组件也不被合并覆写。
@@ -2764,6 +2795,9 @@ class Main(Star):
                 await asyncio.to_thread(diagnostics.close)
 
     async def _terminate_runtime(self):
+        group_requests = getattr(self, "group_requests", None)
+        if group_requests is not None:
+            group_requests.close()
         turns = getattr(self, "_reply_turns", None)
         if turns is not None:
             turns.close()
@@ -2990,7 +3024,7 @@ class Main(Star):
                 return  # 安静期结束后再区分纯空@和后补的真实问题。
             if self._empty_mention_mode() == "persona":
                 event.set_extra("_livinghello_empty_mention_persona", True)
-                yield event.request_llm(prompt=self._empty_mention_persona_prompt())
+                yield await self._request_group_llm(event, self._empty_mention_persona_prompt())
                 event.stop_event()
                 return
             yield event.plain_result(
@@ -3263,10 +3297,12 @@ class Main(Star):
             short=True,
         )
         # 两项条数独立取值；主模型也固定本轮快照，当前消息仍单列、不计入历史。
+        history_references = [] if self._bound_group_request(event, req) else None
         reply_context_lines = self._recent_reply_context(
             group_key, max_messages=self.engine.reply_context_messages(),
             exclude_timestamp=event.get_extra("_livinghello_recorded_at"),
             fragment_sources=event.get_extra("_livinghello_fragment_sources", ()),
+            history_references=history_references,
         )
         revision = self.context_revision.get(group_key, 0)
         image_candidates = self._gate_images(event, group_key)
@@ -3550,14 +3586,17 @@ class Main(Star):
             # 判定仍使用完整MessageMeta；只有主回复视图精简身份和重复正文。
             reply_meta = {**message_meta, "mention_targets": sorted(targets),
                           "message_id": str(getattr(getattr(event, "message_obj", None), "message_id", "") or "")}
-            req.extra_user_content_parts.append(TextPart(
+            topic = TextPart(
                 text="你已获准参与当前话题。以下仅为本轮同一会话的原始流水，"
                      "按其来源、交流对象与时间使用，不表示事实已核实或工具执行成功。\n"
                      '<livinghello_topic untrusted="true">\n'
                      + topic_text(reply_meta, current_text, reply_context_lines,
                                   body_source=body_source,
                                   scene_source="livinghello_fragments" if fragment_present else "")
-                     + "\n</livinghello_topic>").mark_as_temp())
+                     + "\n</livinghello_topic>").mark_as_temp()
+            req.extra_user_content_parts.append(topic)
+            if history_references:
+                event.set_extra("_livinghello_topic_history", (req, topic.text, history_references))
         memory_lines = [line for line in (decision.memory_lines or []) if not is_state_line(line)]
         if memory_lines and coupling_enabled(self.context, self.config, "livingmemory"):
             req.extra_user_content_parts.append(
@@ -5087,8 +5126,7 @@ class Main(Star):
         getter = getattr(event, "get_messages", None)
         for component in getter() if callable(getter) else []:
             if isinstance(component, Reply):
-                if not self._policy_source_readable(event_source(event), component.sender_id,
-                                                    getattr(component, "group_id", None)):
+                if not quote_readable(self._policy(), event, component):
                     continue
                 if self._policy().black_active:
                     # 结构外的扁平引用可能混有嵌套作者；流水只记录已核验原作者的顶层文字。
@@ -5181,8 +5219,7 @@ class Main(Star):
             add(component, "current", sender)
         for component in components[:30]:
             if isinstance(component, Reply):
-                if not self._policy_source_readable(event_source(event), component.sender_id,
-                                                    getattr(component, "group_id", None)):
+                if not quote_readable(self._policy(), event, component):
                     continue
                 age = max(0, time.time() - float(component.time)) if component.time else 0
                 if not self.engine.context_age_allowed(age):
@@ -5838,7 +5875,8 @@ class Main(Star):
         return lines
 
     def _context_rows(self, group_key, max_messages, exclude_timestamp=None,
-                      *, for_reply=False, short=False, exclude_timestamps=()):
+                      *, for_reply=False, short=False, exclude_timestamps=(),
+                      history_references=None):
         if max_messages <= 0:
             return []
         rows = list(self.recent_messages.get(group_key, ()))
@@ -5871,6 +5909,10 @@ class Main(Star):
                 continue
             if len(line) > budget:
                 line = line[:budget]
+            elif history_references is not None and (body := history_body(raw)):
+                reference = f"[{max(0, int(now - stamp))}秒前] " + html.escape(
+                    history_row(raw, body_source="宿主会话历史"), quote=False)
+                history_references.append((body, line, reference))
             newest_first.append((stamp, line))
             budget -= len(line)
             if budget <= 0:
@@ -5886,13 +5928,14 @@ class Main(Star):
             group_key, max_messages, exclude_timestamp, short=short)]
 
     def _recent_reply_context(self, group_key, max_messages, exclude_timestamp=None,
-                              fragment_sources=()):
+                              fragment_sources=(), history_references=None):
         # 批内原消息已有完整连续消息块，不重复算作“历史”；按来源时间排除，
         # 不按正文去重，其他作者或较早轮次的真实重说仍保留。
         stamps = [source.get_extra("_livinghello_recorded_at") for source in (fragment_sources or ())]
         return [line for _, line in self._context_rows(
             group_key, max_messages, exclude_timestamp, for_reply=True,
-            exclude_timestamps=[stamp for stamp in stamps if stamp is not None])]
+            exclude_timestamps=[stamp for stamp in stamps if stamp is not None],
+            history_references=history_references)]
 
     def _prune_fingerprints(self, now: float, window: int) -> None:
         if window <= 0:

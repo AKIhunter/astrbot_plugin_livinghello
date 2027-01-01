@@ -69,16 +69,33 @@ def message_row(meta, text, *, body_source="", text_limit=None, quote_limit=120)
     return " ".join(pieces) + ": " + body
 
 
-def history_row(raw):
-    """兼容当前JSON缓存和旧文本行，不为旧记录猜测作者ID。"""
+def _history_meta(raw):
     try:
         meta = json.loads(raw)
     except (TypeError, ValueError):
-        meta = None
-    if isinstance(meta, dict):
-        return message_row(meta, meta.get("text", ""), text_limit=200)
+        return None
+    return meta if isinstance(meta, dict) else None
+
+
+def history_body(raw):
+    """返回可与完整原生消息比较的角色和正文。"""
+    meta = _history_meta(raw)
+    body = meta.get("text") if meta is not None else None
+    if isinstance(body, str) and body:
+        return "user", body
+    if isinstance(raw, str) and raw.startswith("[我]: ") and raw[5:]:
+        return "assistant", raw[5:]
+    return None
+
+
+def history_row(raw, *, body_source=""):
+    """兼容当前JSON缓存和旧文本行，不为旧记录猜测作者ID。"""
+    meta = _history_meta(raw)
+    if meta is not None:
+        return message_row(meta, meta.get("text", ""), text_limit=200,
+                           body_source=body_source)
     if isinstance(raw, str) and raw.startswith("[我]: "):
-        return "机器人: " + _quoted(raw[5:], 300)
+        return "机器人: " + (f"正文见{body_source}" if body_source else _quoted(raw[5:], 300))
     return "来源未知: " + _quoted(raw if isinstance(raw, str) else "", 600)
 
 

@@ -1,7 +1,9 @@
 """普通群消息补判定与群黑白灰名单开关的离线回归。"""
+import asyncio
 import time
 import unittest
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 from astrbot.api.message_components import At, Plain
 from input.guard_fragments import FragmentWait
@@ -16,6 +18,14 @@ class JudgeEvent(FragmentEvent):
 
     def get_platform_name(self):
         return "aiocqhttp"
+
+    def get_platform_id(self):
+        return "local-adapter"
+
+    def request_llm(self, *, prompt, conversation=None):
+        if conversation is None:
+            return super().request_llm(prompt=prompt)
+        return SimpleNamespace(prompt=prompt, conversation=conversation)
 
 
 def group_config(**overrides):
@@ -43,6 +53,61 @@ class ProactiveGroupJudgeTest(unittest.IsolatedAsyncioTestCase):
         event = JudgeEvent("这个任务怎么做")
         self.assertEqual(await self.trigger(event), [("llm", "这个任务怎么做")])
         self.assertTrue(event.get_extra("_livinghello_proactive_judge_requested"))
+
+    async def test_plugin_generated_requests_leave_conversation_creation_to_core(self):
+        event = JudgeEvent("群聊问题")
+        conversation = SimpleNamespace(cid="current", user_id=event.unified_msg_origin)
+        manager = self.guard.context.conversation_manager = SimpleNamespace(
+            get_curr_conversation_id=AsyncMock(return_value=conversation.cid),
+            get_conversation=AsyncMock(return_value=conversation),
+            new_conversation=AsyncMock(),
+        )
+        request, = await self.trigger(event)
+        self.assertEqual(request, ("llm", event.message_str))
+        manager.get_conversation.assert_not_called()
+        manager.new_conversation.assert_not_called()
+
+        self.guard.config["empty_mention_mode"] = "persona"
+        mention = JudgeEvent("", components=[At(qq="bot")], explicit=True)
+        request, = [item async for item in self.guard.apply_hard_group_rules(mention)]
+        self.assertEqual(request, ("llm", self.guard._empty_mention_persona_prompt()))
+
+        manager.get_conversation.return_value = SimpleNamespace(cid="current", user_id="other-group")
+        foreign = JudgeEvent("别的会话不能进入")
+        self.assertEqual(await self.trigger(foreign), [("llm", foreign.message_str)])
+
+        manager.get_curr_conversation_id.reset_mock()
+        self.guard.config["message_blacklist_qq"] = ["999"]
+        blocked_history = JudgeEvent("群聊黑名单生效时仅提供可读内容", sender="123")
+        self.assertEqual(await self.trigger(blocked_history), [("llm", blocked_history.message_str)])
+        manager.get_curr_conversation_id.assert_not_called()
+
+    async def test_concurrent_first_requests_do_not_create_plugin_side_conversations(self):
+        first = JudgeEvent("第一句", mid="first")
+        second = JudgeEvent("第二句", mid="second")
+        conversation = SimpleNamespace(cid="new", user_id=first.unified_msg_origin)
+        selected = None
+
+        async def get_current(umo):
+            self.assertEqual(umo, first.unified_msg_origin)
+            return selected
+
+        async def create(umo, *, platform_id):
+            nonlocal selected
+            self.assertEqual(umo, first.unified_msg_origin)
+            self.assertEqual(platform_id, first.get_platform_id())
+            await asyncio.sleep(0)
+            selected = conversation.cid
+            return selected
+
+        manager = self.guard.context.conversation_manager = SimpleNamespace(
+            get_curr_conversation_id=get_current,
+            get_conversation=AsyncMock(return_value=conversation),
+            new_conversation=AsyncMock(side_effect=create),
+        )
+        replies = await asyncio.gather(self.trigger(first), self.trigger(second))
+        self.assertEqual(replies, [[("llm", "第一句")], [("llm", "第二句")]])
+        manager.new_conversation.assert_not_called()
 
     async def test_hidden_whitelist_empty_mode_still_skips_when_whitelist_not_empty(self):
         self.guard = plugin(group_config(
