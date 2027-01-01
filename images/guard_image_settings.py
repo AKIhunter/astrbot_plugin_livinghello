@@ -33,7 +33,7 @@ try:
     from ..integrations.guard_native_settings import persona_result, resolve_persona
     from .guard_image_contract import IMAGE_REPAIR_PRESENTATION_RULE, IMAGE_SUBJECT, is_character_image_request
     from .guard_image_failure import (EmptyImageError, ImageTimeoutError, describe_failure,
-                                      failure_class_of, http_failure, payload_failure, REASONS)
+                                      failure_class_of, http_failure, payload_failure, upstream_detail, REASONS)
     from .guard_image_delivery import send_event_image
     from .guard_image_prompt import (MAX_PROMPT_CHARS, ImagePromptMapping, PromptReviewError,
                                      prompt_fingerprint, valid_image_parameters)
@@ -49,7 +49,7 @@ except ImportError:
     from integrations.guard_native_settings import persona_result, resolve_persona
     from images.guard_image_contract import IMAGE_REPAIR_PRESENTATION_RULE, IMAGE_SUBJECT, is_character_image_request
     from images.guard_image_failure import (EmptyImageError, ImageTimeoutError, describe_failure,
-                                            failure_class_of, http_failure, payload_failure, REASONS)
+                                            failure_class_of, http_failure, payload_failure, upstream_detail, REASONS)
     from images.guard_image_delivery import send_event_image
     from images.guard_image_prompt import (MAX_PROMPT_CHARS, ImagePromptMapping, PromptReviewError,
                                           prompt_fingerprint, valid_image_parameters)
@@ -1469,10 +1469,21 @@ class ImageSettings:
             if value.startswith(("https://", "http://", "data:", "base64://", "file://")) or (
                     value and Path(value).is_file()):
                 return None
-        # 优先用看图模块按消息编号回查到的原图地址（自己的照片或对方发的照片都适用）。
-        rows = [row for row in event.get_extra(QUOTED_IMAGES) or ()
-                if isinstance(row, dict) and str(row.get("url") or "").startswith(("http://", "https://"))]
-        if rows:
+        # 引用的是本插件发过的成图时优先用本地原图：QQ 地址下载回来的是平台转存版本，
+        # 上游可能拒收（2027-01-01 14:06 图生图被报 invalid_request_error，同一画面描述配本地原图正常）。
+        found = self.receipt_path(event)
+        if found:
+            path, quoted = found
+            # 用本地文件地址登记成引用素材，后续读取仍走平台组件同一条路径校验。
+            event.set_extra(RECOVERED, Candidate("quoted", quoted, 1, SimpleNamespace(url=path.as_uri())))
+            emit(event, "image_reference", "recovered", source="receipt")
+            self.plugin.logger.warning("[LH-img] 引用图已从成图回执找回 message_id=%s", quoted)
+        else:
+            # 不是本插件发的照片（例如对方自己发的图）：用看图模块按消息编号回查到的地址。
+            rows = [row for row in event.get_extra(QUOTED_IMAGES) or ()
+                    if isinstance(row, dict) and str(row.get("url") or "").startswith(("http://", "https://"))]
+            if not rows:
+                return None
             first = rows[0]
             quoted = str(first.get("message_id") or "")
             event.set_extra(RECOVERED, Candidate(
@@ -1480,15 +1491,6 @@ class ImageSettings:
             emit(event, "image_reference", "recovered", source="quoted_chain")
             self.plugin.logger.warning(
                 "[LH-img] 引用链图片已回查到 message_id=%s count=%d", quoted, len(rows))
-        else:
-            found = self.receipt_path(event)
-            if not found:
-                return None
-            path, quoted = found
-            # 用本地文件地址登记成引用素材，后续读取仍走平台组件同一条路径校验。
-            event.set_extra(RECOVERED, Candidate("quoted", quoted, 1, SimpleNamespace(url=path.as_uri())))
-            emit(event, "image_reference", "recovered", source="receipt")
-            self.plugin.logger.warning("[LH-img] 引用图已从成图回执找回 message_id=%s", quoted)
         marker = "<!--livinghello:quoted-receipt:v1-->"
         if isinstance(parts, list) and not any(
                 getattr(p, "text", "").startswith(marker) for p in parts):
@@ -3001,10 +3003,12 @@ class ImageSettings:
                     from .reference_choice import SELECTED
                     selected = event.get_extra(SELECTED)
                     chain = event.get_extra(cont.KEY) or {}
-                    self.plugin.logger.info("[LivingHello] 生图参考 来源=%s 来源消息或回执=%s 图号=%s 指纹=%s",
+                    self.plugin.logger.warning(
+                            "[LH-img] 生图参考 来源=%s 来源消息或回执=%s 图号=%s 字节=%d 类型=%s 指纹=%s",
                             selected.kind if selected else "previous" if chain else "current",
                             selected.message if selected else chain.get("parent_image_id", "-"),
-                            selected.index if selected else "-", hashlib.sha256(reference[0]).hexdigest()[:16])
+                            selected.index if selected else "-", len(reference[0]), reference[1],
+                            hashlib.sha256(reference[0]).hexdigest()[:16])
                 service = event.get_extra(TRACE_KEY)
                 if service:
                     service.increment(event, "image_api_calls")
@@ -3043,8 +3047,8 @@ class ImageSettings:
             kind, _ = describe_failure(exc, requested=True)
             code, error_type = getattr(exc, "code", ""), getattr(exc, "error_type", "")
             self.plugin.logger.warning(
-                "[LivingHello] 生图响应 HTTP %s reason=%s code=%s type=%s",
-                response.status, kind, code or "-", error_type or "-")
+                "[LivingHello] 生图响应 HTTP %s reason=%s code=%s type=%s msg=%s",
+                response.status, kind, code or "-", error_type or "-", upstream_detail(payload))
             if event:
                 observe(event, "api_failed")
                 emit(event, "image_api", "failed", calls=1, reason=kind,

@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.57-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.58-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -118,6 +118,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.58** When editing a photo the bot itself sent, LH now uses the local original instead of the platform-hosted copy downloaded from its URL, which the upstream rejected with `invalid_request_error`; upstream error messages are now logged (addresses stripped). See the [changelog](CHANGELOG.md).
 
 **2.11.57** Once a quoted photo has been recovered, material arguments of the image tool call are normalised to "use this quoted image", so wording differences no longer get the call rejected at the entry; every tool call now logs its effective arguments and result. See the [changelog](CHANGELOG.md).
 

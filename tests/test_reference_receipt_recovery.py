@@ -224,6 +224,23 @@ class EarlyRecoveryAndCronToolTests(ReceiptRecoveryTests):
         self.assertEqual(candidates(event)[0].image.url, "https://example.invalid/inner.png")
         self.assertIsNotNone(event.get_extra(RECOVERED))
 
+    def test_own_sent_photo_prefers_local_original_over_downloaded_copy(self):
+        # 引用的是本插件发过的成图：即使用看图模块回查到了地址，也用本地原图去改图。
+        from images.reference_choice import QUOTED_IMAGES, candidates
+        self.save_sent_receipt("req-0240", "-100200300", self.output)
+        event = self.nested_event()
+        event.set_extra(QUOTED_IMAGES, [{"url": "https://example.invalid/compressed.jpg",
+                                         "message_id": "-100200300"}])
+        self.service.attach_receipts(event, self.request())
+        self.assertEqual(candidates(event)[0].image.url, self.output.as_uri())
+
+    def test_upstream_detail_strips_addresses(self):
+        from images.guard_image_failure import upstream_detail
+        self.assertEqual(upstream_detail({"error": {"message": "bad image, see https://x.y/z?q=1 please"}}),
+                         "bad image, see <url> please")
+        self.assertEqual(upstream_detail({"data": []}), "-")
+        self.assertEqual(upstream_detail({"error": "size not supported"}), "size not supported")
+
     def test_nested_quote_falls_back_to_sent_receipt(self):
         from images.reference_choice import RECOVERED, candidates
         self.save_sent_receipt("req-0240", "-100200300", self.output)

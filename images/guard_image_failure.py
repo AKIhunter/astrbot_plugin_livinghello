@@ -41,6 +41,15 @@ def _error_identifier(value):
     return value
 
 
+def upstream_detail(payload):
+    """上游在成功状态码里返回的错误说明；去掉地址后截断，只用于排查，不外发。"""
+    error = payload.get("error") if isinstance(payload, dict) else None
+    text = error.get("message") if isinstance(error, dict) else error
+    if not isinstance(text, str) or not text.strip():
+        return "-"
+    return re.sub(r"https?://\S+", "<url>", text.strip())[:200]
+
+
 def payload_failure(status, payload):
     """HTTP 成功不代表生图成功；两种响应分支共用错误体分类。"""
     error = payload.get("error") if isinstance(payload, dict) else None
