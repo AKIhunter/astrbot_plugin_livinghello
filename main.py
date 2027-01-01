@@ -34,7 +34,7 @@ if __package__:  # 作为插件包加载时走相对导入
     from .gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from .images.guard_image_cache import ImageObservationCache
     from .images.guard_media import image_target
-    from .reply.guard_reply_delivery import OWNER_KEY, ReplyDelivery
+    from .reply.guard_reply_delivery import OWNER_KEY, STREAM_SENT_TEXT, ReplyDelivery
     from .reply.guard_reply_health import (
         NO_REPLY_TOKEN, ReplyHealth, safe_excerpt, tool_result_delivered,
         report_model_fault,
@@ -98,7 +98,7 @@ else:  # 单文件调试兜底
     from gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from images.guard_image_cache import ImageObservationCache
     from images.guard_media import image_target
-    from reply.guard_reply_delivery import OWNER_KEY, ReplyDelivery
+    from reply.guard_reply_delivery import OWNER_KEY, STREAM_SENT_TEXT, ReplyDelivery
     from reply.guard_reply_health import (
         NO_REPLY_TOKEN, ReplyHealth, safe_excerpt, tool_result_delivered,
         report_model_fault,
@@ -165,6 +165,7 @@ PLUGIN_NAME = "astrbot_plugin_LivingHello"
 CONFIG_MIGRATION_VERSION_KEY = "config_migration_version"
 CONFIG_MIGRATION_VERSION = 1
 BOT_LINE_PREFIX = "[我]: "
+STREAM_BOT_ROW = "_livinghello_stream_bot_row"
 RECOVERY_CONTRACT = "livinghello.classifier-recovery.v1"
 # 保留旧默认句库原样，用来识别存量配置；自定义文案仍按原配置使用。
 LEGACY_EARLY_ACK_TEXTS = ("稍等，我想一下。", "我看一下，马上说。", "等一下，我确认下。")
@@ -255,7 +256,8 @@ class Main(Star):
         self.classifier_outage = ClassifierOutageRecovery(
             self.config, self.data_dir, self.logger
         )
-        self.reply_delivery = ReplyDelivery(self.config, self.logger)
+        self.reply_delivery = ReplyDelivery(
+            self.config, self.logger, on_stream_sent=self._record_stream_bot_line)
         self.fragment_wait = FragmentWait()
         self.expression = Expression(self)
         self.reply_delivery.expression = self.expression
@@ -750,7 +752,8 @@ class Main(Star):
 
     def _delivery(self):
         if not hasattr(self, "reply_delivery"):
-            self.reply_delivery = ReplyDelivery(self.config, self.logger)
+            self.reply_delivery = ReplyDelivery(
+                self.config, self.logger, on_stream_sent=self._record_stream_bot_line)
         if not hasattr(self, "expression"):
             self.expression = Expression(self)
         self.reply_delivery.expression = self.expression
@@ -4137,7 +4140,7 @@ class Main(Star):
                      reason="empty_reply_after_gate_pass")
             return
 
-        # 生成成功不代表发送成功。发言、冷却与去重移到after_message_sent记录。
+        # 生成成功不代表发送成功。等平台确认发送后再记录发言。
 
     async def fit_final_request_images(self, event: AstrMessageEvent, req: ProviderRequest):
         """在其他插件装配完输入后，只压缩本次发送副本。"""
@@ -4416,7 +4419,10 @@ class Main(Star):
             if (not event.get_extra("_livinghello_send_patched") or event.get_extra(
                     "_livinghello_final_packet_sent")) and not plan.get("failed"):
                 self._trace().finish(event, "completed", "final_send_observed")
-        if not self._applies_to_event(event):
+        # 群聊流式回复只在有效回执处记账。空白或失败时也不能回退到工具直发的记录。
+        if not self._applies_to_event(event) or (
+                event.get_message_type() == MessageType.GROUP_MESSAGE
+                and event.get_extra("_livinghello_stream_consumed", False)):
             return
         # 接管后的等待可能被撤回取消；只记录平台send已成功返回的内容。
         if event.get_extra("_livinghello_send_patched", False) and not event.get_extra(
@@ -4436,26 +4442,53 @@ class Main(Star):
             return
         group_key = self._group_key(event)
         now = time.monotonic()
+        self._record_reply_gate_state(event, group_key, now)
+        if event.get_message_type() == MessageType.GROUP_MESSAGE:
+            self._record_group_bot_line(event, group_key, text, now)
+
+    def _record_reply_gate_state(self, event: AstrMessageEvent, group_key: str, now: float):
         if event.get_extra("_livinghello_proactive", False):
             self.last_proactive_reply[group_key] = now
             self.proactive_inflight_until.pop(group_key, None)
-        if event.get_message_type() == MessageType.GROUP_MESSAGE:
-            spoken = " ".join(text.split())[:300] or "[机器人发送了媒体，内容未解析]"
-            self.last_bot_line[group_key] = spoken
-            self.last_bot_line_at[group_key] = now
-            self.recent_messages[group_key].append((now, f"{BOT_LINE_PREFIX}{spoken}"))
-            before = self.context_revision.get(group_key, 0)
-            judged = event.get_extra("_livinghello_judged_revision")
-            self.context_revision[group_key] = before + 1
-            # 当前请求知道自己刚发送的内容；已有外部变化时绝不追平旧判定。
-            synced = judged is not None and judged == before
-            if synced:
-                event.set_extra("_livinghello_judged_revision", before + 1)
-            emit(event, "context_revision", "success", source="own_send",
-                 before=before, after=before + 1, judged=judged, synced=synced)
         fingerprint = event.get_extra("_livinghello_fingerprint", "")
         if fingerprint:
             self.replied_fingerprints[(group_key, str(fingerprint))] = now
+
+    def _record_stream_bot_line(self, event: AstrMessageEvent):
+        # 宿主流式路径不调用 after_message_sent；首个有效回执结算闸门，每个气泡更新同一条流水。
+        if event.get_message_type() != MessageType.GROUP_MESSAGE:
+            return
+        group_key = self._group_key(event)
+        now = time.monotonic()
+        previous = event.get_extra(STREAM_BOT_ROW)
+        if previous is None:
+            self._record_reply_gate_state(event, group_key, now)
+        else:
+            rows = self.recent_messages[group_key]
+            for index, row in enumerate(rows):
+                if row is previous:
+                    del rows[index]
+                    break
+        row = self._record_group_bot_line(
+            event, group_key, event.get_extra(STREAM_SENT_TEXT, ""), now)
+        event.set_extra(STREAM_BOT_ROW, row)
+
+    def _record_group_bot_line(self, event, group_key, text, now):
+        spoken = " ".join(text.split())[:300] or "[机器人发送了媒体，内容未解析]"
+        self.last_bot_line[group_key] = spoken
+        self.last_bot_line_at[group_key] = now
+        row = (now, f"{BOT_LINE_PREFIX}{spoken}")
+        self.recent_messages[group_key].append(row)
+        before = self.context_revision.get(group_key, 0)
+        judged = event.get_extra("_livinghello_judged_revision")
+        self.context_revision[group_key] = before + 1
+        # 当前请求知道自己刚发送的内容；已有外部变化时绝不追平旧判定。
+        synced = judged is not None and judged == before
+        if synced:
+            event.set_extra("_livinghello_judged_revision", before + 1)
+        emit(event, "context_revision", "success", source="own_send",
+             before=before, after=before + 1, judged=judged, synced=synced)
+        return row
 
     def _record_delivery_block(self, event: AstrMessageEvent, reason: str):
         self._clear_reply_turn(event)
