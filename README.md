@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.62-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.63-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -135,7 +135,7 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 
 ## 📜 更新日志
 
-**2.11.62** 生图重试保留每次尝试、失败原因和原始要求。私聊补图窗口为 10 分钟，图生图降级优先复用原图摘要。生图时限跟随配置，结果未知时停止。
+**2.11.63** 生图追问区分目标不明确、原图缺失与结果未知，已排期时不再要求用户修改画面。生图重试保留每次尝试、失败原因和原始要求。私聊补图窗口为 10 分钟，图生图降级优先复用原图摘要。生图时限跟随配置，结果未知时停止。
 
 **2.11.61** 用户只是追问进度（如“拍的照片呢”）时，主模型填 `followup_id`、`prompt` 留空即可，插件按原画面原样恢复一次，不再要求用户重新描述或改画面。详见[更新日志](CHANGELOG.md)。
 

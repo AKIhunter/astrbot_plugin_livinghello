@@ -182,7 +182,11 @@ async def image_followup(context, event, config=None, *, promise_id=None, prompt
         value = await asyncio.wait_for(getattr(api, operation)(scope, **kwargs), 5.0)
         if (not _same_request(context, event, api, scope)
                 or not coupling_enabled(context, config, "livingemotion")
-                or not isinstance(value, dict) or value.get("status") != "ok"
+                or not isinstance(value, dict)):
+            return None
+        if promise_id is not None and value.get("status") == "rejected":
+            return {"status": "rejected", "reason": value.get("reason_code")}
+        if (value.get("status") != "ok"
                 or value.get("contract") != "livingemotion.image-followup.v1"
                 or not isinstance(value.get("data"), dict)):
             return None

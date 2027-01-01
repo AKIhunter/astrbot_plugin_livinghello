@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.62-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.63-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -119,7 +119,7 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 
 ## 📜 Release notes
 
-**2.11.62** Keep image attempts and reference context across retries. Match a single relevant photo within ten minutes, reuse its description for fallback and honor the configured request timeout.
+**2.11.63** Image follow-ups distinguish ambiguous targets, missing references and unknown outcomes. Keep image attempts and reference context across retries. Match a single relevant photo within ten minutes, reuse its description for fallback and honor the configured request timeout.
 
 **2.11.61** When the user only asks about progress (e.g. “where is the photo?”), the main model just passes `followup_id` with `prompt` left empty; the plugin restores the original picture once instead of asking the user to describe or change it again. See the [changelog](CHANGELOG.md).
 

@@ -383,6 +383,21 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
                                      prompt="", followup_id="promise-2")
         self.assertIn("原待办没有恢复", denied)
 
+    async def test_followup_distinguishes_ambiguity_and_unknown(self):
+        from images.guard_image_tool import GenerateImageTool
+        tool = GenerateImageTool(service=self.service)
+        for receipt, hint in [
+            ({"status": "rejected", "reason": "ambiguous_image_adjustment"}, "哪张图"),
+            ({"status": "rejected", "detail": "result_unknown"}, "须先核对"),
+            ({"status": "rejected", "detail": "reference_missing"}, "补发"),
+        ]:
+            with patch("integrations.guard_livingemotion.image_followup",
+                       AsyncMock(return_value=receipt)):
+                reply = await tool.call(Event(mid="ask", images=[]), subject="livinghello",
+                                        material_choice="existing", followup_id="p")
+            self.assertIn(hint, reply)
+            self.assertNotIn("已恢复原待办", reply)
+
     async def test_promise_resume_accepts_failed_receipt_with_changed_scope(self):
         from images import continuation as cont
         event = self.promise_event()

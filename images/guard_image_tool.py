@@ -49,9 +49,9 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
                 "发送成功才完成该项；暂停项须先按followup_id规则恢复，不绕过未知结果。")},
             "followup_id": {"type": "string", "description": (
                 "用户给出新画面或具体修改后，填当前会话待办ID，恢复原待办并重新调度。"
-                "仅限文生图；内容拒绝、接口失败、限流或额度不足等明确未开始的失败可以恢复；"
+                "原有参考图由原任务保留；内容拒绝须调整，结果明确未开始时可按原要求重试；"
                 "结果未知、发送未知和无法确认是否已开始的失败不能用它强行重试。"
-                "用户只是追问进度（如“拍的照片呢”）而没有新要求时，同样填 followup_id，"
+                "用户要求再试或追问进度而没有新要求时，只选可原样恢复的一项，填 followup_id，"
                 "prompt 必须留空，插件会按原画面原样恢复一次（不要把用户那句追问填进 prompt）；"
                 "不要要求用户重新描述，也不要说没画面拍不了。")},
         },
@@ -193,8 +193,19 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
                 promise_id=kwargs["followup_id"], prompt=kwargs.get("prompt"),
                 reference_asset=asset or None)
             if receipt and receipt.get("status") == "resumed":
-                return "已用用户调整后的画面恢复原待办，稍后由原任务交付，不要重复生图或新建承诺。"
-            return "原待办没有恢复，需要明确调整画面，或先核对未知结果；不要再调用生图绕过。"
+                return "已恢复原待办，已排期但尚未出图，不要重复生图或新建承诺。"
+            detail = (receipt or {}).get("detail") or (receipt or {}).get("reason")
+            hint = {
+                "ambiguous_image_adjustment": "请确认用户指的是哪张图，无需更改画面。",
+                "result_unknown": "上次生成或发送结果未知，须先核对，不能强行重拍。",
+                "policy_rejected": "原请求受安全限制，不能重试。",
+                "reference_missing": "缺少原参考图，请用户补发或引用。",
+                "restore_used": "这张已按原画面重试过一次，不能再次原样重拍。",
+                "user_adjustment_required": "未确认用户的重试或修改意愿，不自行更改画面。",
+                "adjustment_required": "该项当前不能原样恢复，先确认状态和用户需求。",
+                "duplicate_event": "同一条消息已经处理，请等待原任务。",
+            }.get(detail, "恢复状态未确认，先核对原任务。")
+            return "原待办没有恢复成功的回执。" + hint + "不要重复调用或另建任务。"
         if subject == "previous" and not (cached or pid or node.get_extra("cron_job") or kwargs.get("use_reference")):
             result = await self.service.apply_feedback(node, "continue", None, kwargs.get("prompt"), subject, strict=strict)
             if kwargs.get("material_choice") == "previous" and result.startswith("请确认你说的是哪张"):
