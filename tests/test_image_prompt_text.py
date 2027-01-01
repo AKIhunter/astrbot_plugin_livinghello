@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from images.guard_image_prompt import is_prompt_refusal
 from images.guard_image_settings import DEFAULTS, ImageSettings
-from images.guard_image_text import (LEGACY, MAX_OUTPUT_TOKENS, PromptTextUnavailable,
-                                    _request, _supported)
+from images.guard_image_text import (LEGACY, MAX_OUTPUT_TOKENS, REQUEST_ATTEMPTS,
+                                    FALLBACK_ATTEMPTS, PromptTextUnavailable, _request, _supported)
 from reply.guard_native_reply import NativeReplyError
 
 
@@ -67,6 +67,7 @@ class ImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
         native = ModuleType(owner)
         native.ProviderOpenAIOfficial = ProviderOpenAIOfficial
         self.enterContext(patch.dict(sys.modules, {owner: native}))
+        self.enterContext(patch("images.guard_image_text.RETRY_DELAY_SECONDS", 0))
         self.providers = {key: ProviderOpenAIOfficial(key)
                           for key in ("closing", "general", "fallback", "session")}
         self.event = SimpleNamespace(unified_msg_origin="test:group:room")
@@ -77,6 +78,7 @@ class ImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
             get_current_chat_provider_id=AsyncMock(return_value="session"),
             provider_manager=SimpleNamespace(inst_map=self.providers))
         self.plugin = SimpleNamespace(context=self.context, data_dir=Path(directory.name))
+        self.health = None
         self.settings = ImageSettings(self.plugin)
         self.old = Mock(return_value={"closing": "closing", "general": "general", "fallback": "fallback",
                                       "daily_limit": 4})
@@ -275,26 +277,29 @@ class ImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(PromptTextUnavailable, "prompt_text_result_unknown"):
                 await self.complete("truncated-nonempty")
         self.assertIn("finish_reason=length", "\n".join(logs.output))
-        # 残稿不得写入成功 answer，只保留空 claim（同槽位按既有语义不重复派发）。
+        # 残稿不作为成功答案保存，也不计入使用次数。
         import sqlite3
         with sqlite3.connect(self.settings.ledger) as db:
             row = db.execute(
                 "SELECT answer FROM prompt_text_calls WHERE request_id=?",
                 ("truncated-nonempty",)).fetchone()
-        self.assertIsNotNone(row)
-        self.assertIsNone(row[0])
-        # 新槽位拿到完整 stop 稿即可正常返回。
+        self.assertIsNone(row)
+        self.assertEqual(self.settings.prompt_text.usage()["used"], 0)
+        # 模型恢复后，同一个 key 可以重新请求并成功计一次使用。
         self.providers["session"].reply = AsyncMock(return_value=SimpleNamespace(
             role="assistant", completion_text="完整稿",
             raw_completion={"choices": [{"finish_reason": "stop"}]}))
-        self.assertEqual(await self.complete("truncated-ok"), "完整稿")
+        self.assertEqual(await self.complete("truncated-nonempty"), "完整稿")
         self.assertEqual(self.providers["session"].reply.await_count, 1)
+        self.assertEqual(self.settings.prompt_text.usage()["used"], 1)
 
     async def test_timeout_and_simultaneous_call_do_not_duplicate_or_reset_quota(self):
         started = asyncio.Event()
         release = asyncio.Event()
+        calls = []
 
         async def timeout(*args, **kwargs):
+            calls.append(1)
             started.set()
             await release.wait()
             raise TimeoutError()
@@ -302,17 +307,77 @@ class ImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
         self.providers["session"].reply.side_effect = timeout
         work = asyncio.create_task(self.complete("first"))
         await started.wait()
+        # 同一个 key 并发第二次调用不重复发请求。
         with self.assertRaisesRegex(PromptTextUnavailable, "prompt_text_result_unknown"):
             await self.complete("first")
         release.set()
         with self.assertRaisesRegex(PromptTextUnavailable, "prompt_text_result_unknown"):
             await work
+        # 一次 complete 内按上限重试；超时失败不计入使用次数也不留下占用。
+        self.assertEqual(len(calls), REQUEST_ATTEMPTS)
         self.settings = ImageSettings(self.plugin)
-        self.settings.today = lambda: "2099-01-01"
         self.assertEqual(self.settings.prompt_text.usage()["used"], 0)
+        self.providers["session"].reply = AsyncMock(return_value=SimpleNamespace(
+            role="assistant", completion_text="ok"))
+        self.assertEqual(await self.complete("first"), "ok")
+        self.assertEqual(self.settings.prompt_text.usage()["used"], 1)
+
+    async def test_transient_failure_retries_then_succeeds_and_counts_once(self):
+        self.providers["session"].reply = AsyncMock(side_effect=[
+            RuntimeError("transient 503"), RuntimeError("transient 503"),
+            SimpleNamespace(role="assistant", completion_text="窗边的猫")])
+        self.assertEqual(await self.complete("transient-ok"), "窗边的猫")
+        self.assertEqual(self.providers["session"].reply.await_count, 3)
+        self.assertEqual(self.settings.prompt_text.usage()["used"], 1)
+
+    async def test_primary_failure_falls_back_to_main_model_and_probe_alerts(self):
+        self.health = SimpleNamespace(model_fault=AsyncMock())
+        self.plugin._reply_health = lambda: self.health
+        self.settings = ImageSettings(self.plugin)
+        self.profiles[self.event.unified_msg_origin] = self.profile("general")
+        self.settings.values["prompt_text_provider_id"] = "closing"
+        self.providers["closing"].reply = AsyncMock(side_effect=RuntimeError("upstream 401 boom"))
+        self.providers["general"].reply = AsyncMock(return_value=SimpleNamespace(
+            role="assistant", completion_text="主模型改写稿"))
+        with patch("images.guard_image_text.PROBE_DELAY_SECONDS", 0), \
+             patch("images.guard_image_text.PROBE_INTERVAL_SECONDS", 3600):
+            self.assertEqual(await self.complete("degraded"), "主模型改写稿")
+            self.assertEqual(self.providers["closing"].reply.await_count, REQUEST_ATTEMPTS)
+            self.assertEqual(self.providers["general"].reply.await_count, 1)
+            self.assertEqual(self.settings.prompt_text.usage()["used"], 1)
+            self.assertTrue(self.settings.prompt_text.degraded)
+            # 后台探测：配置的提示词模型仍异常 → 告警指出具体配置项。
+            await asyncio.sleep(0.05)
+            self.health.model_fault.assert_awaited()
+            args, kwargs = self.health.model_fault.await_args
+            self.assertEqual(args[0], "prompt_text")
+            self.assertEqual(kwargs["provider_id"], "closing")
+            self.assertEqual(kwargs["model"], "model")
+            self.assertIn("prompt_text_provider_id", kwargs["detail"])
+            # 配置的提示词模型恢复后，探测清除降级状态。
+            self.providers["closing"].reply = AsyncMock(return_value=SimpleNamespace(
+                role="assistant", completion_text="ok"))
+            healthy, info = await self.settings.prompt_text.probe_primary()
+            self.assertTrue(healthy)
+            self.assertEqual(info, {})
+            self.assertFalse(self.settings.prompt_text.degraded)
+        await self.settings.close()
+
+    async def test_primary_and_fallback_both_fail_no_usage_and_key_can_retry(self):
+        self.profiles[self.event.unified_msg_origin] = self.profile("general")
+        self.settings.values["prompt_text_provider_id"] = "closing"
+        self.providers["closing"].reply = AsyncMock(side_effect=RuntimeError("down"))
+        self.providers["general"].reply = AsyncMock(side_effect=RuntimeError("main down too"))
         with self.assertRaisesRegex(PromptTextUnavailable, "prompt_text_result_unknown"):
-            await self.complete("first")  # The next day still cannot dispatch this slot again.
-        self.providers["session"].reply.assert_awaited_once()
+            await self.complete("both-down")
+        self.assertEqual(self.providers["closing"].reply.await_count, REQUEST_ATTEMPTS)
+        self.assertEqual(self.providers["general"].reply.await_count, FALLBACK_ATTEMPTS)
+        self.assertEqual(self.settings.prompt_text.usage()["used"], 0)
+        # 失败不留下占用：同一个 key 下次仍可重试并成功。
+        self.providers["closing"].reply = AsyncMock(return_value=SimpleNamespace(
+            role="assistant", completion_text="恢复稿"))
+        self.assertEqual(await self.complete("both-down"), "恢复稿")
+        self.assertEqual(self.settings.prompt_text.usage()["used"], 1)
 
     async def test_authorization_lost_before_reservation_does_not_charge(self):
         self.allow.return_value = False
@@ -323,7 +388,7 @@ class ImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
 
 
 class NativeImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
-    async def test_native_wire_sends_one_request_even_on_upstream_500(self):
+    async def test_native_wire_retries_upstream_500_then_succeeds(self):
         try:
             from astrbot.core.provider.sources.openai_source import ProviderOpenAIOfficial as Native
             import httpx
@@ -333,8 +398,12 @@ class NativeImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
         requests = []
 
         def intercept(req):
-            requests.append(json.loads(req.content))
-            if len(requests) == 1:
+            body = json.loads(req.content)
+            requests.append(body)
+            user_text = body["messages"][-1]["content"]
+            if "终将失败" in user_text:
+                return httpx.Response(500, json={"error": {"message": "offline failure"}})
+            if "先失败" in user_text and len(requests) == 1:
                 return httpx.Response(500, json={"error": {"message": "offline failure"}})
             return httpx.Response(200, json={
                 "id": "offline", "object": "chat.completion", "created": 1, "model": "model",
@@ -354,18 +423,18 @@ class NativeImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
             event = SimpleNamespace(unified_msg_origin="test:group:room")
             allow = AsyncMock(return_value=True)
 
-            async def complete(key):
+            async def complete(key, description):
                 return await settings.prompt_text.complete(
-                    event, key, "output prompt", {"description": "窗边的猫"},
+                    event, key, "output prompt", {"description": description},
                     authorize=allow, read_legacy=None)
 
-            with self.assertRaisesRegex(PromptTextUnavailable, "prompt_text_result_unknown"):
-                await complete("failed")
-            with self.assertRaisesRegex(PromptTextUnavailable, "prompt_text_result_unknown"):
-                await complete("failed")
-            self.assertEqual(len(requests), 1)
-            self.assertEqual(await complete("success"), "窗边的猫")
+            self.assertEqual(await complete("success", "先失败后成功"), "窗边的猫")
             self.assertEqual(len(requests), 2)
+            self.assertEqual(settings.prompt_text.usage()["used"], 1)
+            with self.assertRaisesRegex(PromptTextUnavailable, "prompt_text_result_unknown"):
+                await complete("failed", "终将失败")
+            self.assertEqual(len(requests), 2 + REQUEST_ATTEMPTS)
+            self.assertEqual(settings.prompt_text.usage()["used"], 1)
             for body in requests:
                 self.assertEqual((body["max_tokens"], body["n"], body["stream"]),
                                  (MAX_OUTPUT_TOKENS, 1, False))

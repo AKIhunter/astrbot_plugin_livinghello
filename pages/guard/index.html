@@ -2485,6 +2485,7 @@
     { key: "outage_watch_main_model", label: "主对话模型", type: "bool" },
     { key: "outage_watch_tts", label: "语音回复模型（间接）", type: "bool" },
     { key: "outage_watch_image_gen", label: "AI 生图模型", type: "bool" },
+    { key: "outage_watch_prompt_text", label: "提示词调整模型", type: "bool" },
   ];
 
   // 标题问号和搜索手册共享同一份文案，避免新参数只更新其中一处。
@@ -2587,6 +2588,7 @@
     outage_watch_main_model: { desc: "监控主对话模型是否成功生成。", ex: "开启：主模型报错、只能兜底或静默时提醒。" },
     outage_watch_tts: { desc: "监控语音回复合成；它依赖主模型，属于间接监控。", ex: "开启：语音回复合成失败时提醒。" },
     outage_watch_image_gen: { desc: "监控 AI 生图链路。", ex: "开启：生图接口异常、超时或上游 5xx 时提醒；内容审核拒绝、额度用尽、无错误证据的未知结果不提醒。" },
+    outage_watch_prompt_text: { desc: "监控生图起稿/改词用的提示词调整模型。", ex: "开启：该模型连续失败并降级到主对话模型、后台复查仍不可用时提醒管理员，并注明要改哪项配置。" },
   };
   // 问号中的开启/关闭/设置位置单独明确，作用与示例仍复用后端参数手册。
   const SWITCH_HELP = {
@@ -2616,7 +2618,7 @@
     coupling_livingmemory_enabled: {on:"按当前会话授权范围获取记忆，并允许按需检索与回忆。",off:"LH 不接入 LivingMemory 能力，插件本身仍独立运行。",setup:"功能耦合 → LivingMemory；存储、授权范围和检索参数到 LivingMemory 配置页设置。"},
   };
   for (const [key, model] of Object.entries({classifier:"判断",vision:"判定看图",understand_image:"图片理解",
-    understand_voice:"语音转写",main_model:"主对话",tts:"语音回复（间接感知）",image_gen:"AI 生图"})) {
+    understand_voice:"语音转写",main_model:"主对话",tts:"语音回复（间接感知）",image_gen:"AI 生图",prompt_text:"提示词调整"})) {
     SWITCH_HELP["outage_watch_"+key] = {
       on:"此模型调用失败或超时时，按「模型+错误类别」10 分钟限频私聊提醒管理员。",
       off:"不发送此类模型故障提醒，故障记录仍保留；最终回复未确认发出时仍按全局健康检查处理。",

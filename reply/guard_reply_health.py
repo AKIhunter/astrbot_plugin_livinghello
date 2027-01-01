@@ -48,6 +48,19 @@ MODEL_WATCH = {
     "main_model": "主对话模型",
     "tts": "语音回复模型",
     "image_gen": "AI 生图模型",
+    "prompt_text": "提示词调整模型",
+}
+# 告警里告诉管理员该去改哪一项配置，以及可以手动改或让 Bot 帮忙。
+MODEL_CONFIG_HINT = {
+    "prompt_text": "生图设置 → 提示词调整模型（prompt_text_provider_id）",
+    "image_gen": "生图设置 → 生图模型（provider_id）",
+    "main_model": "AstrBot 模型设置 → 主对话模型（provider_id / fallback_provider_ids）",
+    "main_fallback": "AstrBot 模型设置 → 回退模型（fallback_provider_ids）",
+    "classifier": "判定设置 → 判定用的小模型（classifier_provider_id）",
+    "vision": "多模态设置 → 视觉模型（vision_shared_provider_id）",
+    "understand_image": "图片理解设置 → 图片理解模型",
+    "understand_voice": "语音理解设置 → 语音理解模型（understand_voice_provider_id）",
+    "tts": "语音回复设置 → 默认 TTS 模型（provider_tts_settings.provider_id）",
 }
 LAYERS = {"classifier", "preparation", "main_model", "delivery", "pipeline"}
 INTENTIONAL = {
@@ -1009,6 +1022,7 @@ class ReplyHealth:
         layer = str(layer or stage or LAYER_BY_KEY.get(key, key) or "pipeline")[:40]
         # 对外的失败层统一成 main_model / classifier / vision / main_fallback。
         layer = {"text": "classifier", "preparation": "vision"}.get(layer, layer)
+        hint_key = str(stage or key or layer)
         error_type = safe_excerpt(
             error_type or row.get("fault_error_type") or category or "", 60)
         error_code = safe_excerpt(
@@ -1068,6 +1082,10 @@ class ReplyHealth:
             "请求：" + requests,
             "incident：" + incident["id"],
         ]
+        hint = MODEL_CONFIG_HINT.get(hint_key) or MODEL_CONFIG_HINT.get(layer)
+        if hint:
+            lines.append("配置项：" + hint)
+        lines.append("处理建议：请手动在对应配置中检查或更换该模型；也可以让 Bot 协助切换、修复后重试。")
         if incident["count"] > 1:
             lines.append("汇聚：120秒内 %d 次；层级 %s" % (incident["count"], layers))
         # 同一 session + 上游 + 600 秒只提醒一次；120 秒内的后续失败只累加。

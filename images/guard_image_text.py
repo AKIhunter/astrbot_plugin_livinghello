@@ -29,6 +29,14 @@ MAX_OUTPUT_TOKENS = 131072
 MAX_INPUT_BYTES = 32768
 TIMEOUT = 30
 ANSWER_RETENTION = 8 * 86400
+# 改词/起稿请求：出错直接重试，只有拿到有效返回才算一次使用。
+REQUEST_ATTEMPTS = 3
+FALLBACK_ATTEMPTS = 2
+RETRY_DELAY_SECONDS = 0.4
+# 降级到主模型后，后台复查配置的提示词模型是否恢复。
+PROBE_DELAY_SECONDS = 15.0
+PROBE_INTERVAL_SECONDS = 300.0
+PROBE_TIMEOUT_SECONDS = 20.0
 
 module_logger = logging.getLogger("LivingHello.image_text")
 
@@ -128,7 +136,7 @@ def _supported(provider):
         return None
 
 
-def _request(binding):
+def _request(binding, *, max_output_tokens=None):
     live, output, _, _ = binding
     provider = copy.copy(live)
     provider.provider_config = dict(live.provider_config)
@@ -138,7 +146,8 @@ def _request(binding):
         "temperature", "top_p", "top_k", "min_p", "presence_penalty",
         "frequency_penalty", "repetition_penalty", "seed",
     ) if isinstance(original, dict) and key in original}
-    extra.update(max_tokens=output, n=1)
+    budget = output if max_output_tokens is None else min(output, max_output_tokens)
+    extra.update(max_tokens=budget, n=1)
     if "qwen" in provider.get_model().lower():
         extra.update(enable_thinking=False, chat_template_kwargs={"enable_thinking": False})
     provider.provider_config["custom_extra_body"] = extra
@@ -191,6 +200,14 @@ class ImagePromptText:
     def __init__(self, settings):
         self.settings = settings
         self.context = settings.context
+        self._inflight = set()
+        self._probe_task = None
+        self.degraded = False
+        self.primary_id = ""
+        self.primary_model = ""
+        self.fallback_id = ""
+        self.fallback_model = ""
+        self.failure = {}
 
     @contextmanager
     def _connect(self):
@@ -247,8 +264,9 @@ class ImagePromptText:
         selector = self.settings.values["prompt_text_provider_id"]
         legacy = self._legacy()
         with self._connect() as db:
-            used = db.execute("SELECT count(*) FROM prompt_text_calls WHERE day=?",
-                              (self.settings.today(),)).fetchone()[0]
+            used = db.execute(
+                "SELECT count(*) FROM prompt_text_calls WHERE day=? AND answer IS NOT NULL",
+                (self.settings.today(),)).fetchone()[0]
         return dict(used=used,
                     migration_pending=selector == LEGACY and legacy is None,
                     legacy_providers=[legacy[k] for k in ("closing", "general", "fallback")
@@ -257,6 +275,10 @@ class ImagePromptText:
                                     and not (legacy["closing"] or legacy["general"])))
 
     async def _candidate(self, route, selector, legacy):
+        return (await self._resolve(route, selector, legacy))[1]
+
+    async def _resolve(self, route, selector, legacy):
+        """返回 (实际选择的 provider_id, binding)；没有可用模型抛 prompt_text_model_unavailable。"""
         ids = [selector] if selector != LEGACY else [legacy["closing"], legacy["general"]]
         if selector == "":
             try:
@@ -286,18 +308,203 @@ class ImagePromptText:
                 except Exception:
                     continue
                 if binding:
-                    return binding
+                    return pid, binding
         raise PromptTextUnavailable("prompt_text_model_unavailable")
 
     @staticmethod
     def _saved(db, key):
         row = db.execute("SELECT answer,created FROM prompt_text_calls WHERE request_id=?",
                          (key,)).fetchone()
-        if row:
-            if row[0] is None or row[1] < time.time() - ANSWER_RETENTION:
-                raise PromptTextUnavailable("prompt_text_result_unknown")
+        # 旧版失败占位行（answer 为空）不再阻塞重试；只有成功返回的答案才可复用。
+        if row and row[0] is not None and row[1] >= time.time() - ANSWER_RETENTION:
             return row[0]
         return None
+
+    def _note_degraded(self, primary, fallback, error):
+        pid, model = primary
+        fpid, fmodel = fallback if fallback else ("", "")
+        self.degraded = True
+        self.primary_id, self.primary_model = pid, model
+        self.fallback_id, self.fallback_model = fpid, fmodel
+        self.failure = {**(error or {})}
+        log = getattr(getattr(self.settings, "plugin", None), "logger", None) or module_logger
+        try:
+            log.warning(
+                "[LH-img] 提示词模型连续失败，临时降级主模型 primary=%s|%s fallback=%s|%s error=%s",
+                pid, model, fpid or "-", fmodel or "-",
+                self.failure.get("error_message") or self.failure.get("error_type") or "-")
+        except Exception:
+            pass
+
+    def _record_primary_healthy(self):
+        if not self.degraded:
+            return
+        log = getattr(getattr(self.settings, "plugin", None), "logger", None) or module_logger
+        try:
+            log.warning("[LH-img] 提示词模型已恢复 primary=%s|%s",
+                        self.primary_id, self.primary_model)
+        except Exception:
+            pass
+        self.degraded = False
+        self.failure = {}
+
+    async def _store_answer(self, key, answer):
+        try:
+            with self._connect() as db:
+                now, day = time.time(), self.settings.today()
+                db.execute("UPDATE prompt_text_calls SET answer=NULL WHERE answer IS NOT NULL AND created<?",
+                           (now - ANSWER_RETENTION,))
+                db.execute("INSERT OR REPLACE INTO prompt_text_calls VALUES (?,?,?,?)",
+                           (key, day, now, answer))
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            log = getattr(getattr(self.settings, "plugin", None), "logger", None) or module_logger
+            try:
+                log.warning("[LH-img] 提示词使用记录未能保存：%s", type(exc).__name__)
+            except Exception:
+                pass
+
+    async def _run_binding(self, event, identity, selector, instruction, data, route, *,
+                           authorize, attempts):
+        """按指定模型尝试至多 attempts 次；返回 (answer, error_info)。"""
+        pid, binding = identity
+        model = binding[0].get_model()
+        node_prompt = binding[3]
+        last = None
+        for attempt in range(1, attempts + 1):
+            if not await authorize():
+                raise PromptTextUnavailable("prompt_text_authorization_changed")
+            if self.settings.values["prompt_text_provider_id"] != selector:
+                raise PromptTextUnavailable("prompt_text_authorization_changed")
+            response = None
+            try:
+                text = f"{instruction}\n\n{node_prompt}" if node_prompt else instruction
+                payload = _prompt_payload(data, text, binding[2])
+                provider = _request(binding)
+                response = await asyncio.wait_for(provider.text_chat(
+                    prompt=payload, system_prompt=text, contexts=[], func_tool=None,
+                    request_max_retries=1), TIMEOUT)
+                answer = getattr(response, "completion_text", None)
+                if (getattr(response, "role", None) != "assistant" or not isinstance(answer, str)
+                        or not answer.strip() or len(answer.encode("utf-8")) > MAX_INPUT_BYTES):
+                    failure = PromptTextUnavailable("prompt_text_result_unknown")
+                    failure.detail = "改词返回无效：" + _response_diagnostics(response)
+                    raise failure
+                if _finish_reason(response) == "length":
+                    truncated = PromptTextUnavailable("prompt_text_result_unknown")
+                    truncated.detail = "改词正文被输出预算截断（finish_reason=length），残稿不送出图"
+                    raise truncated
+                return answer, None
+            except asyncio.CancelledError:
+                raise
+            except PromptTextUnavailable as exc:
+                if str(exc) != "prompt_text_result_unknown":
+                    raise
+                _log_failure(self.settings, exc, response)
+                last = {"provider_id": pid, "model": model, "error_type": type(exc).__name__,
+                        "error_code": "",
+                        "error_message": str(getattr(exc, "detail", "") or exc)[:200]}
+            except Exception as exc:
+                _log_failure(self.settings, exc, response)
+                last = {"provider_id": pid, "model": model,
+                        "error_type": type(exc).__name__,
+                        "error_code": str(getattr(exc, "status_code", "")
+                                          or getattr(exc, "status", "") or ""),
+                        "error_message": str(exc)[:200]}
+            if attempt < attempts:
+                log = getattr(getattr(self.settings, "plugin", None), "logger", None) or module_logger
+                try:
+                    log.warning("[LH-img] 提示词模型请求失败，重试 %d/%d：%s",
+                                attempt, attempts, (last or {}).get("error_type") or "-")
+                except Exception:
+                    pass
+                await asyncio.sleep(RETRY_DELAY_SECONDS)
+        return None, last
+
+    async def probe_primary(self):
+        """向配置的提示词模型发一次轻量探测；返回 (是否正常, 失败信息)。"""
+        self.settings.refresh()
+        selector = str(self.settings.values.get("prompt_text_provider_id") or "")
+        if selector in ("", LEGACY):
+            return True, {}
+        try:
+            pid, binding = await self._resolve("", selector, None)
+        except PromptTextUnavailable as exc:
+            return False, {"provider_id": selector, "model": "", "error_type": type(exc).__name__,
+                           "error_code": "", "error_message": str(exc)}
+        model = binding[0].get_model()
+        try:
+            provider = _request(binding, max_output_tokens=2048)
+            response = await asyncio.wait_for(provider.text_chat(
+                prompt="ping", system_prompt="只回复 ok", contexts=[], func_tool=None,
+                request_max_retries=1), PROBE_TIMEOUT_SECONDS)
+            answer = getattr(response, "completion_text", None)
+            if getattr(response, "role", None) == "assistant" and isinstance(answer, str) and answer.strip():
+                self._record_primary_healthy()
+                return True, {}
+            return False, {"provider_id": pid, "model": model, "error_type": "EmptyResponse",
+                           "error_code": "", "error_message": "提示词模型探测无有效返回"}
+        except Exception as exc:
+            return False, {"provider_id": pid, "model": model, "error_type": type(exc).__name__,
+                           "error_code": str(getattr(exc, "status_code", "")
+                                             or getattr(exc, "status", "") or ""),
+                           "error_message": str(exc)[:200]}
+
+    async def _alert_primary_fault(self, event, info):
+        plugin = getattr(self.settings, "plugin", None)
+        factory = getattr(plugin, "_reply_health", None)
+        if not callable(factory):
+            return
+        try:
+            try:
+                from ..reply.guard_reply_health import error_category
+            except ImportError:
+                from reply.guard_reply_health import error_category
+        except Exception:
+            def error_category(_value):
+                return "model_execution_error"
+        message = str(info.get("error_message") or "")
+        category = error_category(" ".join([str(info.get("error_type") or ""), message]))
+        detail = ("提示词调整模型连续失败，已临时降级为主对话模型继续完成提示词，"
+                  "后台探测该模型仍不可用。请检查提示词调整模型配置（prompt_text_provider_id）。")
+        try:
+            await factory().model_fault(
+                "prompt_text", category, detail=detail, event=event,
+                provider_id=str(info.get("provider_id") or ""), model=str(info.get("model") or ""),
+                error_type=str(info.get("error_type") or ""),
+                error_code=str(info.get("error_code") or ""), error_message=message,
+                layer="prompt_text", title="【LivingHello】提示词调整模型异常")
+        except Exception:
+            pass
+
+    def _schedule_probe(self, event):
+        if not self.degraded or self.settings._closed:
+            return
+        if not callable(getattr(getattr(self.settings, "plugin", None), "_reply_health", None)):
+            return
+        if self._probe_task is not None and not self._probe_task.done():
+            return
+        try:
+            task = asyncio.create_task(self._probe_loop(event))
+        except RuntimeError:
+            return
+        self._probe_task = task
+        self.settings._tasks.add(task)
+        task.add_done_callback(self.settings._tasks.discard)
+
+    async def _probe_loop(self, event):
+        try:
+            await asyncio.sleep(PROBE_DELAY_SECONDS)
+            while self.degraded and not self.settings._closed:
+                healthy, info = await self.probe_primary()
+                if healthy:
+                    return
+                self.failure = {**self.failure, **info}
+                await self._alert_primary_fault(event, info)
+                await asyncio.sleep(PROBE_INTERVAL_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
 
     async def complete(self, event, key, instruction, data, *, authorize, read_legacy):
         try:
@@ -305,62 +512,51 @@ class ImagePromptText:
                 saved = self._saved(db, key)
             if saved is not None:
                 return saved
-            payload = _prompt_payload(data, instruction, MAX_INPUT_BYTES)
             self.settings.refresh()
             selector = self.settings.values["prompt_text_provider_id"]
             legacy = self._legacy(read_legacy if selector == LEGACY else None)
             if selector == LEGACY and legacy is None:
                 raise PromptTextUnavailable("prompt_text_model_unavailable")
-            binding = await self._candidate(str(event.unified_msg_origin), selector, legacy)
-            node_prompt = binding[3]
-            # 与 Router 散节点顺序一致；底层 SDK 仅发一次，不再经过路由装配。
-            if node_prompt:
-                instruction = f"{instruction}\n\n{node_prompt}" if instruction else node_prompt
-            payload = _prompt_payload(data, instruction, binding[2])
-            try:
-                provider = _request(binding)
-            except Exception:
-                raise PromptTextUnavailable("prompt_text_model_unavailable") from None
-            if not await authorize() or self.settings.values["prompt_text_provider_id"] != selector:
-                raise PromptTextUnavailable("prompt_text_authorization_changed")
-            with self._connect() as db:
-                db.execute("BEGIN IMMEDIATE")
-                saved = self._saved(db, key)
-                if saved is not None:
-                    return saved
-                now, day = time.time(), self.settings.today()
-                # Retain the claim after purging text so an old slot can't dispatch again.
-                db.execute("UPDATE prompt_text_calls SET answer=NULL WHERE answer IS NOT NULL AND created<?",
-                           (now - ANSWER_RETENTION,))
-                db.execute("INSERT INTO prompt_text_calls VALUES (?,?,?,NULL)", (key, day, now))
+            route = str(event.unified_msg_origin)
+            primary = await self._resolve(route, selector, legacy)
         except (sqlite3.Error, OSError, ValueError) as exc:
             raise PromptTextUnavailable("prompt_text_ledger_unavailable") from exc
-
-        response = None
+        if key in self._inflight:
+            raise PromptTextUnavailable("prompt_text_result_unknown")
+        self._inflight.add(key)
         try:
-            if node_prompt:
-                log = getattr(self.settings.plugin, "logger", module_logger)
-                log.info("[LH-img] 起稿散节点系统提示 chars=%d sha256=%s",
-                         len(node_prompt), hashlib.sha256(node_prompt.encode()).hexdigest()[:12])
-            response = await asyncio.wait_for(provider.text_chat(
-                prompt=payload, system_prompt=instruction, contexts=[], func_tool=None,
-                request_max_retries=1), TIMEOUT)
-            answer = getattr(response, "completion_text", None)
-            if (getattr(response, "role", None) != "assistant" or not isinstance(answer, str)
-                    or not answer.strip() or len(answer.encode("utf-8")) > MAX_INPUT_BYTES):
+            answer, error = await self._run_binding(
+                event, primary, selector, instruction, data, route,
+                authorize=authorize, attempts=REQUEST_ATTEMPTS)
+            if answer is not None:
+                await self._store_answer(key, answer)
+                if self.degraded:
+                    self._record_primary_healthy()
+                return answer
+            if selector in ("", LEGACY):
                 raise PromptTextUnavailable("prompt_text_result_unknown")
-            if _finish_reason(response) == "length":
-                # 正文被输出预算截断：即使非空也只是残稿，不能当完整 prompt 送出图，
-                # 走既有等待/调整通道；真实 finish_reason 由 _log_failure 落日志。
-                truncated = PromptTextUnavailable("prompt_text_result_unknown")
-                truncated.detail = "改词正文被输出预算截断（finish_reason=length），残稿不送出图"
-                raise truncated
-            with self._connect() as db:
-                db.execute("UPDATE prompt_text_calls SET answer=? WHERE request_id=?", (answer, key))
-            return answer
-        except Exception as exc:
-            # The claim is durable even if the SDK, provider or answer checkpoint fails.
-            # Keep the stable reason code (callers match it exactly), but log the real
-            # cause so timeout / upstream error / length truncation stay distinguishable.
-            _log_failure(self.settings, exc, response)
-            raise PromptTextUnavailable("prompt_text_result_unknown") from None
+            primary_info = (primary[0], primary[1][0].get_model())
+            fallback = None
+            try:
+                fallback = await self._resolve(route, "", None)
+            except PromptTextUnavailable:
+                fallback = None
+            if fallback is not None and fallback[0] == primary[0]:
+                fallback = None
+            fallback_info = ((fallback[0], fallback[1][0].get_model()) if fallback else ("", ""))
+            self._note_degraded(primary_info, fallback_info, error or {})
+            if fallback is not None:
+                answer, ferror = await self._run_binding(
+                    event, fallback, selector, instruction, data, route,
+                    authorize=authorize, attempts=FALLBACK_ATTEMPTS)
+                if answer is not None:
+                    await self._store_answer(key, answer)
+                    self._schedule_probe(event)
+                    return answer
+                self.failure = {**self.failure, "fallback_error": ferror or {}}
+            self._schedule_probe(event)
+            failure = PromptTextUnavailable("prompt_text_result_unknown")
+            failure.detail = str((error or {}).get("error_message") or "prompt_text_result_unknown")
+            raise failure
+        finally:
+            self._inflight.discard(key)

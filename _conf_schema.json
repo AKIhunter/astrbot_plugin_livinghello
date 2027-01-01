@@ -654,6 +654,12 @@
     "description": "AI 生图模型出错时提醒管理员",
     "hint": "接口异常、超时、上游5xx会提醒；内容审核拒绝、当日额度用尽、无错误证据的未知结果不提醒。"
   },
+  "outage_watch_prompt_text": {
+    "type": "bool",
+    "default": true,
+    "description": "提示词调整模型出错时提醒管理员",
+    "hint": "生图起稿/改词用的模型连续失败并降级到主对话模型、后台复查仍未恢复时提醒。"
+  },
   "outage_notify_interval_minutes": {
     "type": "int",
     "default": 10,

@@ -127,6 +127,7 @@ BOOL_FIELDS = {
     "outage_watch_classifier", "outage_watch_vision",
     "outage_watch_understand_image", "outage_watch_understand_voice",
     "outage_watch_main_model", "outage_watch_tts", "outage_watch_image_gen",
+    "outage_watch_prompt_text",
     "coupling_livingemotion_enabled", "coupling_livingmemory_enabled",
 }
 STRING_FIELDS = {
@@ -979,7 +980,7 @@ async def _state(plugin: Any) -> dict[str, Any]:
 
     image_service = plugin._image_generation()
     data = {
-        "version": "2.11.70",
+        "version": "2.11.71",
         "image_tool": {
             "retry_limit": image_service.retry_limit(),
             "attempts": image_service.image_attempts(),

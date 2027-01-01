@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.70-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.71-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -134,6 +134,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.71** 提示词调整模型请求出错先重试、成功返回才计一次使用；连续失败临时降级到主对话模型继续起稿/改词，后台复查原模型，恢复自动切回，仍异常则告警并注明配置项与处理建议（可手动或让 Bot 协助）。详见[更新日志](CHANGELOG.md)。
 
 **2.11.70** 重构：可改写失败判定收拢到 `guard_image_failure.py` 一份（承诺图删除私有副本），`_request_round` 两条重复的改写重试分支合并为一条线性流程，并补齐绑定承诺时描述无效 `provider_error` 的自动重试标记。详见[更新日志](CHANGELOG.md)。
 

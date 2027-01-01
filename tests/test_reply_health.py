@@ -443,6 +443,23 @@ class ReplyHealthTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("会话：群 1001", text)
             self.assertIn("请求：req-stable", text)
 
+    async def test_prompt_text_fault_alert_names_config_and_remedy(self):
+        self.health.watch(self.event, expected=True)
+        await self.health.model_fault(
+            "prompt_text", "authentication_error", event=self.event,
+            provider_id="multi_api_router:upstream_20", model="deepseek-v4.1-flash",
+            error_type="AuthenticationError", error_code="401",
+            error_message="upstream 401",
+            detail="提示词调整模型连续失败，已临时降级为主对话模型继续完成提示词",
+            layer="prompt_text", title="【LivingHello】提示词调整模型异常")
+        self.assertEqual(len(self.sent), 1)
+        text = self.sent[0][1].chain[0].text
+        self.assertIn("【LivingHello】提示词调整模型异常", text)
+        self.assertIn("模型：multi_api_router:upstream_20|deepseek-v4.1-flash", text)
+        self.assertIn("配置项：生图设置 → 提示词调整模型（prompt_text_provider_id）", text)
+        self.assertIn("处理建议：", text)
+        self.assertIn("也可以让 Bot 协助", text)
+
     async def test_model_fault_identity_normalizes_router_formats(self):
         first = self.event_for()
         first.set_extra("_livinghello_request_id", "req-a")
