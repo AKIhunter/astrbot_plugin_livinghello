@@ -166,28 +166,35 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
               else state.get("attempted_prompt") or state.get("prompt"))
     if state.get("kind") in UNKNOWN:
         return result("unknown", failure=state)
+    def restore_failed(reason, kind="image_unavailable"):
+        # 将恢复失败和用户的调整动作分开，避免 LE 收到无法通知的 adjusted_request。
+        return result("waiting", failure={**state, "kind": kind, "reason_code": reason})
+
     restored_reference = None
     if state.get("use_reference"):
         # 参考图请求的后续轮次：恢复首次请求时暂存的用户原图；找不到才交还等待。
         restored_reference = service.load_reference_asset(state.get("reference_asset"))
         if not restored_reference:
-            return result("waiting", failure=state)
+            return restore_failed("reference_asset_missing", "reference_missing")
     from . import continuation as cont
     restored = True
+    require_receipt = bool(state.get("verbatim_restore"))
+    if require_receipt and not state.get("request_id"):
+        return restore_failed("receipt_scope_mismatch")
     if state.get("request_id"):
-        restored = cont.restore(service, event, state["request_id"])
+        restored = cont.restore(service, event, state["request_id"], require_receipt=require_receipt)
         logger.warning("[LH-img] promise restore=%s scope=%s key=%s cid=%s",
                        restored, str(service.receipt_scope(event))[:12],
                        bool(event.get_extra(cont.KEY)), event.get_extra(cont.CID))
     if state.get("request_id") and not restored:
-        return result("waiting", failure=state)
+        return restore_failed("receipt_scope_mismatch")
     if event.get_extra(cont.KEY):
         try:
             current_cid = await service.context.conversation_manager.get_curr_conversation_id(str(event.unified_msg_origin))
         except Exception:
-            return result("waiting", failure=state)
+            return restore_failed("conversation_lookup_failed")
         if not current_cid or str(current_cid) != event.get_extra(cont.CID):
-            return result("waiting", failure=state)
+            return restore_failed("conversation_changed")
         if state.get("kind") == "rate_limited":
             prompt = state.get("attempted_prompt") or prompt
     if not prompt:

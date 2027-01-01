@@ -38,21 +38,44 @@ def bind(service, event, target, strict=False):
     return state
 
 
-def restore(service, event, request_id):
+def _same_handoff(event, row, pid):
+    """首次同步失败只有交接编号。允许人格修订变化，仍须匹配原身份和路由。"""
+    if (not pid or row.get('handoff_promise_id') != pid or row.get('promise_id')
+            or row.get('handoff_state') != 'accepted'
+            or row.get('session') != str(event.unified_msg_origin)
+            or row.get('sender_id') != str(event.get_sender_id())):
+        return False
+    prior = row.get('livingemotion_context')
+    current = event.get_extra('livingemotion:context')
+    if not isinstance(prior, dict) or not isinstance(current, dict):
+        return False
+    return (bool(prior.get('persona_id')) and bool(prior.get('bot_id'))
+            and all(prior.get(k) == current.get(k) for k in (
+                'persona_id', 'bot_id', 'account_id', 'scene_id', 'scene_kind', 'platform',
+                'adapter_id', 'instance_id', 'identity_revision', 'audience')))
+
+
+def restore(service, event, request_id, *, require_receipt=False):
     """Resolve the failed job, never the latest picture at scheduler wake-up."""
     scope = service.receipt_scope(event)
     if not request_id or not service.ledger:
-        return True
+        return not require_receipt
     with service._connect() as db:
         result = db.execute("SELECT scope,status,payload FROM image_receipts WHERE request_id=?",
                             (request_id,)).fetchone()
     row = json.loads(result[2]) if result else {}
     pid = event.get_extra('livingemotion:promise_id')
-    if result and (not scope or result[0] != scope or result[1] != 'failed'):
-        # 同一承诺的失败回执可跨重启/重排恢复：作用域哈希会随人格版本等变化，
-        # 但 promise_id 一致且状态为 failed 时仍属于同一任务，允许继续。
-        if not (pid and row.get('promise_id') == pid and result[1] == 'failed'):
+    if require_receipt and (not result or not pid or not (
+            row.get('promise_id') == pid or _same_handoff(event, row, pid))):
+        return False
+    if result:
+        owner = row.get('promise_id') or row.get('handoff_promise_id')
+        if result[1] != 'failed' or (owner and owner != pid):
             return False
+        if not scope or result[0] != scope:
+            if not (pid and row.get('promise_id') == pid) and not (
+                    scope and _same_handoff(event, row, pid)):
+                return False
     if not row.get('parent_image_id'):
         return True
     cid = row.get('conversation_id')

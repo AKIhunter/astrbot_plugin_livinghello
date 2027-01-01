@@ -411,6 +411,32 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         wrong.set_extra("livingemotion:context", {"bot_id": "bot", "persona_id": "other-persona"})
         self.assertFalse(cont.restore(self.service, wrong, "rid-scope"))
 
+    async def test_accepted_handoff_survives_only_persona_revision_change(self):
+        from images import continuation as cont
+        event = self.promise_event()
+        ctx = event.get_extra("livingemotion:context")
+        ctx.update(persona_revision="before", account_id=event.get_sender_id(), scene_id="one")
+        data = dict(request_id="first", handoff_promise_id="fixed", handoff_state="accepted",
+                    session=event.unified_msg_origin, sender_id=event.get_sender_id(),
+                    livingemotion_context=ctx, use_reference=True)
+        self.service.save_receipt(event, data, "failed")
+        other = self.promise_event()
+        self.assertFalse(cont.restore(self.service, other, "absent", require_receipt=True))
+        for patch_ctx in ({}, {"bot_id": "other"}, {"account_id": "other"},
+                          {"persona_id": "other"}, {"scene_id": "other"}):
+            other.set_extra("livingemotion:context", {**ctx, "persona_revision": "after", **patch_ctx})
+            self.assertEqual(cont.restore(self.service, other, "first"), not patch_ctx)
+        other.set_extra("livingemotion:context", {**ctx, "persona_revision": "after"})
+        other.unified_msg_origin = "test:group:two"
+        self.assertFalse(cont.restore(self.service, other, "first"))
+        other.unified_msg_origin = event.unified_msg_origin
+        other.set_extra("livingemotion:promise_id", "unrelated")
+        self.assertFalse(cont.restore(self.service, other, "first"))
+        other.set_extra("livingemotion:promise_id", "fixed")
+        for status in ("sent", "unknown", "generating"):
+            self.service.save_receipt(event, {**data, "request_id": status}, status)
+            self.assertFalse(cont.restore(self.service, other, status))
+
     async def test_promise_resume_continues_with_prior_rewrite_context(self):
         # LE 重排/失败交接的恢复态不清空上下文：不重新起稿，继续从最后被拒描述改词，
         # 改词模型能看到上一轮已试过的替换记录。
