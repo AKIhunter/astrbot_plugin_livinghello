@@ -57,9 +57,14 @@ def payload_failure(status, payload):
     code = _error_identifier(error.get("code"))
     error_type = _error_identifier(error.get("type"))
     lowered = code.lower()
-    policy_codes = {"content_safety", "content_filter", "content_policy_violation", "policy_rejected"}
+    policy_codes = {"content_safety", "content_filter", "policy_rejected"}
     if status == 451 or lowered in policy_codes or error_type.lower() in policy_codes:
         kind, failure_class = "content_rejected", "policy_rejected"
+    elif lowered == "content_policy_violation" or error_type.lower() == "content_policy_violation":
+        # 400/200 的 content_policy_violation 不同于 451/明确内容安全硬拒绝：
+        # 仍按内容拒绝走规则表与改词模型重试，不直接停；只有 451/content_safety/
+        # content_filter/policy_rejected 才是不可自动改写的策略拒绝。
+        kind = failure_class = "content_rejected"
     elif status >= 500:
         # 即使响应正文混有可重试错误码，5xx 也不能确认是否已出图。
         kind, failure_class = "result_unknown", "provider_transient"

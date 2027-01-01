@@ -1354,6 +1354,43 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome["failure"]["error_type"], "invalid_request_error")
         self.assertIn("一条腿自然屈起跪坐", prompts[-1])
 
+    async def test_promise_content_policy_violation_uses_rule_rewrite_then_generates(self):
+        # 承诺图路径：400 content_policy_violation 归内容拒绝后，改词 + 规则表替换再重试。
+        self.service.values["prompt_guard_retry_limit"] = 2
+        (self.plugin.data_dir / "image_prompt_rules.json").write_text(json.dumps({
+            "version": 1, "rules": [
+                {"id": "knee", "type": "token", "from": "双膝分开跪坐", "to": "一条腿自然屈起跪坐",
+                 "requires_confirmation": True,
+                 "notice": "该写法实测易被拒，规则已给出验证过的替代写法，自动采用。"}]},
+            ensure_ascii=False), encoding="utf-8")
+        failure = http_failure(400, json.dumps({"error": {
+            "code": "content_policy_violation", "type": "invalid_request_error"}}))
+        prompts = []
+
+        async def request(values, connection, prompt, reference):
+            prompts.append(prompt)
+            if "双膝分开" in prompt:
+                raise failure
+            return (self.output, "")
+
+        self.service._request = request
+        # 生产实测：改词模型返回空替换（substitutions=[]），必须由规则表先接管。
+        model = AsyncMock(return_value=json.dumps({
+            "changes_scene": False, "substitutions": []}, ensure_ascii=False))
+        outcome = await self.generate_promise(
+            self.promise_event(), model, retry_budget=2, attempt=0,
+            resume={"kind": "content_rejected", "failure_class": "content_rejected",
+                    "prompt": "她双膝分开跪坐，白布幕前。",
+                    "attempted_prompt": "她双膝分开跪坐，白布幕前。",
+                    "provider_code": "content_policy_violation",
+                    "error_type": "invalid_request_error"})
+        self.assertEqual(outcome["status"], "generated")
+        self.assertEqual(outcome["artifact"].get("prompt_retry_count"), 1)
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("一条腿自然屈起跪坐", prompts[0])
+        self.assertNotIn("双膝分开", prompts[0])
+        self.assertEqual(model.await_count, 0)
+
     def test_decode_rejects_nonimage_and_handles_standard_chat_shapes(self):
         image=base64.b64encode(self.output.read_bytes()).decode()
         for payload in ({"data":[{"b64_json":image}]},

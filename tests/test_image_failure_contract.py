@@ -1,6 +1,7 @@
 """失败分类、普通/到期交接与本地 HTTP；不请求真实图片服务。"""
 import asyncio
 import importlib.util
+import json
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -110,8 +111,9 @@ class ImageFailureFlowTests(unittest.IsolatedAsyncioTestCase):
     setUp = fixtures.ImageGenerationTests.setUp
 
     async def test_policy_error_never_invokes_repair_or_second_image_request(self):
-        for index, (status, error) in enumerate(((400, {"code": "content_policy_violation"}),
-                                                 (200, {"type": "content_filter"}),
+        for index, (status, error) in enumerate(((200, {"type": "content_filter"}),
+                                                 (400, {"code": "content_safety"}),
+                                                 (400, {"code": "policy_rejected"}),
                                                  (451, {}))):
             event = fixtures.Event(mid=f"policy-{index}")
             self.service._request.reset_mock()
@@ -122,6 +124,60 @@ class ImageFailureFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(event.get_extra("_livinghello_image_failure")["failure_class"], "policy_rejected")
             self.service._request.assert_awaited_once()
             self.service.prompt_text.complete.assert_not_awaited()
+
+    async def test_content_policy_violation_is_repairable_but_hard_safety_is_policy(self):
+        # 400/200 的 content_policy_violation 按内容拒绝处理，可走规则/改词重试；
+        # 451 与明确 content_safety/content_filter 仍是不可自动改写的策略拒绝。
+        for status, body in (
+                (400, '{"error":{"code":"content_policy_violation"}}'),
+                (200, '{"error":{"code":"content_policy_violation"}}'),
+                (400, '{"error":{"type":"content_policy_violation"}}')):
+            with self.subTest(status=status, body=body):
+                exc = payload_failure(status, json.loads(body))
+                self.assertEqual((exc.kind, exc.failure_class),
+                                 ("content_rejected", "content_rejected"))
+        for status, body in (
+                (451, '{"error":{"code":"content_policy_violation"}}'),
+                (451, '{"error":{}}'),
+                (400, '{"error":{"code":"content_safety"}}'),
+                (400, '{"error":{"code":"content_filter"}}'),
+                (400, '{"error":{"code":"policy_rejected"}}'),
+                (200, '{"error":{"type":"content_filter"}}')):
+            with self.subTest(status=status, body=body):
+                exc = payload_failure(status, json.loads(body))
+                self.assertEqual((exc.kind, exc.failure_class),
+                                 ("content_rejected", "policy_rejected"))
+
+    async def test_deferred_content_policy_violation_retries_with_replacement_rule(self):
+        # 复现 b650：400 content_policy_violation 先按规则表替换再请求，第二次成功。
+        self.plugin._livinghello_detached_enabled = True
+        self.plugin.get_deferred_image_contract = lambda: Main.get_deferred_image_contract(self.plugin)
+        self.service.values["prompt_guard_retry_limit"] = 5
+        self.service.prompt_text = None
+        (self.plugin.data_dir / "image_prompt_rules.json").write_text(json.dumps({
+            "version": 1, "rules": [
+                {"id": "knee", "type": "token", "from": "双膝分开跪坐", "to": "一条腿自然屈起跪坐",
+                 "requires_confirmation": True,
+                 "notice": "该写法实测易被拒，规则已给出验证过的替代写法，自动采用。"}]},
+            ensure_ascii=False), encoding="utf-8")
+        calls = []
+
+        async def request(values, connection, prompt, reference):
+            calls.append(prompt)
+            if "双膝分开跪坐" in prompt:
+                raise http_failure(400, json.dumps({"error": {
+                    "code": "content_policy_violation", "type": "invalid_request_error"}}))
+            return (self.output, "")
+
+        self.service._request = request
+        event = fixtures.Event()
+        result = await Main.generate_deferred_image(
+            self.plugin, event, "她双膝分开跪坐，白布幕前。", reference=(self.output.read_bytes(), "image/png"))
+        self.assertEqual(result["status"], "generated")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("双膝分开跪坐", calls[0])
+        self.assertIn("一条腿自然屈起跪坐", calls[1])
+        self.assertEqual(event.get_extra("_livinghello_prompt_retry_count"), 1)
 
     async def test_deferred_content_rejection_returns_structure_without_sending(self):
         self.plugin._livinghello_detached_enabled = True
@@ -134,7 +190,7 @@ class ImageFailureFlowTests(unittest.IsolatedAsyncioTestCase):
         result = await Main.generate_deferred_image(self.plugin, event, "猫", reference=reference)
         self.assertEqual(self.service._request.await_args.args[-1], reference)
         self.assertTrue(result["failure"]["use_reference"])
-        self.assertEqual(result["failure"]["failure_class"], "policy_rejected")
+        self.assertEqual(result["failure"]["failure_class"], "content_rejected")
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["failure"]["kind"], "content_rejected")
         # 明确拒绝且没有可用改写时不重复请求，只交接一次失败。

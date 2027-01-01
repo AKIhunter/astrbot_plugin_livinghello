@@ -298,6 +298,24 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
             if state.get("kind") in REPAIRABLE:
                 if count >= limit:
                     return exhausted()
+                # 规则表里的已验证等义替换先于改词模型：改词模型可能返回空替换，
+                # 但规则命中的写法（如 双膝分开→一条腿自然屈起）应直接采用后重试。
+                try:
+                    mapped = service.prompt_mapping.apply(
+                        service.values, service.connection(service.values), prompt)
+                    mapped_prompt = str(mapped.get("prompt") or "").strip()
+                except Exception:
+                    mapped, mapped_prompt = {}, ""
+                if mapped_prompt and mapped_prompt != prompt.strip():
+                    prompt = mapped_prompt
+                    count += 1
+                    state.update(kind="adjusted_prompt", prompt=prompt, original_prompt=original,
+                                 attempted_prompt=prompt, prompt_retry_count=count)
+                    logger.warning("[LH-img] promise 规则表改写重试 hits=%s",
+                                   ",".join(str(hit) for hit in (mapped.get("hits") or [])))
+                    if not await checkpoint("retry_ready", state):
+                        return result("unknown")
+                    continue
                 try:
                     answer = await complete_text(
                         "repair", count, REPAIR_INSTRUCTION,

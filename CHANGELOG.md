@@ -1,5 +1,17 @@
 # 更新日志
 
+## 2.11.69 - 2027-01-02
+
+### 🐛 修复
+
+- **承诺图重试先套规则表，再问改词模型**：生产实测改词模型对 353 字长描述返回空替换（`substitutions:[]`），导致内容拒绝的承诺图轮次空转到耗尽。现在 `guard_promise_image` 在重试前先应用 `image_prompt_rules.json` 等义规则（命中即改后重拍，并占用一次改词机会换取新的幂等键），未命中才调用改词模型。
+- **400/200 的 `content_policy_violation` 恢复按内容拒绝重试**：不再与 451/明确内容安全等同视为不可改写的 `policy_rejected`。上游返回 `content_policy_violation` 时先套 `image_prompt_rules.json` 等义规则，再按需交给改词模型重写，用满当前批次后再交 LE 按轮续排；只有 451、`content_safety`、`content_filter`、`policy_rejected` 仍立即停止。补回 2.11.62 起被一刀切停掉的内容拒绝改词链路（例如 `leg_knee_apart`「双膝分开跪坐 → 一条腿自然屈起跪坐」）。
+
+### 🧪 测试
+
+- `tests/test_image_failure_contract.py` 新增：`content_policy_violation`（400/200、code 或 type）归 `content_rejected`；451、`content_safety`、`content_filter`、`policy_rejected` 仍归 `policy_rejected`；400 `content_policy_violation` 经规则表改写后重试成功（请求 2 次）。
+- `tests/test_image_generation.py` 新增：承诺图路径 resume `content_rejected`、改词模型返回空替换时，由规则表替换（`双膝分开跪坐→一条腿自然屈起跪坐`）后一次请求生成成功。
+
 ## 2.11.68 - 2027-01-02
 
 ### 🐛 修复
