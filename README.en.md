@@ -38,7 +38,7 @@ See the [independent runtime guide](docs/independent-runtime.md) for freshness a
 
 > Quick Start opens the relevant setting without editing, saving, or running a probe. Open it again to resume where you left off.
 
-**Contents:** [Modes](#modes) · [Image generation](#image-generation) · [Documentation](#documentation) · [FAQ](#faq) · [Compatibility](#compatibility) · [Release notes](#release-notes)
+**Contents:** [Modes](#modes) · [Image generation](#-image-generation) · [Documentation](#documentation) · [FAQ](#-faq) · [Compatibility](#-compatibility) · [Release notes](#-release-notes)
 
 <a id="modes"></a>
 
