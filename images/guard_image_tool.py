@@ -51,8 +51,9 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
                 "用户给出新画面或具体修改后，填当前会话待办ID，恢复原待办并重新调度。"
                 "仅限文生图；内容拒绝、接口失败、限流或额度不足等明确未开始的失败可以恢复；"
                 "结果未知、发送未知和无法确认是否已开始的失败不能用它强行重试。"
-                "用户只是追问进度（如“拍的照片呢”）而没有新要求时，若该待办是明确未开始的失败，"
-                "prompt 填原画面描述即可原样恢复一次，不要要求用户重新描述。")},
+                "用户只是追问进度（如“拍的照片呢”）而没有新要求时，同样填 followup_id，"
+                "prompt 必须留空，插件会按原画面原样恢复一次（不要把用户那句追问填进 prompt）；"
+                "不要要求用户重新描述，也不要说没画面拍不了。")},
         },
         "required": ["prompt", "subject", "material_choice"],
         "additionalProperties": False,

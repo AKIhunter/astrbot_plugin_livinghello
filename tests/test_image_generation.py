@@ -325,6 +325,34 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((kwargs["promise_id"], kwargs["prompt"]),
                          ("promise-2", "按这张改成卧室"))
 
+    async def test_tool_followup_without_prompt_still_resumes(self):
+        """主模型追问进度没填 prompt 时，工具仍要把 none 交给 LE 按原画面恢复。"""
+        from images.guard_image_tool import GenerateImageTool
+        self.plugin.config = {"coupling_livingemotion_enabled": False}
+        self.plugin._livinghello_detached_enabled = True
+        tool = GenerateImageTool(service=self.service)
+        params = tool.parameters["properties"]
+        self.assertIn("prompt 必须留空", params["followup_id"]["description"])
+        self.assertIn("不要要求用户重新描述", params["followup_id"]["description"])
+
+        follow = AsyncMock(return_value={"status": "resumed"})
+        event = Event(mid="follow-blank", images=[])
+        with patch("integrations.guard_livingemotion.image_followup", follow):
+            result = await tool.call(event, subject="livinghello",
+                                     material_choice="existing", followup_id="promise-2")
+        self.assertIn("恢复原待办", result)
+        _, kwargs = follow.await_args
+        self.assertEqual((kwargs["promise_id"], kwargs["prompt"]), ("promise-2", None))
+        self.assertIsNone(kwargs.get("reference_asset"))
+
+        # LE 拒绝时保留原来的告知，不谎称已恢复。
+        follow_denied = AsyncMock(return_value=None)
+        with patch("integrations.guard_livingemotion.image_followup", follow_denied):
+            denied = await tool.call(Event(mid="follow-denied"),
+                                     subject="livinghello", material_choice="existing",
+                                     prompt="", followup_id="promise-2")
+        self.assertIn("原待办没有恢复", denied)
+
     async def test_promise_resume_accepts_failed_receipt_with_changed_scope(self):
         from images import continuation as cont
         event = self.promise_event()
