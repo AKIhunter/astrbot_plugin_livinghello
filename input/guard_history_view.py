@@ -70,6 +70,42 @@ def search_text(message):
     return ""
 
 
+def project_group_topic(contexts, topic):
+    """只在本次发送副本确实包含原生正文时，精简临时话题流水。"""
+    if topic is None or not isinstance(contexts, list):
+        return contexts
+    _, topic_text, references = topic
+    for index in range(len(contexts) - 1, -1, -1):
+        message = contexts[index]
+        content = value(message, "content")
+        if value(message, "role") != "user" or not isinstance(content, list):
+            continue
+        position = next((i for i, part in enumerate(content)
+                         if value(part, "text") == topic_text), None)
+        if position is None:
+            continue
+        native = Counter((value(row, "role"), search_text(row))
+                         for row in contexts[:index] if not value(row, "tool_calls"))
+        local = Counter(body for body, _, _ in references)
+        replacements = {
+            line: reference for body, line, reference in references
+            if native[body] == local[body] == 1
+        }
+        if not replacements:
+            return contexts
+        changed = copy.deepcopy(message)
+        part = value(changed, "content")[position]
+        compact = "\n".join(replacements.get(line, line) for line in topic_text.split("\n"))
+        if isinstance(part, dict):
+            part["text"] = compact
+        else:
+            part.text = compact
+        result = list(contexts)
+        result[index] = changed
+        return result
+    return contexts
+
+
 def calls_by_id(history):
     calls, results = {}, {}
     for message in history:
@@ -276,6 +312,9 @@ class HistoryView:
             "emotion": emotion_parts(value(request, "contexts")),
             "search": {}, "used": set(), "protected": set(),
         }
+        topic = event.get_extra("_livinghello_topic_history")
+        if topic is not None and topic[0] is request:
+            scope["group_topic"] = topic
         event.set_extra(KEY, scope)
         self.scopes[id(scope)] = scope
         # 补读只能使用本轮已授权历史；名单开启且缺少旧群作者时不扩大可读范围。
@@ -329,6 +368,7 @@ class HistoryView:
     def project(self, contexts, scope, *, search_available=True):
         before = sum(len(text_content(m)) for m in contexts) if isinstance(contexts, list) else 0
         view, removed = strip_old_emotion_parts(contexts, scope["emotion"], scope["protected"])
+        view = project_group_topic(view, scope.get("group_topic"))
         count = 0
         if search_available and scope["search"] and isinstance(view, list):
             calls, results = calls_by_id(view)

@@ -126,6 +126,23 @@ class HistoryViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view[0]["content"][1]["type"], "image_url")
         self.assertEqual(view[-1], current)
 
+    def test_group_topic_only_references_bodies_in_the_actual_send_context(self):
+        native = {"role": "assistant", "content": [{"type": "text", "text": "上一轮回答"}]}
+        extra = {"type": "text", "text": '历史\n机器人: "上一轮回答"\n小林: "其他聊天"'}
+        current = {"role": "user", "content": [extra]}
+        contexts = [native, current]
+        self.scope["group_topic"] = (self.request, extra["text"], [
+            (("assistant", "上一轮回答"), '机器人: "上一轮回答"', "机器人: 正文见宿主会话历史"),
+            (("user", "其他聊天"), '小林: "其他聊天"', "小林: 正文见宿主会话历史"),
+        ])
+        self.assertEqual(self.service.for_provider(self.event, contexts)[-1]["content"][0]["text"],
+                         '历史\n机器人: 正文见宿主会话历史\n小林: "其他聊天"')
+        self.assertIn('机器人: "上一轮回答"', extra["text"])
+        after_truncation = [current]
+        self.assertIs(self.service.for_provider(self.event, after_truncation), after_truncation)
+        repeated = [native, native, current]
+        self.assertIs(self.service.for_provider(self.event, repeated), repeated)
+
     def test_user_quote_string_format_and_unknown_state_are_preserved(self):
         quote = {"role": "user", "content": [
             {"type": "text", "text": state()},
