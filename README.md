@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.55-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.56-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -134,6 +134,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.56** 引用套引用时（对方引用的消息本身又是引用），把看图模块按消息编号回查到的引用链图片同时交给参考图流程，改图时能读到内层照片；按引用消息编号找回已发成图时同时匹配内层引用。详见[更新日志](CHANGELOG.md)。
 
 **2.11.55** 定时任务（如每日早安自拍）调用生图工具时，`material_choice=new` 不再被入口静默拒绝，按 `existing` 执行；引用自己发过的成图时在请求主模型之前就从发图回执找回原图并告知主模型，不再因宿主丢弃引用图而只回一句文字；工具入口的参数拒绝一律写日志。详见[更新日志](CHANGELOG.md)。
 

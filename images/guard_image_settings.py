@@ -61,6 +61,7 @@ from .execution_audit import observe
 
 IMAGE_INTENT = "_livinghello_immediate_image"
 from . import continuation as cont
+from .reference_choice import QUOTED_IMAGES
 
 IMAGE_CONVERSATION = "_livinghello_image_conversation"
 PREVIOUS_IMAGE_SUBJECT = "_livinghello_previous_image_subject"
@@ -1384,12 +1385,24 @@ class ImageSettings:
     def quoted_message_ids(event):
         """本轮引用到的平台消息 ID（含宿主无法本地化的图片引用）。"""
         ids = []
+
+        def visit(parts, depth=0):
+            # 引用套引用：外层引用的消息本身又是引用，内层才是照片所在的那条。
+            for part in parts or ():
+                if type(part).__name__ != "Reply":
+                    continue
+                rid = str(getattr(part, "id", "") or "")
+                if rid and rid not in ids:
+                    ids.append(rid)
+                if depth < 4:
+                    visit(getattr(part, "chain", None), depth + 1)
+
         for source in event.get_extra("_livinghello_fragment_sources", ()) or (event,):
-            for part in getattr(source, "get_messages", lambda: ())():
-                if type(part).__name__ == "Reply":
-                    rid = str(getattr(part, "id", "") or "")
-                    if rid and rid not in ids:
-                        ids.append(rid)
+            visit(getattr(source, "get_messages", lambda: ())())
+        for row in event.get_extra(QUOTED_IMAGES) or ():
+            mid = str((row or {}).get("message_id") or "")
+            if mid and mid not in ids:
+                ids.append(mid)
         return ids
 
     def receipt_path(self, event):
@@ -1445,7 +1458,7 @@ class ImageSettings:
         主模型不调用工具就永远走不到。这里提前找回并明确告知主模型。
         """
         from astrbot.core.agent.message import TextPart
-        from .reference_choice import RECOVERED, SELECTED, Candidate, candidates
+        from .reference_choice import QUOTED_IMAGES, RECOVERED, SELECTED, Candidate, candidates
         if (any(c.kind == "direct" for c in candidates(event))
                 or event.get_extra(SELECTED) is not None):
             return None
@@ -1456,19 +1469,31 @@ class ImageSettings:
             if value.startswith(("https://", "http://", "data:", "base64://", "file://")) or (
                     value and Path(value).is_file()):
                 return None
-        found = self.receipt_path(event)
-        if not found:
-            return None
-        path, quoted = found
-        # 用本地文件地址登记成引用素材，后续读取仍走平台组件同一条路径校验。
-        event.set_extra(RECOVERED, Candidate("quoted", quoted, 1, SimpleNamespace(url=path.as_uri())))
-        emit(event, "image_reference", "recovered", source="receipt")
-        self.plugin.logger.warning("[LH-img] 引用图已从成图回执找回 message_id=%s", quoted)
+        # 优先用看图模块按消息编号回查到的原图地址（自己的照片或对方发的照片都适用）。
+        rows = [row for row in event.get_extra(QUOTED_IMAGES) or ()
+                if isinstance(row, dict) and str(row.get("url") or "").startswith(("http://", "https://"))]
+        if rows:
+            first = rows[0]
+            quoted = str(first.get("message_id") or "")
+            event.set_extra(RECOVERED, Candidate(
+                "quoted", quoted, 1, SimpleNamespace(url=str(first["url"]))))
+            emit(event, "image_reference", "recovered", source="quoted_chain")
+            self.plugin.logger.warning(
+                "[LH-img] 引用链图片已回查到 message_id=%s count=%d", quoted, len(rows))
+        else:
+            found = self.receipt_path(event)
+            if not found:
+                return None
+            path, quoted = found
+            # 用本地文件地址登记成引用素材，后续读取仍走平台组件同一条路径校验。
+            event.set_extra(RECOVERED, Candidate("quoted", quoted, 1, SimpleNamespace(url=path.as_uri())))
+            emit(event, "image_reference", "recovered", source="receipt")
+            self.plugin.logger.warning("[LH-img] 引用图已从成图回执找回 message_id=%s", quoted)
         marker = "<!--livinghello:quoted-receipt:v1-->"
         if isinstance(parts, list) and not any(
                 getattr(p, "text", "").startswith(marker) for p in parts):
             part = TextPart(text=(
-                marker + "\n对方这条消息引用的是你之前拍好并发给对方的照片，原图已经找回，"
+                marker + "\n对方这条消息引用的内容里有一张照片，引用链已经还原，原图已经拿到，"
                 "等同对方把这张照片重新发给了你。不要说看不到、识别不到或让对方重发。"
                 "要在这张照片的基础上调整（换衣服、换姿势、换场景等）时直接调用照片工具："
                 "material_choice=choose、use_reference=true，prompt 写清保留什么、改变什么。"))

@@ -24,6 +24,7 @@ try:
     from ..images.guard_media import image_target
     from ..reply.guard_reply_delivery import number
     from ..images.guard_vision_choice import effective_vision_for
+    from ..images.reference_choice import QUOTED_IMAGES
     from ..face_catalog import FACE_COMPONENT_NAMES, format_face, rewrite_faces
 except ImportError:
     from reply.guard_reply_health import report_model_fault
@@ -631,6 +632,18 @@ class Understanding:
         chain = getattr(getattr(event, "message_obj", None), "message", []) or []
         observation.text = await walk(chain) if chain else str(getattr(event, "message_str", "") or "")
         observation.prompt = observation.text
+        # 引用链（含引用套引用）里按消息编号回查到的图片，除用于看图外还要交给参考图流程，
+        # 否则改图时读不到这张图（2027-01-01 13:40「还没拍给我呢」）。
+        quoted_images = [
+            {"url": observation.images[index], "message_id": str(source.get("message_id") or "")}
+            for index, source in enumerate(observation.image_sources)
+            if source.get("source") == "quoted"
+            and str(observation.images[index]).startswith(("http://", "https://"))]
+        if quoted_images:
+            try:
+                event.set_extra(QUOTED_IMAGES, quoted_images)
+            except Exception:
+                pass
         threshold = int(number(self.config, "understand_forward_summary_threshold", 1200, 100, 12000))
         if observation.nodes and len(observation.prompt) > threshold:
             # 本地摘录保留作者与头尾，全文保留给归档；不把截断冒充模型总结。

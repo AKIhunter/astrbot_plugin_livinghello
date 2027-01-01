@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.55-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.56-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -118,6 +118,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.56** When a quoted message is itself a quote (quote inside a quote), the images that the understanding module already fetches by message id are now also handed to the reference-image flow, so edits can use the inner photo; receipt recovery also matches the inner quoted message id. See the [changelog](CHANGELOG.md).
 
 **2.11.55** Scheduled jobs (such as the daily morning selfie) no longer have their image tool call rejected when the model passes `material_choice=new`; it runs as `existing`. When a quoted bot image cannot be localized by the host, LH now recovers it from the sent-image receipt before the main model sees the request and tells the model the photo was recovered, instead of letting it answer with plain text. Every parameter rejection at the tool entry is logged. See the [changelog](CHANGELOG.md).
 

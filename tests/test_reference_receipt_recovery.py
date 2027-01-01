@@ -148,7 +148,7 @@ class EarlyRecoveryAndCronToolTests(ReceiptRecoveryTests):
         hints = [p.text for p in req.extra_user_content_parts
                  if getattr(p, "text", "").startswith("<!--livinghello:quoted-receipt:v1-->")]
         self.assertEqual(len(hints), 1)
-        self.assertIn("原图已经找回", hints[0])
+        self.assertIn("原图已经拿到", hints[0])
         self.assertNotIn("生成", hints[0])
         # 再挂一次不重复提示。
         self.service.attach_receipts(event, req)
@@ -203,6 +203,43 @@ class EarlyRecoveryAndCronToolTests(ReceiptRecoveryTests):
             result = await tool.call(event, prompt=PROMPT, subject="livinghello")
         self.assertIn("当前只能记录", result)
         self.assertTrue(any("工具入口未执行" in line for line in captured.output))
+
+    def nested_event(self, inner="-100200300"):
+        # 对方引用了自己那条“引用 Bot 照片”的消息：外层引用链里只有内层引用，没有图片组件。
+        outer = Reply(id="-1588131958", sender_id="user-one",
+                      chain=[Reply(id=inner, sender_id="bot", chain=[]), Plain(text="换套骚点的衣服宝贝")])
+        event = Event(mid="m-nested", components=[outer, Plain(text="还没拍给我呢")])
+        event.set_extra("_livinghello_fragment_sources", (event,))
+        return event
+
+    def test_nested_quote_uses_image_fetched_by_understanding(self):
+        from images.reference_choice import QUOTED_IMAGES, RECOVERED, candidates
+        event = self.nested_event()
+        event.set_extra(QUOTED_IMAGES, [{"url": "https://example.invalid/inner.png",
+                                         "message_id": "-100200300"}])
+        req = self.request()
+        self.service.attach_receipts(event, req)
+        self.assertEqual([c.kind for c in candidates(event)], ["quoted"])
+        self.assertEqual(candidates(event)[0].message, "-100200300")
+        self.assertEqual(candidates(event)[0].image.url, "https://example.invalid/inner.png")
+        self.assertIsNotNone(event.get_extra(RECOVERED))
+
+    def test_nested_quote_falls_back_to_sent_receipt(self):
+        from images.reference_choice import RECOVERED, candidates
+        self.save_sent_receipt("req-0240", "-100200300", self.output)
+        event = self.nested_event()
+        self.assertEqual(self.service.quoted_message_ids(event), ["-1588131958", "-100200300"])
+        self.service.attach_receipts(event, self.request())
+        self.assertEqual([c.kind for c in candidates(event)], ["quoted"])
+        self.assertEqual(candidates(event)[0].message, "-100200300")
+        self.assertEqual(candidates(event)[0].image.url, self.output.as_uri())
+
+    def test_nested_quote_without_any_source_stays_unresolved(self):
+        from images.reference_choice import RECOVERED, candidates
+        event = self.nested_event(inner="-9999")
+        self.service.attach_receipts(event, self.request())
+        self.assertIsNone(event.get_extra(RECOVERED))
+        self.assertEqual(candidates(event), [])
 
 if __name__ == "__main__":
     unittest.main()
