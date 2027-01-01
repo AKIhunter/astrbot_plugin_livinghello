@@ -2039,7 +2039,9 @@ class ImageSettings:
         # 只有明确需要内容调整且不能自动重试时才询问；未知结果不承诺重拍。
         asked = failure["kind"] in {
             "content_rejected", "prompt_adjustment_required", "prompt_too_long"} and not retry
-        if asked:
+        if failure.get("failure_class") == "policy_rejected":
+            reason = "这张没通过图片服务的安全检查，没出图，我就停下了。你想改拍别的，还是这次就算了？"
+        elif asked:
             if failure.get("adjustment_round", 0):
                 reason = "按你刚才改的想法又试了一下，还是没能弄好。想再调整一下，还是这次就算了？"
             else:
@@ -2378,6 +2380,9 @@ class ImageSettings:
                 # LE 重排/续轮时事件里没有原图片组件，由承诺流程恢复暂存的参考图。
                 reference = event.get_extra("_livinghello_promise_reference")
                 event.set_extra("_livinghello_promise_reference", None)
+                if reference is not None:
+                    # 延迟任务直接传入原图字节，必须按图生图预留、记录和结算。
+                    use_reference = True
             if use_reference and reference is None:
                 terminal_reason = "reference_missing"
                 failure = self._image_failure(
@@ -3192,6 +3197,10 @@ class ImageSettings:
         else:
             endpoint = "/images/generations"
             body = {"json": request}
+        # 仅记录实际装配结果，不输出画面、身份、参考图或连接凭证。
+        self.plugin.logger.info(
+            "[LH-img] 请求准备 model=%s endpoint=%s reference=%s core_chars=%d total_chars=%d",
+            model, endpoint, bool(reference), len(guarded["prompt"]), len(prompt))
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=values["timeout_seconds"]),
                                         trust_env=True) as session:
             event = IMAGE_EVENT.get()

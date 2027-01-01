@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.65-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.66-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -134,6 +134,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.66** 正确记录延迟生图使用的参考图和请求长度。图片服务明确拒绝时停止，保留实际尝试次数。
 
 **2.11.65** 恢复原图时识别首次失败的交接编号。人格修订后仍核对原任务、用户和会话。恢复失败会明确告知。
 

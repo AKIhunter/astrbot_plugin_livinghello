@@ -100,7 +100,11 @@ class ImageFailureFlowTests(unittest.IsolatedAsyncioTestCase):
         self.service._request.side_effect = http_failure(
             400, '{"error":{"code":"content_policy_violation"}}')
         event = fixtures.Event()
-        result = await Main.generate_deferred_image(self.plugin, event, "猫")
+        reference = (self.output.read_bytes(), "image/png")
+        result = await Main.generate_deferred_image(self.plugin, event, "猫", reference=reference)
+        self.assertEqual(self.service._request.await_args.args[-1], reference)
+        self.assertTrue(result["failure"]["use_reference"])
+        self.assertEqual(result["failure"]["failure_class"], "policy_rejected")
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["failure"]["kind"], "content_rejected")
         # 明确拒绝且没有可用改写时不重复请求，只交接一次失败。
