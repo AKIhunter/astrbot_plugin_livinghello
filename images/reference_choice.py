@@ -228,6 +228,9 @@ class Choices:
         if mode == "resume" and not items and number is not None and not has_material:
             items = old[4]
         choices = [v for v in items if origin in ("any", v.kind)]
+        if not choices and origin != "any" and len(items) == 1:
+            # 模型偶尔把“随消息直接带的图”标成 quoted 或反过来；本轮素材唯一时不因来源标签挡住。
+            choices = list(items)
         if number is not None:
             choices = [v for v in choices if type(number) is int and v.index == number]
         prompt = old[2] if mode == "resume" else args.get("prompt", "")

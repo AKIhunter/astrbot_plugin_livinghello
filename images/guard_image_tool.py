@@ -40,7 +40,9 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
                 "description":"普通生图必须选择：独立文生图 new；明确选本次附件或引用 choose；明确改你的上次成图 previous；"
                               "原图/成图/素材有歧义或要组合多图 ask，不猜最近图。只说风格不指定底图。"
                               "用户补选之前待定请求 resume；取消 cancel。反馈、定时或待办工具操作填 existing。"},
-            "material_source": {"type":"string","enum":["any","direct","quoted"],"description":"仅按用户明确指向选新附件或引用。"},
+            "material_source": {"type":"string","enum":["any","direct","quoted"],"description":(
+                "素材来源：direct=用户这条消息直接附带的图；quoted=用户引用或转发消息里的图；"
+                "any=不确定或任一即可（默认）。拿不准就填 any，不要猜。")},
             "material_number": {"type":"integer","minimum":1,"description":"用户明确指定的那条消息内的图片序号，从1起，不替用户猜序号。"},
             "material_update": {"type":"string","description":"补引用时用户另提的明确修改；只说这张则不填。"},
             "require_previous_image": {"type": "boolean", "description": "必须严格依赖上张原图时设为true，不允许文生图替代。"},

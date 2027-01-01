@@ -123,6 +123,40 @@ class ReceiptRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(outcome is None, elapsed == 599)
             self.assertEqual(args.get("prompt"), "换蓝色窗帘" if elapsed == 599 else None)
 
+    def test_direct_image_with_mislabeled_quoted_source_uses_unique_image(self):
+        # 2027-01-02 04:08 线上：用户消息直接附带图片，主模型把 material_source 误填 quoted；
+        # 本轮只有一张素材时不应因来源标签把改图挡回要求引用。
+        choices = Choices()
+        event = Event(mid="m-direct", components=[Plain(text="按这个样式的换一套衣服"), Image(file="photo.png")])
+        event.set_extra("_livinghello_fragment_sources", (event,))
+        args = {"material_choice": "choose", "material_source": "quoted",
+                "use_reference": True, "prompt": "按这个样式的换一套衣服"}
+        self.assertIsNone(choices.resolve(event, args))
+        selected = event.get_extra(SELECTED)
+        self.assertIsNotNone(selected)
+        self.assertEqual(selected.kind, "direct")
+        self.assertTrue(args["use_reference"])
+
+    def test_two_direct_images_with_quoted_source_still_asks(self):
+        choices = Choices()
+        event = Event(mid="m-two", components=[
+            Plain(text="照这个拍"), Image(file="a.png"), Image(file="b.png")])
+        event.set_extra("_livinghello_fragment_sources", (event,))
+        args = {"material_choice": "choose", "material_source": "quoted",
+                "use_reference": True, "prompt": "照这个拍"}
+        self.assertIn("未生图", choices.resolve(event, args))
+        self.assertIsNone(event.get_extra(SELECTED))
+
+    def test_quoted_source_with_single_quoted_image_still_uses_quoted(self):
+        # 来源标签正确时仍按 quoted 取，不受宽松回退影响。
+        choices = Choices()
+        event = self.quoted_event()
+        event.set_extra("_livinghello_fragment_sources", (event,))
+        args = {"material_choice": "choose", "material_source": "quoted",
+                "use_reference": True, "prompt": "按这个样式拍"}
+        self.assertIsNone(choices.resolve(event, args))
+        self.assertEqual(event.get_extra(SELECTED).kind, "quoted")
+
     async def test_cached_baseline_then_tool_history_then_single_vision(self):
         from images.guard_image_cache import ImageObservationCache
         from images.image_history import TOOL_NAME, reference_id

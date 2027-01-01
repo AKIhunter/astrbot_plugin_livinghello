@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.73-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.74-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -135,9 +135,9 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 
 ## 📜 更新日志
 
-**2.11.73** 已排期回执优先用主模型自己写的承接语，不再用固定系统口吻顶掉；生图后点评附带角色卡，龙角、龙翼、龙尾等设定部位不再被认成“白蛇”之类。详见[更新日志](CHANGELOG.md)。
+**2.11.74** 消息直接附带图片时，主模型把素材来源误标成引用也能照常取用（仅一张素材时），不再被要求重新引用；多张仍先问序号。详见[更新日志](CHANGELOG.md)。
 
-**2.11.72** 上一轮因提示词调整模型不可用而等待（`prompt_text_*`）的记录不再永久卡住：重排或追问后会重新尝试改词/起稿，模型恢复或降级成功后接着出图；仍不可用则继续等待且不计次。详见[更新日志](CHANGELOG.md)。
+**2.11.73** 已排期回执优先用主模型自己写的承接语，不再用固定系统口吻顶掉；生图后点评附带角色卡，龙角、龙翼、龙尾等设定部位不再被认成“白蛇”之类。详见[更新日志](CHANGELOG.md)。
 
 **2.11.70** 重构：可改写失败判定收拢到 `guard_image_failure.py` 一份（承诺图删除私有副本），`_request_round` 两条重复的改写重试分支合并为一条线性流程，并补齐绑定承诺时描述无效 `provider_error` 的自动重试标记。详见[更新日志](CHANGELOG.md)。
 
