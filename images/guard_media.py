@@ -1,4 +1,5 @@
 """图片模型选择：自动按能力筛选，手选具体对话模型允许尝试。"""
+import asyncio
 import re
 
 try:
@@ -120,3 +121,75 @@ def image_target(provider, label="", *, api_type=None, allow_unconfirmed=False):
             raise GateFailure(failure)
         provider = _strict_provider(provider, include_responses=manual)
     return GateProvider(provider, model, f"{provider_id}::{model}")
+
+
+# AstrBot resolves Reply images before calling message handlers. Prepare only
+# this event's components during filter evaluation, without doing I/O there.
+QUOTE_FETCH_SECONDS = 12.0
+QUOTE_TOTAL_SECONDS = 25.0
+
+
+def quoted_image_filter(filters, image_type, reply_type):
+    base = getattr(filters, "CustomFilter", None)
+    if not isinstance(base, type):
+        return lambda handler: handler
+
+    class QuotedImage(image_type):
+        # AstrBot 4.30 uses Pydantic v1. Do not serialize per-event state.
+        if hasattr(image_type, "__fields__") and not hasattr(image_type, "model_dump"):
+            from pydantic.v1 import PrivateAttr as _private
+            _lh_fetch_failed = _private(default=False)
+            _lh_budget = _private()
+        else:
+            _lh_fetch_failed: bool = False
+            _lh_budget: dict
+
+        async def convert_to_file_path(self):
+            if not (self.url or self.file or "").startswith(("https://", "http://")):
+                return await super().convert_to_file_path()
+            loop = asyncio.get_running_loop()
+            deadline = self._lh_budget.setdefault("deadline", loop.time() + QUOTE_TOTAL_SECONDS)
+            for attempt in range(2):
+                seconds = min(QUOTE_FETCH_SECONDS, deadline - loop.time())
+                if seconds <= 0 or self._lh_fetch_failed:
+                    break
+                try:
+                    return await asyncio.wait_for(super().convert_to_file_path(), seconds)
+                except (asyncio.TimeoutError, ConnectionError):
+                    if not attempt:
+                        continue
+                except Exception:
+                    # Permanent failures must not cause a second network request.
+                    pass
+                break
+            self._lh_fetch_failed = True
+            raise OSError("quoted image download failed")
+
+    class QuoteFilter(base):
+        def filter(self, event, cfg):
+            if (event.get_platform_name() != "aiocqhttp" or not event.is_private_chat()):
+                return True
+            budget = {}
+            for reply in event.get_messages():
+                if not isinstance(reply, reply_type):
+                    continue
+                for i, part in enumerate(reply.chain or ()):
+                    if type(part) is not image_type:
+                        continue
+                    if not (part.url or part.file or "").startswith(("http://", "https://")):
+                        continue
+                    fields = part.model_dump() if hasattr(part, "model_dump") else part.dict()
+                    bounded = QuotedImage(**fields)
+                    bounded._lh_budget = budget
+                    reply.chain[i] = bounded
+            return True
+
+    return filters.custom_filter(QuoteFilter)
+
+
+def quoted_image_failed(event):
+    return any(
+        getattr(part, "_lh_fetch_failed", False) is True
+        for reply in getattr(event, "get_messages", lambda: ())()
+        for part in (getattr(reply, "chain", None) or ())
+    )

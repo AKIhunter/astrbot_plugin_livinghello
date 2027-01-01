@@ -33,7 +33,7 @@ if __package__:  # 作为插件包加载时走相对导入
     )
     from .gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from .images.guard_image_cache import ImageObservationCache
-    from .images.guard_media import image_target
+    from .images.guard_media import image_target, quoted_image_filter, quoted_image_failed
     from .reply.guard_reply_delivery import OWNER_KEY, ReplyDelivery
     from .reply.guard_reply_health import (
         NO_REPLY_TOKEN, ReplyHealth, safe_excerpt, tool_result_delivered,
@@ -97,7 +97,7 @@ else:  # 单文件调试兜底
     )
     from gate.guard_engine import Decision, GateEngine, POLICY_VERSION
     from images.guard_image_cache import ImageObservationCache
-    from images.guard_media import image_target
+    from images.guard_media import image_target, quoted_image_filter, quoted_image_failed
     from reply.guard_reply_delivery import OWNER_KEY, ReplyDelivery
     from reply.guard_reply_health import (
         NO_REPLY_TOKEN, ReplyHealth, safe_excerpt, tool_result_delivered,
@@ -693,6 +693,7 @@ class Main(Star):
             return
         ensure_cron_marker(event)
 
+    @quoted_image_filter(filter, Image, Reply)
     @filter.event_message_type(filter.EventMessageType.ALL, priority=maxsize + 40)
     async def check_incoming_message_policy(self, event: AstrMessageEvent):
         if self._is_onebot_poke(event):
@@ -705,6 +706,12 @@ class Main(Star):
         if not result["read_allowed"]:
             self._policy().counters[result["reason"]] += 1
             self._block_message_policy(event, result["reason"])
+            return
+        if result["reply_allowed"] and quoted_image_failed(event):
+            event.stop_event()
+            await event.send(MessageChain().message(
+                "你引用的图片没能下载完整，这次还没开始处理。请直接把原图和要求一起发给我。"
+            ))
             return
         event.set_extra("_livinghello_policy_readonly", not result["reply_allowed"])
         event.set_extra("_livinghello_material_revision", result["revision"])
