@@ -6,7 +6,6 @@ import json
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Mapping
 from types import MappingProxyType
 
 CONTRACT = "livinghello.message-policy.v1"
