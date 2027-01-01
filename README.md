@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.67-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.68-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -134,6 +134,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.68** 上游说描述无效（`invalid_request_error`）时不再一次就停：先按已验证规则改词、再让改词模型重写，用尽本批请求次数；承诺图批次用尽由 LE 按轮重排。普通生图也记录并使用自己的预留 ID 完成参考图降级重试。详见[更新日志](CHANGELOG.md)。
 
 **2.11.67** QQ 私聊引用图片时，下载超时后重试一次。仍无法下载时提示补发原图，避免长时间无回复。
 

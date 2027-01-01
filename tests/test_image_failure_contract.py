@@ -5,7 +5,8 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import test_image_generation as fixtures
-from images.guard_image_failure import describe_failure, http_failure, payload_failure, REASONS
+from images.guard_image_failure import (describe_failure, http_failure, payload_failure,
+                                        prompt_repairable, REASONS)
 from images.guard_image_settings import ImageQuotaError, model_fault_worth_alert
 from main import Main
 
@@ -28,6 +29,35 @@ class FailureClassificationTests(unittest.TestCase):
         for body in ("not-json", "[]", '{"error":null}'):
             with self.subTest(body=body):
                 self.assertEqual(http_failure(503, body).kind, "result_unknown")
+
+    def test_prompt_repairable_provider_error_requires_repair_identifier(self):
+        # 上游明确说描述/参数无效（含 200+invalid_request_error「请修改提示词后重试」）才可改写重试；
+        # 鉴权、模型不存在、无标识的 4xx 改词也解决不了。
+        for body, expected in (
+                ('{"error":{"type":"invalid_request_error","message":"请修改提示词后重试"}}', True),
+                ('{"error":{"code":"invalid_request_error"}}', True),
+                ('{"error":{"code":"invalid_parameter"}}', True),
+                ('{"error":{"code":"model_not_found","type":"invalid_request_error"}}', False),
+                ('{"error":{"code":"invalid_api_key","type":"invalid_request_error"}}', False),
+                ('{"error":{"type":"authentication_error"}}', False)):
+            for status in (200, 400):
+                with self.subTest(status=status, body=body):
+                    exc = http_failure(status, body)
+                    self.assertEqual(exc.kind, "provider_error")
+                    self.assertEqual(prompt_repairable(exc), expected)
+        # 没有可识别标识的 4xx 是 provider_error，但无改词依据；200 同类错误体归未知结果。
+        for status, body, kind in (
+                (400, '{"error":{"message":"no identifier"}}', "provider_error"),
+                (400, "untrusted body", "provider_error"),
+                (200, '{"error":{"message":"no identifier"}}', "result_unknown")):
+            with self.subTest(status=status, body=body):
+                exc = http_failure(status, body)
+                self.assertEqual(exc.kind, kind)
+                self.assertFalse(prompt_repairable(exc))
+        self.assertFalse(prompt_repairable(
+            http_failure(451, '{"error":{"code":"content_safety"}}')))
+        self.assertFalse(prompt_repairable(
+            http_failure(429, '{"error":{"code":"rate_limit_exceeded"}}')))
 
     def test_timeout_and_pre_request_error_have_distinct_outcomes(self):
         self.assertEqual(describe_failure(asyncio.TimeoutError(), requested=True)[0], "result_unknown")

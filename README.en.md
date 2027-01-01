@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.67-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.68-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -118,6 +118,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.68** When upstream rejects the prompt as invalid (`invalid_request_error`), LH no longer stops after one try: it applies verified rewrite rules and then the revise model up to the batch limit; exhausted promise batches are rescheduled by LE. Regular requests now record and use their own reservation for reference fallback. See the [changelog](CHANGELOG.md).
 
 **2.11.67** QQ private replies retry a stalled quoted image download once and ask for the original if it remains unavailable.
 

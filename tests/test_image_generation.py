@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 from astrbot.api.message_components import Image, Plain
 from main import Main
-from images.guard_image_failure import ImageRequestError
+from images.guard_image_failure import ImageRequestError, http_failure
 from images.guard_image_settings import (DEFAULTS, MAX_PROMPT_CHARS,
                                          ImageQuotaError, ImageSettings, MAX_IMAGE_BYTES)
 from images.guard_promise_image import REPAIR_INSTRUCTION
@@ -1259,6 +1259,100 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.service.read()["available"])
         await self.service.generate(Event("new"),"画猫")
         self.service._request.assert_not_awaited()
+
+    async def test_prompt_repairable_provider_error_retries_with_rule_mapping(self):
+        # 14:06 场景：HTTP 200 + invalid_request_error「请修改提示词后重试」，
+        # 原先归为不可重试；现在先套规则表改词，再请求一次。
+        self.service.values["prompt_guard_retry_limit"] = 5
+        self.service.prompt_text = None
+        rules = {"version": 1, "rules": [
+            {"id": "knee", "type": "token", "from": "双膝分开跪坐", "to": "一条腿自然屈起跪坐",
+             "requires_confirmation": True,
+             "notice": "该写法实测易被拒，规则已给出验证过的替代写法，自动采用。"}]}
+        (self.plugin.data_dir / "image_prompt_rules.json").write_text(
+            json.dumps(rules, ensure_ascii=False), encoding="utf-8")
+        failure = http_failure(200, json.dumps({"error": {
+            "type": "invalid_request_error", "message": "无法生成该图片。请修改提示词后重试。"}}))
+        self.assertEqual((failure.kind, failure.failure_class), ("provider_error", "provider_error"))
+        self.service._request.side_effect = [failure, (self.output, "")]
+        event = Event()
+        await self.service.generate(event, "她双膝分开跪坐，白布幕前。")
+        self.assertEqual(self.service._request.await_count, 2)
+        first, second = [call.args[2] for call in self.service._request.await_args_list]
+        self.assertIn("双膝分开跪坐", first)
+        self.assertIn("一条腿自然屈起跪坐", second)
+        self.assertNotIn("双膝分开跪坐", second)
+        self.assertIsNotNone(event.get_extra("_livinghello_pending_image"))
+        self.assertEqual(event.get_extra("_livinghello_prompt_retry_count"), 1)
+
+    async def test_prompt_repairable_provider_error_uses_revise_model(self):
+        self.service.values["prompt_guard_retry_limit"] = 5
+        (self.plugin.data_dir / "image_prompt_rules.json").write_text(
+            json.dumps({"version": 1, "rules": []}), encoding="utf-8")
+        self.service.prompt_text.complete = AsyncMock(return_value=json.dumps({
+            "changes_scene": False,
+            "substitutions": [{"from": "眼神撩", "to": "眼神柔媚"}],
+        }, ensure_ascii=False))
+        failure = http_failure(200, json.dumps({"error": {
+            "type": "invalid_request_error", "message": "请修改提示词后重试"}}))
+        self.service._request.side_effect = [failure, (self.output, "")]
+        event = Event()
+        await self.service.generate(event, "窗边的猫，微微抬头看镜头，眼神撩。")
+        self.assertEqual(self.service._request.await_count, 2)
+        first, second = [call.args[2] for call in self.service._request.await_args_list]
+        self.assertNotEqual(first, second)
+        self.assertIn("眼神柔媚", second)
+        instruction = self.service.prompt_text.complete.await_args.args[2]
+        self.assertIn("上游认为当前描述无效", instruction)
+
+    async def test_provider_error_without_repair_identifier_not_retried(self):
+        self.service._request.side_effect = http_failure(401, json.dumps({"error": {
+            "code": "invalid_api_key", "type": "authentication_error"}}))
+        event = Event()
+        await self.service.generate(event, "白色毛衣站在窗边")
+        self.assertEqual(self.service._request.await_count, 1)
+        failure = event.get_extra("_livinghello_image_failure")
+        self.assertEqual((failure["kind"], failure["provider_code"]),
+                         ("provider_error", "invalid_api_key"))
+
+    async def test_prompt_repairable_provider_error_without_revision_stops_after_one_call(self):
+        self.service.prompt_text = None
+        self.service._request.side_effect = http_failure(200, json.dumps({"error": {
+            "type": "invalid_request_error", "message": "请修改提示词后重试"}}))
+        event = Event()
+        await self.service.generate(event, "白色毛衣站在窗边")
+        self.assertEqual(self.service._request.await_count, 1)
+        self.assertEqual(event.get_extra("_livinghello_image_failure")["kind"], "provider_error")
+
+    async def test_promise_provider_error_prompt_repair_exhausts_batch_then_le_round(self):
+        # 承诺图路径：描述被上游判无效时同批内继续按规则改写；批次数用尽返回 exhausted，
+        # 由 LE 按轮次重排（provider_error + invalid_request_error 与内容拒绝同通道）。
+        self.service.values["prompt_guard_retry_limit"] = 2
+        (self.plugin.data_dir / "image_prompt_rules.json").write_text(json.dumps({
+            "version": 1, "rules": [
+                {"id": "knee", "type": "token", "from": "双膝分开跪坐", "to": "一条腿自然屈起跪坐",
+                 "requires_confirmation": True,
+                 "notice": "该写法实测易被拒，规则已给出验证过的替代写法，自动采用。"}]},
+            ensure_ascii=False), encoding="utf-8")
+        failure = http_failure(200, json.dumps({"error": {
+            "type": "invalid_request_error", "message": "请修改提示词后重试"}}))
+        prompts = []
+
+        async def request(values, connection, prompt, reference):
+            prompts.append(prompt)
+            raise failure
+
+        self.service._request = request
+        model = AsyncMock(return_value="她双膝分开跪坐，白布幕前。")
+        outcome = await self.generate_promise(
+            self.promise_event(), model, retry_budget=1, attempt=1,
+            resume={"kind": "provider_error", "failure_class": "provider_error",
+                    "provider_code": "", "error_type": "invalid_request_error",
+                    "attempted_prompt": "她双膝分开跪坐，白布幕前。"})
+        self.assertEqual(outcome["status"], "exhausted")
+        self.assertEqual(outcome["failure"]["kind"], "provider_error")
+        self.assertEqual(outcome["failure"]["error_type"], "invalid_request_error")
+        self.assertIn("一条腿自然屈起跪坐", prompts[-1])
 
     def test_decode_rejects_nonimage_and_handles_standard_chat_shapes(self):
         image=base64.b64encode(self.output.read_bytes()).decode()

@@ -82,6 +82,28 @@ def payload_failure(status, payload):
                              failure_class=failure_class)
 
 
+# 上游明确指向「描述/参数无效、请修改后重试」的错误标识；鉴权、模型不存在、权限类不在此列。
+PROMPT_REPAIRABLE_IDENTIFIERS = {"invalid_request_error", "invalid_parameter"}
+
+
+def prompt_repairable(exc):
+    """provider_error 是否属于「描述被拒、可按校验/改写后的描述再试」。
+
+    如上游 HTTP 200/400 返回 invalid_request_error「无法生成该图片。请修改提示词后重试。」：
+    同句重发不会变好，但换一种等义说法可能通过，交给规则表与改词模型再试。
+    鉴权、权限、模型不存在等没有标识或标识不是描述类的，重试只会重复收费，直接停。
+    """
+    if getattr(exc, "kind", None) != "provider_error":
+        return False
+    if str(getattr(exc, "failure_class", "") or "") != "provider_error":
+        return False
+    code = str(getattr(exc, "code", "") or "").lower()
+    error_type = str(getattr(exc, "error_type", "") or "").lower()
+    if code:
+        return code in PROMPT_REPAIRABLE_IDENTIFIERS
+    return error_type in PROMPT_REPAIRABLE_IDENTIFIERS
+
+
 def http_failure(status, detail):
     try:
         payload = json.loads(detail)

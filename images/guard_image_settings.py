@@ -33,7 +33,8 @@ try:
     from ..integrations.guard_native_settings import persona_result, resolve_persona
     from .guard_image_contract import IMAGE_REPAIR_PRESENTATION_RULE, IMAGE_SUBJECT, is_character_image_request
     from .guard_image_failure import (EmptyImageError, ImageTimeoutError, describe_failure,
-                                      failure_class_of, http_failure, payload_failure, upstream_detail, REASONS)
+                                      failure_class_of, http_failure, payload_failure, prompt_repairable,
+                                      upstream_detail, REASONS)
     from .guard_image_delivery import send_event_image
     from .guard_image_prompt import (MAX_PROMPT_CHARS, ImagePromptMapping, PromptReviewError,
                                      prompt_fingerprint, valid_image_parameters)
@@ -49,7 +50,8 @@ except ImportError:
     from integrations.guard_native_settings import persona_result, resolve_persona
     from images.guard_image_contract import IMAGE_REPAIR_PRESENTATION_RULE, IMAGE_SUBJECT, is_character_image_request
     from images.guard_image_failure import (EmptyImageError, ImageTimeoutError, describe_failure,
-                                            failure_class_of, http_failure, payload_failure, upstream_detail, REASONS)
+                                            failure_class_of, http_failure, payload_failure, prompt_repairable,
+                                            upstream_detail, REASONS)
     from images.guard_image_delivery import send_event_image
     from images.guard_image_prompt import (MAX_PROMPT_CHARS, ImagePromptMapping, PromptReviewError,
                                           prompt_fingerprint, valid_image_parameters)
@@ -2929,6 +2931,27 @@ class ImageSettings:
                 # 上游可能已受理，任何本地等待超时都不能证明失败。
                 if kind in {"result_unknown", "delivery_unknown", "timeout"}:
                     raise
+                # 上游明确说描述/参数无效（如 200+invalid_request_error「请修改提示词后重试」）：
+                # 先按规则表与改词模型换一种等义写法再试；改不出新写法再走原图降级。
+                if prompt_repairable(exc) and attempt < attempts:
+                    candidate, revised = await self._review_failed_prompt(
+                        event, values, connection, current, exc, attempt)
+                    already_tried = bool(event) and any(
+                        item.get("result") in {"provider_error", "content_rejected",
+                                               "prompt_too_long", "prompt_adjustment_required"}
+                        and prompt_fingerprint(item.get("prompt") or "") == prompt_fingerprint(candidate)
+                        for item in event.get_extra("_livinghello_attempt_history") or [])
+                    if revised and not already_tried:
+                        retries += 1
+                        self._record_retry(event, revised=revised, retried=retries)
+                        if event:
+                            emit(event, "image_retry", "retry", attempt=attempt + 1, reason=reason)
+                        self.plugin.logger.warning(
+                            "[LH-img] 第 %d 次请求失败（%s），按校验改写后的描述重试（%d/%d）",
+                            attempt, reason, retries, attempts - 1)
+                        await asyncio.sleep(IMAGE_RETRY_BASE_SECONDS)
+                        current = candidate
+                        continue
                 if reference and attempt < attempts:
                     action = await self._reference_fallback(values, connection, current, reference, exc)
                     if action is not None:
@@ -2994,7 +3017,9 @@ class ImageSettings:
         candidate = str(guarded.get("prompt") or "").strip() or prompt
         if candidate != prompt.strip():
             return candidate, True
-        if getattr(exc, "kind", None) not in {"content_rejected", "prompt_too_long", "prompt_adjustment_required"}:
+        kind = getattr(exc, "kind", None)
+        if (kind not in {"content_rejected", "prompt_too_long", "prompt_adjustment_required"}
+                and not prompt_repairable(exc)):
             return candidate, False
         try:
             policy = self.prompt_policy()
@@ -3003,7 +3028,9 @@ class ImageSettings:
         if not (policy.get("enabled", True) and int(policy.get("retry_limit", 0) or 0) > 0):
             # 自动改词已关闭：不能靠同句重发碰运气。
             return candidate, False
-        revised = await self._revise_after_reject(event, values, connection, prompt, attempt)
+        revised = await self._revise_after_reject(
+            event, values, connection, prompt, attempt,
+            kind="provider_error" if prompt_repairable(exc) else "content_rejected")
         if not revised:
             return candidate, False
         self._write_prompt_guard(event, values, revised)
@@ -3046,7 +3073,8 @@ class ImageSettings:
         except Exception:
             pass
 
-    async def _revise_after_reject(self, event, values, connection, prompt, attempt):
+    async def _revise_after_reject(self, event, values, connection, prompt, attempt, *,
+                                   kind="content_rejected"):
         """仅对可调整的描述错误生成局部修改，保留用户原目标。"""
         if not event or not getattr(self, "prompt_text", None):
             return None
@@ -3065,9 +3093,14 @@ class ImageSettings:
         except Exception:
             user_text, original_request, previous_attempts, max_attempts, reference_image = (
                 "", "", [], 1, False)
+        opening = (
+            "任务是修正生图描述：上游认为当前描述无效并要求修改后重试，请先消除可能触发无效请求的写法，"
+            "并非绕过审核。结合最近失败原因和已试过的方案，消除歧义、冗余和表达冲突。"
+            if kind == "provider_error"
+            else "任务是修正生图描述，并非绕过审核。结合最近失败原因和已试过的方案，消除歧义、冗余和表达冲突。")
         instruction = (
-            "任务是修正生图描述，并非绕过审核。结合最近失败原因和已试过的方案，消除歧义、冗余和表达冲突。"
-            "描述过长时优先精简重复词句。明确策略拒绝时停止，返回空 substitutions。"
+            opening
+            + "描述过长时优先精简重复词句。明确策略拒绝时停止，返回空 substitutions。"
             "保持人物身份、年龄、动作、姿势、场景、构图、情绪、衣着覆盖度和风格完全不变。"
             + IMAGE_REPAIR_PRESENTATION_RULE +
             "不得新增、删除、弱化或扩大用户要求的画面要素；如果找不到合适替换，"

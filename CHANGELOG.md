@@ -1,5 +1,19 @@
 # 更新日志
 
+## 2.11.68 - 2027-01-02
+
+### 🐛 修复
+
+- **描述被上游判无效（`200/400 + invalid_request_error`）不再一次就停**：`provider_error` 中错误标识为 `invalid_request_error`／`invalid_parameter`（如「无法生成该图片。请修改提示词后重试。」）现在是可改写重试——先套 `image_prompt_rules.json` 等义规则，没有命中再由改词模型重写，用尽本批请求次数；规则或改词都没给出新说法时不再同句重发。鉴权、权限、模型不存在与无错误标识的 4xx 仍不重试、直接失败。承诺图路径同样按此处理：批次用尽返回 `exhausted`，由 LE 按轮重排。
+- **改词指令区分两类失败**：`provider_error` 改写时说明是「上游认为当前描述无效并要求修改后重试」，内容拒绝仍按原措辞。
+
+### 🧪 测试
+
+- `tests/test_image_generation.py` 新增 5 例：200+`invalid_request_error` 经规则表改写后重试成功（请求 2 次）、经改词模型改写后重试成功、`invalid_api_key` 不重试、改不出新描述时只请求 1 次、承诺图批次用尽返回 `exhausted` 且第二轮请求含改写后的描述。
+- `tests/test_image_failure_contract.py` 新增 `prompt_repairable` 分类矩阵。
+- `tests/test_reference_receipt_recovery.py` 新增：普通生图（非续集链）也记录并使用本次请求的预留 ID 完成参考图降级重试。
+- `tests/provider_error_repair_e2e.py` 回放 14:06 事故原文 + 生产 `leg_knee_apart` 规则：`--trace` 打印首轮原句、2 次请求、第二次含改后句、最终无失败；对照关闭映射时仅 1 次请求。
+
 ## 2.11.67 - 2027-01-02
 
 - QQ 私聊引用图片时，下载超时后重试一次。仍无法下载时提示补发原图，避免长时间无回复。

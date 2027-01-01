@@ -457,6 +457,62 @@ class EarlyRecoveryAndCronToolTests(ReceiptRecoveryTests):
                                          "use_reference": True}, "provider_error")
         self.assertFalse(failure["auto_reference_retry"])
 
+    async def test_non_chain_request_uses_its_own_reservation_for_fallback(self):
+        # 普通生图（非续集链）的请求预留记录在 _livinghello_chain_reservation 上；
+        # 降级重试必须拿到本次请求的预留 ID，不能拿空 ID 让 renew_reservation 永远判假。
+        from images import guard_image_settings as settings
+        from images.guard_image_failure import http_failure
+        self.service.prompt_text = None
+        local = self.output.read_bytes()
+        self.save_sent_receipt("req-0404", "-895395056", self.output)
+        event = self.quoted_event()
+        event.set_extra("_livinghello_chain_reservation", "req-0404")
+        calls = []
+
+        async def flaky(values, connection, prompt, reference):
+            calls.append((prompt, reference))
+            if len(calls) == 1:
+                raise http_failure(200, json.dumps({"error": {
+                    "type": "invalid_request_error", "message": "bad image"}}))
+            return (self.output, "")
+
+        self.service._request = flaky
+        seen = []
+
+        def renew(rid, **kwargs):
+            seen.append(rid)
+            return rid == "req-0404"
+
+        self.service.renew_reservation = renew
+        token = settings.IMAGE_EVENT.set(event)
+        try:
+            await self.service._request_with_retry(
+                self.service.values, self.service.connection(self.service.values),
+                "换一身黑裙子", (b"downloaded-jpeg", "image/jpeg"))
+        finally:
+            settings.IMAGE_EVENT.reset(token)
+        self.assertEqual(seen, ["req-0404"])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1][1][0], local)
+        self.assertEqual(calls[1][0], "换一身黑裙子")
+
+    async def test_generate_records_own_reservation_for_non_chain_request(self):
+        from images import guard_image_settings as settings
+        self.service.prompt_text = None
+        self.save_sent_receipt("req-0313", "-895395056", self.output)
+        event = self.quoted_event()
+        seen = []
+
+        async def request(values, connection, prompt, reference):
+            from images.guard_image_settings import IMAGE_EVENT
+            seen.append(IMAGE_EVENT.get().get_extra("_livinghello_chain_reservation"))
+            return (self.output, "")
+
+        self.service._request = request
+        result = await self.service.generate(event, PROMPT, True)
+        self.assertIn("照片已经拍好了", result)
+        self.assertTrue(seen and all(isinstance(rid, str) and rid for rid in seen))
+
     async def test_local_original_rejected_falls_back_to_text_redraw(self):
         from images import guard_image_settings as settings
         from images.guard_image_failure import http_failure

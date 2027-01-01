@@ -42,7 +42,7 @@ LivingEmotion；LE 保留承诺开关开启。关闭 LE 接入时仍会说明失
 | --- | --- |
 | `content_rejected` | 映射许可通过时沿原事项有限改词；否则等待具体调整或取消 |
 | `rate_limited` | 任务具备所需素材且仍有调度次数时，由 LE 延后五分钟 |
-| `provider_error` | 先停下核对设置，不自动换上游或重试 |
+| `provider_error` | 描述被上游判无效（`invalid_request_error`/`invalid_parameter`）时先按规则表与改词模型改词重试，用尽后交 LE 按轮重排；鉴权、权限、模型不存在与无标识 4xx 停下核对设置，不自动换上游 |
 | `result_unknown` | 核对是否生成过，禁止重复收费请求 |
 | `delivery_unknown` | 核对已有图片是否收到，禁止盲目补发 |
 | `quota_exhausted` | 说明当天数量已到上限；不占一次新请求额度 |
