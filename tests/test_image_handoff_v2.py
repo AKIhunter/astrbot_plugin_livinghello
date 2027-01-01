@@ -96,3 +96,18 @@ class ImageHandoffV2Tests(unittest.IsolatedAsyncioTestCase):
         payload = self.receipt("independent-req")
         self.assertEqual(payload["handoff_state"], "disabled")
         event.send.assert_not_awaited()
+
+    async def test_bound_promise_auto_retry_flag_uses_repairable_failure(self):
+        # 绑定已有承诺时 LH 自己决定 auto_prompt_retry：描述无效的 provider_error
+        # 与内容类同口径；鉴权类不标记。
+        cases = (("invalid_request_error", "invalid_request_error", True),
+                 ("invalid_api_key", "invalid_request_error", False),
+                 ("invalid_request_error", "", True))
+        for code, error_type, expected in cases:
+            with self.subTest(code=code, error_type=error_type):
+                event = fixtures.Event(mid=f"bound-{code}-{error_type}")
+                event.set_extra("_livinghello_requested_promise", "promise-bound")
+                failure = self.service._image_failure(
+                    event, dict(prompt="猫", use_reference=False), "provider_error",
+                    provider_code=code, error_type=error_type)
+                self.assertEqual(bool(failure.get("auto_prompt_retry")), expected)

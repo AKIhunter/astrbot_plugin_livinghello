@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.69-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.70-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -118,6 +118,8 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 <a id="release-notes"></a>
 
 ## 📜 Release notes
+
+**2.11.70** Refactor: repairable-failure rules now live once in `guard_image_failure.py` (the promise module's private copy is gone), the two duplicate rewrite-retry branches in `_request_round` are merged into one linear flow, and bound promises now mark prompt-invalid `provider_error` consistently. See the [changelog](CHANGELOG.md).
 
 **2.11.69** Treat 400/200 `content_policy_violation` as a repairable content rejection again: apply verified rewrite rules, then the revise model, up to the batch limit before LE reschedules; only 451 and explicit content-safety/policy refusals stop immediately. See the [changelog](CHANGELOG.md).
 

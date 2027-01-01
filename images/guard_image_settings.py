@@ -33,7 +33,8 @@ try:
     from ..integrations.guard_native_settings import persona_result, resolve_persona
     from .guard_image_contract import IMAGE_REPAIR_PRESENTATION_RULE, IMAGE_SUBJECT, is_character_image_request
     from .guard_image_failure import (EmptyImageError, ImageTimeoutError, describe_failure,
-                                      failure_class_of, http_failure, payload_failure, prompt_repairable,
+                                      failure_class_of, http_failure, payload_failure,
+                                      prompt_repairable, repairable_failure, PROMPT_RETRY_KINDS,
                                       upstream_detail, REASONS)
     from .guard_image_delivery import send_event_image
     from .guard_image_prompt import (MAX_PROMPT_CHARS, ImagePromptMapping, PromptReviewError,
@@ -50,7 +51,8 @@ except ImportError:
     from integrations.guard_native_settings import persona_result, resolve_persona
     from images.guard_image_contract import IMAGE_REPAIR_PRESENTATION_RULE, IMAGE_SUBJECT, is_character_image_request
     from images.guard_image_failure import (EmptyImageError, ImageTimeoutError, describe_failure,
-                                            failure_class_of, http_failure, payload_failure, prompt_repairable,
+                                            failure_class_of, http_failure, payload_failure,
+                                            prompt_repairable, repairable_failure, PROMPT_RETRY_KINDS,
                                             upstream_detail, REASONS)
     from images.guard_image_delivery import send_event_image
     from images.guard_image_prompt import (MAX_PROMPT_CHARS, ImagePromptMapping, PromptReviewError,
@@ -1948,10 +1950,10 @@ class ImageSettings:
             failure["repair_history"] = history
         if event.get_extra("_livinghello_repair_failure"):
             failure["reason_code"] = event.get_extra("_livinghello_repair_failure")
-        if kind in {"content_rejected", "prompt_too_long", "prompt_adjustment_required"} and guard.get("prompt"):
+        if kind in PROMPT_RETRY_KINDS and guard.get("prompt"):
             failure["rejected_prompts"] = list(dict.fromkeys(
                 [prompt_fingerprint(item["prompt"]) for item in failure["attempt_history"]
-                 if item.get("result") in {"content_rejected", "prompt_too_long", "prompt_adjustment_required"} and item.get("prompt")]
+                 if item.get("result") in PROMPT_RETRY_KINDS and item.get("prompt")]
                 + [prompt_fingerprint(guard["prompt"])]))
         if event.get_extra(cont.KEY) and kind in {"result_unknown", "delivery_unknown"}:
             failure["failure_class"] = kind  # LE must hold, not reschedule a possible success.
@@ -1965,8 +1967,9 @@ class ImageSettings:
         if job.get("subject") in ("livinghello", "other"):
             failure.setdefault("subject", job["subject"])
         # 绑定到已有承诺时，首次 finish_image 就结算原事项，不经过新建交接入口。
+        # 可改写重试的失败与 LE 同口径：内容类，或上游明确说描述无效的 provider_error。
         if (owned_promise and not event.get_extra("_livinghello_promise_image_owned")
-                and kind in {"content_rejected", "prompt_too_long", "prompt_adjustment_required"}
+                and repairable_failure(failure)
                 and failure["failure_class"] != "policy_rejected"
                 and not str(failure.get("reason_code") or "").startswith("prompt_text_")
                 and (not failure["use_reference"] or asset)):
@@ -2039,8 +2042,7 @@ class ImageSettings:
             self.update_receipt_handoff(failure["request_id"], "failed", **failure)
             return
         # 只有明确需要内容调整且不能自动重试时才询问；未知结果不承诺重拍。
-        asked = failure["kind"] in {
-            "content_rejected", "prompt_adjustment_required", "prompt_too_long"} and not retry
+        asked = failure["kind"] in PROMPT_RETRY_KINDS and not retry
         if failure.get("failure_class") == "policy_rejected":
             reason = "这张没通过图片服务的安全检查，没出图，我就停下了。你想改拍别的，还是这次就算了？"
         elif asked:
@@ -2900,7 +2902,11 @@ class ImageSettings:
         return merged, None
 
     async def _request_round(self, values, connection, prompt, reference):
-        """一轮请求：首次原文，之后按现有校验/改写重试（总次数 1+prompt_guard_retry_limit）。"""
+        """一轮请求：首次原文，之后按现有校验/改写重试（总次数 1+prompt_guard_retry_limit）。
+
+        失败后顺序固定：结果未定立刻停 → 改写描述后重试 → 带原图的请求走原图降级
+        → 限流/策略拒绝直接停。两条「改写后重试」分支共用同一段提交流程。
+        """
         event = IMAGE_EVENT.get()
         batch = event.get_extra("_livinghello_batch") if event else None
         attempts = self.image_attempts(values)
@@ -2931,25 +2937,28 @@ class ImageSettings:
                 # 上游可能已受理，任何本地等待超时都不能证明失败。
                 if kind in {"result_unknown", "delivery_unknown", "timeout"}:
                     raise
-                # 上游明确说描述/参数无效（如 200+invalid_request_error「请修改提示词后重试」）：
-                # 先按规则表与改词模型换一种等义写法再试；改不出新写法再走原图降级。
-                if prompt_repairable(exc) and attempt < attempts:
+                hard_reject = (getattr(exc, "failure_class", "") == "policy_rejected"
+                               or (getattr(exc, "status", 0) == 451
+                                   and reason == "content_rejected"))
+                # 承诺图（_livinghello_promise_image_owned）的改词与规则表由承诺循环负责：
+                # 内容类失败直接交回承诺层，不在内层再改一次。
+                owned_promise = bool(event and event.get_extra("_livinghello_promise_image_owned"))
+                # 内容拒绝/过长/需调整，以及上游明确说描述无效（如 200+invalid_request_error
+                # 「请修改提示词后重试」）的 provider_error：先按规则表与改词模型换一种等义写法，
+                # 改不出再走原图降级或直接停。
+                if (not hard_reject and attempt < attempts
+                        and (prompt_repairable(exc)
+                             or (not owned_promise and reason in PROMPT_RETRY_KINDS))):
                     candidate, revised = await self._review_failed_prompt(
                         event, values, connection, current, exc, attempt)
-                    already_tried = bool(event) and any(
-                        item.get("result") in {"provider_error", "content_rejected",
-                                               "prompt_too_long", "prompt_adjustment_required"}
-                        and prompt_fingerprint(item.get("prompt") or "") == prompt_fingerprint(candidate)
-                        for item in event.get_extra("_livinghello_attempt_history") or [])
-                    if revised and not already_tried:
-                        retries += 1
-                        self._record_retry(event, revised=revised, retried=retries)
-                        if event:
-                            emit(event, "image_retry", "retry", attempt=attempt + 1, reason=reason)
-                        self.plugin.logger.warning(
-                            "[LH-img] 第 %d 次请求失败（%s），按校验改写后的描述重试（%d/%d）",
-                            attempt, reason, retries, attempts - 1)
-                        await asyncio.sleep(IMAGE_RETRY_BASE_SECONDS)
+                    if revised and self._prompt_already_tried(event, candidate):
+                        if reason in PROMPT_RETRY_KINDS:
+                            self._write_prompt_guard(event, values, current)
+                        revised = False
+                    if revised:
+                        retries = await self._retry_revised(
+                            event, attempt=attempt, attempts=attempts, retries=retries,
+                            reason=reason)
                         current = candidate
                         continue
                 if reference and attempt < attempts:
@@ -2963,40 +2972,41 @@ class ImageSettings:
                         continue
                 if reason == "rate_limited":
                     raise  # 交由 LE 退避，不在本地连续命中限流。
-                if event and event.get_extra("_livinghello_promise_image_owned"):
+                if owned_promise:
                     # LH may prepare a new candidate; LE schedules an explicit rate limit.
                     raise
-                if (getattr(exc, "failure_class", "") == "policy_rejected"
-                        or (getattr(exc, "status", 0) == 451
-                            and reason == "content_rejected")):
+                if hard_reject:
                     # 451/内容安全是策略拒绝；同句重试和自动改写都可能变成
                     # 绕过审核。直接交给 LE 的“调整画面还是算了”终态。
                     self._record_retry(event, revised=False, retried=False)
                     raise
-                if reason not in {"content_rejected", "prompt_too_long", "prompt_adjustment_required"} or attempt >= attempts:
-                    raise
-                candidate, revised = await self._review_failed_prompt(
-                    event, values, connection, current, exc, attempt)
-                if revised and event and any(
-                        item.get("result") in {"content_rejected", "prompt_too_long", "prompt_adjustment_required"} and
-                        prompt_fingerprint(item["prompt"]) == prompt_fingerprint(candidate)
-                        for item in event.get_extra("_livinghello_attempt_history") or []):
-                    self._write_prompt_guard(event, values, current)
-                    raise
-                if not revised:
+                if reason in PROMPT_RETRY_KINDS:
                     # 内容拒绝且没有可用改写：同句重发只会重复收费，不再请求。
                     self._record_retry(event, revised=False, retried=False)
-                    raise
-                retries += 1
-                self._record_retry(event, revised=revised, retried=retries)
-                if event:
-                    emit(event, "image_retry", "retry", attempt=attempt + 1, reason=reason)
-                self.plugin.logger.warning(
-                    "[LH-img] 第 %d 次请求失败（%s），按%s描述重试（%d/%d）",
-                    attempt, reason, "校验改写后的" if revised else "原",
-                    retries, attempts - 1)
-                await asyncio.sleep(IMAGE_RETRY_BASE_SECONDS)
-                current = candidate
+                raise
+
+    @staticmethod
+    def _prompt_already_tried(event, candidate):
+        """这条候选描述之前是否已经作为失败尝试发过，避免同句重复收费。"""
+        if not event:
+            return False
+        fingerprint = prompt_fingerprint(candidate)
+        results = PROMPT_RETRY_KINDS | {"provider_error"}
+        return any(item.get("result") in results
+                   and prompt_fingerprint(item.get("prompt") or "") == fingerprint
+                   for item in event.get_extra("_livinghello_attempt_history") or [])
+
+    async def _retry_revised(self, event, *, attempt, attempts, retries, reason):
+        """按改写后的描述发起下一次请求，返回累计重试次数。"""
+        retries += 1
+        self._record_retry(event, revised=True, retried=retries)
+        if event:
+            emit(event, "image_retry", "retry", attempt=attempt + 1, reason=reason)
+        self.plugin.logger.warning(
+            "[LH-img] 第 %d 次请求失败（%s），按校验改写后的描述重试（%d/%d）",
+            attempt, reason, retries, attempts - 1)
+        await asyncio.sleep(IMAGE_RETRY_BASE_SECONDS)
+        return retries
 
     async def _review_failed_prompt(self, event, values, connection, prompt, exc, attempt=1):
         """首次失败后才走现有校验：复用 _prepare_guarded_prompt 与 _revise_after_reject。
@@ -3018,8 +3028,7 @@ class ImageSettings:
         if candidate != prompt.strip():
             return candidate, True
         kind = getattr(exc, "kind", None)
-        if (kind not in {"content_rejected", "prompt_too_long", "prompt_adjustment_required"}
-                and not prompt_repairable(exc)):
+        if kind not in PROMPT_RETRY_KINDS and not prompt_repairable(exc):
             return candidate, False
         try:
             policy = self.prompt_policy()

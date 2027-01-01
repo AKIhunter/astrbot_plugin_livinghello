@@ -11,6 +11,10 @@ except ImportError:
     from reply.guard_native_reply import NativeReplyError
 
 
+# 可改写后重试的内容类失败（与 LE domain/image_failure.py 同口径）；放在分类函数之前供共用。
+PROMPT_RETRY_KINDS = frozenset({"content_rejected", "prompt_too_long", "prompt_adjustment_required"})
+
+
 class ImageRequestError(NativeReplyError):
     def __init__(self, status, kind, *, code="", error_type="", failure_class=""):
         super().__init__(f"生图接口HTTP {status}", status)
@@ -70,8 +74,7 @@ def payload_failure(status, payload):
         kind, failure_class = "result_unknown", "provider_transient"
     elif status == 429 or lowered in {"rate_limit_exceeded", "rate_limited", "too_many_requests"}:
         kind = failure_class = "rate_limited"
-    elif status in (200, 201, 400, 422) and lowered in {"content_rejected", "prompt_too_long",
-                                                        "prompt_adjustment_required"}:
+    elif status in (200, 201, 400, 422) and lowered in PROMPT_RETRY_KINDS:
         kind = failure_class = lowered
     elif (400 <= status < 500 or lowered in {
             "invalid_api_key", "authentication_error", "permission_denied", "model_not_found",
@@ -91,6 +94,11 @@ def payload_failure(status, payload):
 PROMPT_REPAIRABLE_IDENTIFIERS = {"invalid_request_error", "invalid_parameter"}
 
 
+def _repairable_identifier(code, error_type):
+    identifier = str(code or "").lower() or str(error_type or "").lower()
+    return identifier in PROMPT_REPAIRABLE_IDENTIFIERS
+
+
 def prompt_repairable(exc):
     """provider_error 是否属于「描述被拒、可按校验/改写后的描述再试」。
 
@@ -98,15 +106,26 @@ def prompt_repairable(exc):
     同句重发不会变好，但换一种等义说法可能通过，交给规则表与改词模型再试。
     鉴权、权限、模型不存在等没有标识或标识不是描述类的，重试只会重复收费，直接停。
     """
-    if getattr(exc, "kind", None) != "provider_error":
+    if (getattr(exc, "kind", None) != "provider_error"
+            or str(getattr(exc, "failure_class", "") or "") != "provider_error"):
         return False
-    if str(getattr(exc, "failure_class", "") or "") != "provider_error":
+    return _repairable_identifier(getattr(exc, "code", ""), getattr(exc, "error_type", ""))
+
+
+def prompt_repairable_failure(failure):
+    """失败回执（dict）形态的同一条判定，供承诺图与交接复用。"""
+    if not isinstance(failure, dict) or failure.get("kind") != "provider_error":
         return False
-    code = str(getattr(exc, "code", "") or "").lower()
-    error_type = str(getattr(exc, "error_type", "") or "").lower()
-    if code:
-        return code in PROMPT_REPAIRABLE_IDENTIFIERS
-    return error_type in PROMPT_REPAIRABLE_IDENTIFIERS
+    if str(failure.get("failure_class") or "provider_error") != "provider_error":
+        return False
+    return _repairable_identifier(failure.get("provider_code"), failure.get("error_type"))
+
+
+def repairable_failure(failure):
+    """描述类失败（内容拒绝/过长/需调整，或描述无效的 provider_error）可改写重试。"""
+    if not isinstance(failure, dict):
+        return False
+    return failure.get("kind") in PROMPT_RETRY_KINDS or prompt_repairable_failure(failure)
 
 
 def http_failure(status, detail):

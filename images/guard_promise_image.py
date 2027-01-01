@@ -7,7 +7,7 @@ import re
 
 from astrbot.api import logger
 
-from .guard_image_failure import PROMPT_REPAIRABLE_IDENTIFIERS
+from .guard_image_failure import PROMPT_RETRY_KINDS, prompt_repairable_failure
 from .guard_image_prompt import is_prompt_refusal, prompt_fingerprint, valid_image_parameters
 from .guard_image_text import PromptTextUnavailable
 from .guard_image_contract import (
@@ -21,19 +21,7 @@ from .guard_image_contract import (
 )
 
 PROMISE_IMAGE_CONTRACT = "livinghello.promise-image.v2"
-REPAIRABLE = {"content_rejected", "prompt_too_long", "prompt_adjustment_required"}
 UNKNOWN = {"result_unknown", "delivery_unknown"}
-
-
-def _prompt_repairable_failure(failure):
-    """描述被上游判无效的 provider_error：与内容拒绝一样可改词重试并按轮重排。"""
-    if not isinstance(failure, dict) or failure.get("kind") != "provider_error":
-        return False
-    if str(failure.get("failure_class") or "provider_error") != "provider_error":
-        return False
-    ident = (str(failure.get("provider_code") or "")
-             or str(failure.get("error_type") or "")).lower()
-    return ident in PROMPT_REPAIRABLE_IDENTIFIERS
 REPAIR_INSTRUCTION = (
     "整理同一张图的提示词：优先用等义词重述画面，不得绕过审核。"
     "保持人物身份、年龄、动作、姿势、场景、构图、情绪、衣着覆盖度和风格完全不变；"
@@ -138,7 +126,7 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
         state["prompt_retry_count"] = 0
         if not state.get("verbatim_restore"):
             state.pop("repair_history", None)
-    elif state.get("kind") in REPAIRABLE:
+    elif state.get("kind") in PROMPT_RETRY_KINDS:
         # 同一任务的后续轮次（失败交接、LE 自动重排、用户调整后恢复）共用一份改词上下文：
         # 保留已试过的替换记录、被拒描述指纹与原始请求，从最后一次被拒描述继续改写；
         # 只重置本轮尝试计数，新一轮仍有完整重试预算。
@@ -245,7 +233,7 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
         return result("unavailable", reason="invalid_saved_prompt")
     original = state.get("original_prompt") or prompt
     rejected = list(state.get("rejected_prompts") or [])
-    if state.get("kind") in REPAIRABLE:
+    if state.get("kind") in PROMPT_RETRY_KINDS:
         # An immediate handoff or an older checkpoint may have only the refused text.
         rejected.append(prompt_fingerprint(prompt))
     rejected = list(dict.fromkeys(rejected))[-111:]
@@ -295,7 +283,7 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
                 return waiting()
             if state.get("failure_class") == "policy_rejected":
                 return waiting()
-            if state.get("kind") in REPAIRABLE:
+            if state.get("kind") in PROMPT_RETRY_KINDS:
                 if count >= limit:
                     return exhausted()
                 # 规则表里的已验证等义替换先于改词模型：改词模型可能返回空替换，
@@ -426,10 +414,10 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
                 if failure.get("failure_class") == "policy_rejected":
                     return result("waiting", failure={**failure, "prompt": prompt,
                                                        "rejected_prompts": rejected})
-                if kind in REPAIRABLE or _prompt_repairable_failure(failure):
+                if kind in PROMPT_RETRY_KINDS or prompt_repairable_failure(failure):
                     prompt = failure.get("attempted_prompt") or failure.get("prompt") or prompt
                     rejected = list(dict.fromkeys([*rejected, prompt_fingerprint(prompt)]))[-111:]
-                    if kind not in REPAIRABLE:
+                    if kind not in PROMPT_RETRY_KINDS:
                         # 描述无效的 provider_error：本批已消耗一次描述调整机会，重取新 claim key。
                         count += 1
                     state = {**failure, "prompt": prompt, "rejected_prompts": rejected,

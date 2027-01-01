@@ -1,5 +1,18 @@
 # 更新日志
 
+## 2.11.70 - 2027-01-02
+
+### ♻️ 优化
+
+- **可改写失败的判定只留一份**：`guard_image_failure.py` 新增 `PROMPT_RETRY_KINDS`、`prompt_repairable_failure(failure)`（失败回执形态）与 `repairable_failure(failure)`，`guard_promise_image.py` 原来私有的 `REPAIRABLE` 集合与 `_prompt_repairable_failure` 删除，改调共享函数；`guard_image_settings.py` 里的多处硬编码类型集合（失败回执、承诺绑定标记等）一并换用。
+- **`_request_round` 两条重复的「改写后重试」分支合并**：`provider_error`（描述无效）与内容拒绝/过长/需调整共用一套流程（去重指纹、记录重试、发事件、退避、换描述），差异只在「承诺图内容失败交回承诺循环」；提取 `_prompt_already_tried` 与 `_retry_revised`，逻辑顺序改为线性：结果未定停 → 改写重试 → 原图降级 → 限流/策略/承诺交回。
+- **补一处口径遗漏**：绑定已有承诺时 LH 本地计算 `auto_prompt_retry` 原先只覆盖内容类失败，漏了描述无效的 `provider_error`；现用 `repairable_failure` 与 LE 同口径。
+
+### 🧪 测试
+
+- `tests/test_image_handoff_v2.py` 新增 `test_bound_promise_auto_retry_flag_uses_repairable_failure`：`invalid_request_error` 标记自动重试、`invalid_api_key` 不标记、仅 `error_type` 也识别。
+- 生图相关 9 个测试文件 **224 passed / 173 subtests**；`provider_error_repair_e2e.py --trace` 与 `promise_followup_verbatim_e2e.py --trace` 均通过。
+
 ## 2.11.69 - 2027-01-02
 
 ### 🐛 修复

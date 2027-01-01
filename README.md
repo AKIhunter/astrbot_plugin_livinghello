@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.69-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.70-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -134,6 +134,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.70** 重构：可改写失败判定收拢到 `guard_image_failure.py` 一份（承诺图删除私有副本），`_request_round` 两条重复的改写重试分支合并为一条线性流程，并补齐绑定承诺时描述无效 `provider_error` 的自动重试标记。详见[更新日志](CHANGELOG.md)。
 
 **2.11.69** 400 `content_policy_violation` 恢复为可改写的内容拒绝：先按已验证规则替换、再交改词模型重写，重试用尽后由 LE 按轮续排；只有 451 与明确内容安全/策略拒绝仍立即停止。详见[更新日志](CHANGELOG.md)。
 
