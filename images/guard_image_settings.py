@@ -2557,6 +2557,7 @@ class ImageSettings:
                 "promise_id": event.get_extra("_livinghello_requested_promise"),
                 "original_prompt": event.get_extra("_livinghello_image_original_prompt") or prompt.strip(),
                 "effective_prompt": effective["prompt"],
+                "user_request": str(effective.get("request_text") or "")[:300],
                 "prompt_scope": effective["scope"],
                 "uses_character_card": effective["uses_character_card"],
                 "feedback_model": model_scope,

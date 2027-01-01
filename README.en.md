@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.74-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.75-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -119,9 +119,9 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 
 ## 📜 Release notes
 
-**2.11.74** When a message comes with a directly attached image, a mislabeled `quoted` source no longer blocks using that single image; multiple images still ask for a number. See the [changelog](CHANGELOG.md).
+**2.11.75** The post-image line now asks the recipient how the photo turned out (with recent dialogue, their request and the image summary in context) instead of having the model comment on it; the old default prompt migrates automatically. See the [changelog](CHANGELOG.md).
 
-**2.11.73** Scheduled-image receipts now prefer the reply the main model wrote for that turn instead of a fixed line; post-image review includes the character card so features like the dragon tail are not mistaken for unrelated things. See the [changelog](CHANGELOG.md).
+**2.11.74** When a message comes with a directly attached image, a mislabeled `quoted` source no longer blocks using that single image; multiple images still ask for a number. See the [changelog](CHANGELOG.md).
 
 **2.11.70** Refactor: repairable-failure rules now live once in `guard_image_failure.py` (the promise module's private copy is gone), the two duplicate rewrite-retry branches in `_request_round` are merged into one linear flow, and bound promises now mark prompt-invalid `provider_error` consistently. See the [changelog](CHANGELOG.md).
 
