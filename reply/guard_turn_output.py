@@ -252,12 +252,18 @@ def strip_tool_text(response):
 
 
 def detach_tool_replies(response, offered):
-    """Remove presentation args before the host executes, traces or stores the call."""
+    """Remove presentation args before the host executes, traces or stores the call.
+
+    Returns ``(response, draft, tool_reply)``: the cleaned response, the immediate
+    generation draft (plain image tool only), and the first valid reply text the
+    model wrote for a tool call (kept for soft receipts such as resumed followups).
+    """
     if response is None or response.role != "assistant" or response.is_chunk:
-        return response, None
+        return response, None, None
     names, ids, calls = response.tools_call_name, response.tools_call_ids, response.tools_call_args
     args = list(calls)
     draft = None
+    tool_reply = None
     for index, (name, values) in enumerate(zip(names, calls)):
         if (name not in TOOL_REPLIES or not isinstance(values, dict)
                 or not {"reply", "immediate"}.intersection(values)):
@@ -265,6 +271,8 @@ def detach_tool_replies(response, offered):
         business = values.copy()
         immediate = business.pop("immediate", None)
         text = reply_text(business.pop("reply", None), business.get("prompt"))
+        if text and tool_reply is None:
+            tool_reply = text
         args[index] = business
         if (name in offered and (immediate is True or ("immediate" not in values and text))
                 and not business.keys() - TOOL_BUSINESS_KEYS
@@ -276,7 +284,7 @@ def detach_tool_replies(response, offered):
     if args != calls:
         response = copy(response)
         response.tools_call_args = args
-    return response, draft
+    return response, draft, tool_reply
 
 
 class ImageTurnReply:
@@ -427,7 +435,7 @@ class TurnOutput:
             and callable(getattr(runner, "_await_or_stop", None))
             and callable(getattr(runner, "_sanitize_contexts_for_provider", None))
         )
-        step, draft = 0, None
+        step, draft, tool_reply = 0, None, None
         remaining = REPAIR_ATTEMPTS
         provider = model = None
         first_messages = ()
@@ -483,9 +491,14 @@ class TurnOutput:
             return None
 
         async def wrapped():
-            nonlocal step, draft, provider, model, first_messages
+            nonlocal step, draft, tool_reply, provider, model, first_messages
             step += 1
             if step > 1 and (receipt := image_receipt_text(event)):
+                # 已排期类回执可被模型自己的承接语覆盖：本轮写了自然回复就用它，
+                # 没写才退回固定回执，避免系统口吻顶掉符合人设的话。
+                if event.get_extra("_livinghello_image_receipt_soft"):
+                    receipt = (draft.text if draft is not None and draft.text
+                               else tool_reply or receipt)
                 emit(event, "turn_output", "success", reason="image_tool_receipt", calls=0)
                 yield LLMResponse(role="assistant", completion_text=receipt)
                 return
@@ -531,9 +544,10 @@ class TurnOutput:
                             offered = ()  # Some output has already left the model step.
                             yield response
                             continue
-                        response, choice = detach_tool_replies(response, offered)
+                        response, choice, reply_text_value = detach_tool_replies(response, offered)
                         if step == 1:
                             draft = choice
+                            tool_reply = reply_text_value
                         output = strip_tool_text(response)
                         if output is not response:
                             emit(event, "turn_output", "success", reason="tool_step_text_omitted")

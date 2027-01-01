@@ -217,7 +217,10 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
                 reference_asset=asset or None, followup_action=kwargs.get("followup_action"))
             # 门面超时也可能已经落库，禁止在同一轮重新领取或改走独立生图。
             if receipt and receipt.get("status") == "resumed":
-                node.set_extra("_livinghello_image_receipt_text", "已经重新排好了，等有了结果我再告诉你。")
+                # 已排期：模型本轮自己写的承接语（draft.reply）优先；只有没写时才用回退句，
+                # 不再用系统口吻的固定回执顶掉主模型的自然回复。
+                node.set_extra("_livinghello_image_receipt_soft", True)
+                node.set_extra("_livinghello_image_receipt_text", "好，我这就去拍，等下发你。")
                 return "已恢复原待办，已排期但尚未出图，不要重复生图或新建承诺。"
             detail = (receipt or {}).get("detail") or (receipt or {}).get("reason")
             public = {

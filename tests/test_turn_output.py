@@ -269,13 +269,17 @@ class TurnOutputReplay(unittest.IsolatedAsyncioTestCase):
         return model
 
     async def test_followup_receipt_owns_bubble_before_next_model_step(self):
-        for mid, data, expected in [
-            ("a", {"status": "resumed"}, "已经重新排好了"),
-            ("b", {"status": "rejected", "reason": "status_only"}, "这次没有重新拍"),
-            ("c", {"status": "rejected", "reason": "result_unknown"}, "上次的结果还没确认"),
+        for mid, data, expected, reply in [
+            ("a", {"status": "resumed"}, "好，我这就去拍，等下发你。", None),
+            ("d", {"status": "resumed"}, "行，我这就换一身给你拍。", "行，我这就换一身给你拍。"),
+            ("b", {"status": "rejected", "reason": "status_only"}, "这次没有重新拍", None),
+            ("c", {"status": "rejected", "reason": "result_unknown"}, "上次的结果还没确认", None),
         ]:
-            tool = self.draft(args=dict(followup_id="pause", prompt="", immediate=True,
-                                        material_choice="resume", subject="livinghello"))
+            args = dict(followup_id="pause", prompt="", immediate=True,
+                        material_choice="resume", subject="livinghello")
+            if reply is not None:
+                args["reply"] = reply
+            tool = self.draft(args=args)
             with patch("integrations.guard_livingemotion.image_followup", AsyncMock(return_value=data)) as resume:
                 trace = await self.replay(text="你再试试看", draft=tool, mid=mid)
             resume.assert_awaited_once()
