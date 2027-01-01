@@ -8,6 +8,7 @@ from pydantic.dataclasses import dataclass
 from astrbot.core.agent.tool import FunctionTool
 from astrbot.core.astr_agent_context import AstrAgentContext
 from .guard_image_contract import IMAGE_SUBJECT, IMAGE_SUBJECTS
+from .reference_choice import RECOVERED
 
 try:
     from ..reply.guard_prompt_injection import IMAGE_DESCRIPTION
@@ -79,6 +80,20 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
         return reason
 
     async def call(self, context, **kwargs):
+        result = await self._call(context, **kwargs)
+        # 每次调用都留下有效入参与返回值。2027-01-01 13:54 两次调用被入口挡回，
+        # 既没有日志也没有轨迹，无法判断主模型到底传了什么。
+        try:
+            self.service.plugin.logger.warning(
+                "[LH-img] 工具调用 args=%s -> %s",
+                json.dumps({k: v for k, v in kwargs.items() if k != "prompt"},
+                           ensure_ascii=False, default=str)[:300],
+                str(result)[:240])
+        except Exception:
+            pass
+        return result
+
+    async def _call(self, context, **kwargs):
         node = context
         for _ in range(5):
             if callable(getattr(node, "get_sender_id", None)):
@@ -105,6 +120,15 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
                 kwargs["material_choice"] = "existing"
             else:
                 return self._reject(node, "素材选择与反馈或待办操作冲突；未执行，请按本次意图选择一种操作。", kwargs)
+        if (not special and node.get_extra(RECOVERED) is not None
+                and kwargs.get("material_choice") not in ("new", "ask", "cancel", "resume")):
+            # 引用图已经找回：素材参数统一按“使用这张引用图”执行。
+            # 主模型对 choose/previous/缺省的选词差异、顺手填的来源或序号，都不该把改图挡回。
+            kwargs["material_choice"] = "choose"
+            kwargs["use_reference"] = True
+            kwargs.pop("material_source", None)
+            kwargs.pop("material_number", None)
+            kwargs.pop("require_previous_image", None)
         if (not special and not node.get_extra("_livinghello_image_job")
                 and not node.get_extra("_livinghello_pending_image")):
             if reason := self.service.material_choices.resolve(node, kwargs):
@@ -176,6 +200,9 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
             return result
         if subject == "previous":
             subject = self.service.previous_image_subject(node)
+            if subject is None and node.get_extra(RECOVERED) is not None:
+                # 引用的就是那张图：是本插件发过的成图则主体仍是 LH 出镜，否则是其他主体。
+                subject = "livinghello" if self.service.receipt_path(node) else "other"
             if subject is None:
                 return self._reject(node, "没能确认上一张的主体，本次未生图。若用户是在让你自己出镜（你/宝贝/你穿什么），请改用 subject=livinghello 重新调用一次；其他情况自然确认要画谁，不要承诺。", kwargs)
         if cached and cached.get("subject") != subject:

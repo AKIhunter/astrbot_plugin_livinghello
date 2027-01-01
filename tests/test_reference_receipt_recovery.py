@@ -234,6 +234,34 @@ class EarlyRecoveryAndCronToolTests(ReceiptRecoveryTests):
         self.assertEqual(candidates(event)[0].message, "-100200300")
         self.assertEqual(candidates(event)[0].image.url, self.output.as_uri())
 
+    async def test_recovered_quote_normalises_model_material_args(self):
+        # 主模型按“改上次成图”选 previous、带来源与序号：引用图已找回时统一按使用引用图执行。
+        from images.guard_image_tool import GenerateImageTool
+        self.save_sent_receipt("req-0240", "-100200300", self.output)
+        event = self.nested_event()
+        event.set_extra("_livinghello_fragment_sources", (event,))
+        self.plugin._livinghello_detached_enabled = False
+        self.service.ensure_tool = lambda: object()
+        self.service.values.update(provider_id="native-image", daily_limit=5)
+        self.service.attach_receipts(event, self.request())
+        self.service.material_choices = Choices()
+        self.plugin._stale_reason = lambda e, k: ""
+        tool = GenerateImageTool(service=self.service)
+        captured = {}
+
+        async def fake_generate(node, prompt, use_reference=False, **_):
+            captured["use_reference"] = use_reference
+            captured["selected"] = node.get_extra(SELECTED) is not None
+            return "照片已经拍好了"
+
+        self.service.generate = fake_generate
+        with self.assertLogs("livinghello-image-offline", level="WARNING") as captured_logs:
+            reply = await tool.call(event, prompt=PROMPT, subject="previous", material_choice="previous",
+                                    material_source="direct", material_number=3)
+        self.assertTrue(captured["use_reference"], reply)
+        self.assertTrue(captured["selected"], reply)
+        self.assertTrue(any("工具调用 args=" in line for line in captured_logs.output))
+
     def test_nested_quote_without_any_source_stays_unresolved(self):
         from images.reference_choice import RECOVERED, candidates
         event = self.nested_event(inner="-9999")

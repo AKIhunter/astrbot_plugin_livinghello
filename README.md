@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.56-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.57-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -134,6 +134,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.57** 引用照片已找回时，主模型调用拍照工具的素材参数统一按「使用这张引用图」执行，不再因选词差异被入口挡回；每次工具调用都记录入参与返回值。详见[更新日志](CHANGELOG.md)。
 
 **2.11.56** 引用套引用时（对方引用的消息本身又是引用），把看图模块按消息编号回查到的引用链图片同时交给参考图流程，改图时能读到内层照片；按引用消息编号找回已发成图时同时匹配内层引用。详见[更新日志](CHANGELOG.md)。
 
