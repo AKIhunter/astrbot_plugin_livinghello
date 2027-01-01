@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock, patch
 from astrbot.api.message_components import At, Image, Plain, Reply
 from astrbot.core.platform.message_type import MessageType
 from reply.guard_reply_delivery import OWNER_KEY, ReplyDelivery
-from reply.guard_native_reply import REMOVED_FIELDS
+from reply.guard_native_reply import REMOVED_FIELDS, managed_regex
+from main import BOT_LINE_PREFIX
 from console.guard_webui import EDITABLE, _coerce, _load_schema_subset
 from test_gate import GateEvent, gate_config, plugin
 
@@ -36,6 +37,9 @@ class Event(GateEvent):
         self.ready, self.stream_called, self.is_at_or_wake_command = asyncio.Event(), False, True
     def get_message_type(self):
         return MessageType.GROUP_MESSAGE if self._group else MessageType.FRIEND_MESSAGE
+    def get_platform_name(self):
+        return "local-test"
+
     def get_result(self):
         return self.result
     def get_sender_id(self):
@@ -313,6 +317,60 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.event.sent), 1)
         self.assertEqual("".join(c.text for r in self.event.sent for c in r.chain if isinstance(c, Plain)), TEXT)
 
+    def enable_stream_segments(self):
+        self.guard.context.get_config = lambda _: {"platform_settings": {"segmented_reply": {
+            "split_mode": "regex", "enable": True, "regex": managed_regex(),
+        }}}
+    async def test_stream_history_updates_one_row_as_packets_succeed(self):
+        self.enable_stream_segments()
+        first, second = "先发出第一条。", "第二条也已送达。"
+        self.guard.config.update(expression_takeover_enabled=True, expression_punct_cleanup=False)
+        await self.guard.prepare_reply_delivery(self.event)
+        seen = []
+
+        async def inspect_history():
+            seen.append(self.guard._fresh_bot_line("1001"))
+
+        self.event.after_send = inspect_history
+
+        async def stream():
+            yield Chain([Plain(first + "\n" + second)])
+
+        await self.event.send_streaming(stream(), True)
+        self.assertEqual(seen, ["", first])
+        self.assertEqual([packet.chain[0].text for packet in self.event.sent], [first, second])
+        self.assertEqual(self.guard._fresh_bot_line("1001"), first + second)
+        self.assertEqual(self.guard._fresh_bot_line("1002"), "")
+        self.assertEqual(self.guard._recent_context("1002", 8), [])
+        await self.guard.track_sent_message(self.event)
+        await self.guard.track_sent_message(self.event)
+        self.assertEqual([line for _, line in self.guard.recent_messages["1001"]],
+                         [BOT_LINE_PREFIX + first + second])
+
+    async def test_stream_history_keeps_only_acknowledged_prefix(self):
+        self.enable_stream_segments()
+        self.guard.config.update(expression_takeover_enabled=True, expression_punct_cleanup=False)
+        first, second = "已送达第一条。", "这一条发送失败。"
+        for receipt in (False, {"status": "failed"}, OSError("send failed")):
+            with self.subTest(receipt=receipt):
+                event = Event(group=f"group-{receipt!r}")
+                send = AsyncMock(side_effect=[None, receipt])
+                event.send = send
+                await self.guard.prepare_reply_delivery(event)
+
+                async def stream():
+                    yield Chain([Plain(first + "\n" + second)])
+
+                if isinstance(receipt, Exception):
+                    with self.assertRaises(OSError):
+                        await event.send_streaming(stream(), True)
+                else:
+                    await event.send_streaming(stream(), True)
+                self.assertEqual(send.await_count, 2)
+                self.assertEqual(self.guard._fresh_bot_line(event._group), first)
+                self.assertEqual([line for _, line in self.guard.recent_messages[event._group]],
+                                 [BOT_LINE_PREFIX + first])
+
     async def test_streaming_tool_step_text_is_removed(self):
         await self.arm(expression_punct_cleanup=False)
         self.event.set_extra("_livinghello_tool_step_texts", ["工具前正文。"])
@@ -333,6 +391,8 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
             yield Chain([Plain("后半句")])
         await self.event.send_streaming(stream(), True)
         self.assertFalse(self.event.sent)
+        self.assertEqual(self.guard._fresh_bot_line("1001"), "")
+        self.assertEqual(self.guard._recent_context("1001", 8), [])
 
     async def test_capacity_retains_active_recall_reference(self):
         self.guard.config["reply_recall_group"] = True
