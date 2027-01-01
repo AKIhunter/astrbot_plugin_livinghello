@@ -5,7 +5,7 @@
 ![LivingHello pixel robot and message decisions](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.61-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.62-3a8060)](CHANGELOG.md)
 
 [简体中文](README.md) · **English**
 
@@ -119,7 +119,13 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 
 ## 📜 Release notes
 
-**2.11.61** When the user only asks about progress (e.g. “where is the photo?”), the main model just passes `followup_id` with `prompt` left empty; the plugin restores the original picture once instead of asking the user to describe or change it again. See the [changelog](CHANGELOG.md).\n\n**2.11.60** When an image request with a reference is rejected as invalid, LH now retries on its own: first swapping a downloaded reference for the local original, then dropping the reference and redrawing from the original description; failures carry the fallback count to LE. See the [changelog](CHANGELOG.md).\n\n**2.11.59** Sent-image receipts now anchor photos: quoting a photo the bot sent reuses the scene description saved with it instead of calling vision again. When the upstream does not support image edits, LH first merges the original description (receipt, then any vision result from this turn, then one fresh vision call) into the prompt before redrawing with text only, and says so honestly. See the [changelog](CHANGELOG.md).
+**2.11.62** Keep image attempts and reference context across retries. Match a single relevant photo within ten minutes, reuse its description for fallback and honor the configured request timeout.
+
+**2.11.61** When the user only asks about progress (e.g. “where is the photo?”), the main model just passes `followup_id` with `prompt` left empty; the plugin restores the original picture once instead of asking the user to describe or change it again. See the [changelog](CHANGELOG.md).
+
+**2.11.60** When an image request with a reference is rejected as invalid, LH now retries on its own: first swapping a downloaded reference for the local original, then dropping the reference and redrawing from the original description; failures carry the fallback count to LE. See the [changelog](CHANGELOG.md).
+
+**2.11.59** Sent-image receipts now anchor photos: quoting a photo the bot sent reuses the scene description saved with it instead of calling vision again. When the upstream does not support image edits, LH first merges the original description (receipt, then any vision result from this turn, then one fresh vision call) into the prompt before redrawing with text only, and says so honestly. See the [changelog](CHANGELOG.md).
 
 **2.11.58** When editing a photo the bot itself sent, LH now uses the local original instead of the platform-hosted copy downloaded from its URL, which the upstream rejected with `invalid_request_error`; upstream error messages are now logged (addresses stripped). See the [changelog](CHANGELOG.md).
 
@@ -131,7 +137,9 @@ Developer: [AKIhunter](https://github.com/AKIhunter). Feedback QQ group: 9913506
 
 **2.11.54** recovers the reference image from the sent-image receipt when the host cannot localize a quoted image (only the QQ file name survives): it matches the quoted message id against `image_receipts.platform_message_id` and uses the local generated file, so reference requests no longer fail immediately. Missing references now record an explicit `reference_missing` failure instead of `result_unknown`, the preflight resolves and stores the reference before binding a promise, and a resumed quote keeps the full fresh scene description. See the [changelog](CHANGELOG.md).
 
-**2.11.53** lets a failed receipt resume when its scope hash changed across restarts (same `promise_id` and `failed` status), instead of returning to waiting immediately. See the [changelog](CHANGELOG.md).\n\n**2.11.50** includes the current prompt hash and history length in the promise rewrite cache key so a re-run of the same round never reuses proposals made for an older prompt. See the [changelog](CHANGELOG.md).
+**2.11.53** lets a failed receipt resume when its scope hash changed across restarts (same `promise_id` and `failed` status), instead of returning to waiting immediately. See the [changelog](CHANGELOG.md).
+
+**2.11.50** includes the current prompt hash and history length in the promise rewrite cache key so a re-run of the same round never reuses proposals made for an older prompt. See the [changelog](CHANGELOG.md).
 
 **2.11.49** stops discarding long rewrite proposals: the substitution cap rises from 8 to 32, and scene checks now drop only the pairs that change protected scene points while keeping the remaining equivalent pairs; rewrite instructions ask to touch only filter-triggering words. See the [changelog](CHANGELOG.md).
 

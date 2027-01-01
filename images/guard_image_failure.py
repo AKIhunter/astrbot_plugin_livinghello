@@ -17,11 +17,11 @@ class ImageRequestError(NativeReplyError):
         self.kind = kind
         self.code = code
         self.error_type = error_type
-        self.failure_class = failure_class or kind
+        self.failure_class = "policy_rejected" if status == 451 else failure_class or kind
 
 
 class EmptyImageError(NativeReplyError):
-    """上游返回成功却没有可用图片：属于首次失败，可按校验后的描述再试一次。"""
+    """上游返回成功却没有可用图片：执行结果未知，不得盲目重发。"""
 
 
 class ImageTimeoutError(NativeReplyError):
@@ -57,24 +57,17 @@ def payload_failure(status, payload):
     code = _error_identifier(error.get("code"))
     error_type = _error_identifier(error.get("type"))
     lowered = code.lower()
-    if status == 451 or lowered in {"content_safety", "content_filter"}:
-        # 451/内容安全是明确的策略拒绝。不能靠自动改写绕过审核，
-        # 交给更高层走“调整画面还是算了”的终态，不再同句重试。
-        kind = "content_rejected"
-        failure_class = "policy_rejected"
-    elif lowered == "content_policy_violation":
-        # 402/400 的 content_policy_violation 仍按原有可改词重试处理；
-        # 只有 451 或明确 content_safety 才升级为不可自动改写的策略拒绝。
-        kind = "content_rejected"
-        failure_class = "content_rejected"
-    elif status == 429 or lowered in {"rate_limit_exceeded", "rate_limited", "too_many_requests"}:
-        kind = "rate_limited"
-        failure_class = "rate_limited"
+    policy_codes = {"content_safety", "content_filter", "content_policy_violation", "policy_rejected"}
+    if status == 451 or lowered in policy_codes or error_type.lower() in policy_codes:
+        kind, failure_class = "content_rejected", "policy_rejected"
     elif status >= 500:
-        # 5xx 可能已执行，仍按 result_unknown 处理；但分类上属于可重试的
-        # 上游瞬时故障，供 LE 在确认未发送时退避重试。
-        kind = "result_unknown"
-        failure_class = "provider_transient"
+        # 即使响应正文混有可重试错误码，5xx 也不能确认是否已出图。
+        kind, failure_class = "result_unknown", "provider_transient"
+    elif status == 429 or lowered in {"rate_limit_exceeded", "rate_limited", "too_many_requests"}:
+        kind = failure_class = "rate_limited"
+    elif status in (200, 201, 400, 422) and lowered in {"content_rejected", "prompt_too_long",
+                                                        "prompt_adjustment_required"}:
+        kind = failure_class = lowered
     elif (400 <= status < 500 or lowered in {
             "invalid_api_key", "authentication_error", "permission_denied", "model_not_found",
             "invalid_request_error", "invalid_parameter", "unsupported_model",
@@ -128,7 +121,7 @@ def failure_class_of(exc, kind, *, requested):
     if explicit:
         return explicit
     if isinstance(exc, asyncio.TimeoutError):
-        return "provider_transient" if requested else "provider_error"
+        return "result_unknown" if requested else "provider_error"
     return {
         "content_rejected": "content_rejected",
         "rate_limited": "rate_limited",

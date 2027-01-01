@@ -88,7 +88,10 @@ class ContinuationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(s._request.await_count, expected)
                 self.assertEqual(s.used(), 0)
                 if expected == 2:
-                    self.assertEqual(s._request.await_args.args[2:], (B, None))
+                    text, reference = s._request.await_args.args[2:]
+                    self.assertIsNone(reference)
+                    self.assertIn(A, text)
+                    self.assertTrue(text.endswith(B))
                     p = e.get_extra('_livinghello_pending_image')
                     await s.finish_image(e, p, 'sent', confirmed=True)
                     self.assertEqual(s.used(), 1)

@@ -79,6 +79,20 @@ class FailureClassificationTests(unittest.TestCase):
 class ImageFailureFlowTests(unittest.IsolatedAsyncioTestCase):
     setUp = fixtures.ImageGenerationTests.setUp
 
+    async def test_policy_error_never_invokes_repair_or_second_image_request(self):
+        for index, (status, error) in enumerate(((400, {"code": "content_policy_violation"}),
+                                                 (200, {"type": "content_filter"}),
+                                                 (451, {}))):
+            event = fixtures.Event(mid=f"policy-{index}")
+            self.service._request.reset_mock()
+            self.service._request.side_effect = payload_failure(status, {"error": error})
+            self.service.prompt_text.complete = AsyncMock()
+            with patch.object(self.service.direction, "select", return_value=("test", [], [])):
+                await self.service.generate(event, "蓝色窗帘", _execute=True)
+            self.assertEqual(event.get_extra("_livinghello_image_failure")["failure_class"], "policy_rejected")
+            self.service._request.assert_awaited_once()
+            self.service.prompt_text.complete.assert_not_awaited()
+
     async def test_deferred_content_rejection_returns_structure_without_sending(self):
         self.plugin._livinghello_detached_enabled = True
         self.plugin.get_deferred_image_contract = lambda: Main.get_deferred_image_contract(self.plugin)
@@ -93,17 +107,16 @@ class ImageFailureFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service._request.await_count, 1)
         event.send.assert_not_awaited()
 
-    async def test_deferred_timeout_is_explicit_timeout(self):
+    async def test_deferred_timeout_is_unknown(self):
         self.plugin.get_deferred_image_contract = lambda: Main.get_deferred_image_contract(self.plugin)
         self.service._request.side_effect = asyncio.TimeoutError()
         result = await Main.generate_deferred_image(self.plugin, fixtures.Event(), "猫")
-        self.assertEqual(result["status"], "failed")
-        self.assertEqual(result["failure"]["kind"], "timeout")
-        self.assertEqual(result["failure"]["failure_class"], "timeout")
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(result["failure"]["kind"], "result_unknown")
+        self.assertEqual(result["failure"]["failure_class"], "result_unknown")
+        self.assertEqual(result["failure"]["exception_type"], "TimeoutError")
         self.assertTrue(result["failure"]["requested"])
-        self.assertEqual(result["failure"]["exception_type"], "ImageTimeoutError")
-        # 配置的 2 次重试全部用满后返回明确 timeout，而不是 result_unknown。
-        self.assertEqual(self.service._request.await_count, 3)
+        self.service._request.assert_awaited_once()
 
     async def test_synchronous_failure_notice_only_hands_off_once(self):
         event = fixtures.Event()
@@ -127,8 +140,7 @@ class ImageFailureFlowTests(unittest.IsolatedAsyncioTestCase):
             await self.service._run_image_job(event, job)
             await self.service._notify_image_failure(
                 event, job, event.get_extra("_livinghello_image_failure"))
-        # 502 属于可重试失败：首次 + 配置的 2 次重试，共三次请求；交接成功后 LH 不再发说明。
-        self.assertEqual(self.service._request.await_count, 3)
+        self.service._request.assert_awaited_once()
         event.send.assert_not_awaited()
         handoff.assert_awaited_once()
         self.assertEqual(job["status"], "unknown")

@@ -26,17 +26,11 @@ REPAIR_INSTRUCTION = (
     "整理同一张图的提示词：优先用等义词重述画面，不得绕过审核。"
     "保持人物身份、年龄、动作、姿势、场景、构图、情绪、衣着覆盖度和风格完全不变；"
     "不要改写人物外貌、发型、服饰等设定。"
-    "实测可过替换（只换措辞，保留同样的性感程度与覆盖度）："
-    "情趣内衣/情趣衣服/情趣睡衣/情趣装→黑色蕾丝吊带睡裙（可保留低胸贴合、收腰贴身，不写薄纱/欧根纱/透视/裙摆很短/短裙/胸前大片露出）；"
-    "薄纱/细带薄纱/欧根纱→蕾丝；胸前大片露出/大片露出→低胸贴合；裙摆很短→裙身贴身；"
-    "咬着下唇/咬下唇/吐舌头/吐舌尖/舔唇/撩裙摆→半眯着眼，眼神勾人地看着镜头，嘴唇微张，嘴角带着挑逗的笑；"
-    "冒着气/冒热气→上方飘着白色的热气，周围水汽朦胧；脚趾分开→脚趾自然并拢；"
-    "丝袜补全「整只脚被连续的一层丝袜包住，脚趾裹在同一层丝袜里」；"
-    "丝袜颜色以用户明确指定为准（用户说黑丝就保留黑色连裤丝袜，不得改白），"
-    "只有描述里明确出现湿/水珠/水汽/热气/白雾且用户未指定颜色时，才写成白色连裤丝袜。"
+    "根据失败原因消除歧义、冗余和表达冲突。描述过长时优先精简重复词句。"
+    "明确策略拒绝时停止，返回空 substitutions。"
     + IMAGE_REPAIR_PRESENTATION_RULE +
     "不得增删或弱化用户明确要求的画面要素；如果找不到合适替换，返回空列表。"
-    "只改可能触发过滤的词，其余文字尽量保持原样，不要做无意义的同义改写。"
+    "只做有依据的局部调整，其余文字尽量保持原样。"
     "这是同一张图的连续重试：previous_proposals 是之前已试过但未通过的替换及原因，"
     "不要重复这些无效替换，保持其余画面要点不变。"
     '只输出 JSON：{"changes_scene":false,"substitutions":[{"from":"原词","to":"等义词"}]}。'
@@ -107,47 +101,43 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
         "kind", "reason", "reason_code", "notice", "request_id", "prompt", "original_prompt",
         "attempted_prompt", "prompt_repair", "use_reference", "prompt_retry_count",
         "adjustment_round", "adjustment_asked", "rejected_prompts", "uses_character_card",
-        "repair_history", "reference_asset") if k in resume}
+        "repair_history", "reference_asset", "attempt_history", "user_request", "reference_baseline",
+        "failure_class", "handoff_version", "verbatim_restore", "verbatim_restores") if k in resume}
+    if state.get("failure_class") == "policy_rejected":
+        return result("waiting", failure=state)
+    if state.get("kind") in UNKNOWN or state.get("kind") == "timeout":
+        return result("unknown", failure=state)
     if "uses_character_card" not in state:
         state["uses_character_card"] = bool(
             resume.get("uses_character_card")
             or is_character_image_request(" ".join(
                 str(intent.get(k) or "") for k in ("description", "detail", "context"))))
     round_no = state.get("adjustment_round", 0)
+    progress = resume.get("batch_progress") or {}
+    same_batch = (isinstance(progress, dict) and progress.get("index") == intent["attempt"]
+                  and progress.get("round") == round_no)
+    used_before = progress.get("used", 0) if same_batch else 0
+    if not _number(used_before, 11):
+        return result("unavailable", reason="invalid_batch_progress")
     count = state.get("prompt_retry_count", 0)
     # 用户确认新画面后开始新一轮，改词预算必须从 0 重新计算。
     if state.get("kind") == "adjusted_request":
         count = 0
         state["prompt_retry_count"] = 0
-        state.pop("repair_history", None)
+        if not state.get("verbatim_restore"):
+            state.pop("repair_history", None)
     elif state.get("kind") in REPAIRABLE:
         # 同一任务的后续轮次（失败交接、LE 自动重排、用户调整后恢复）共用一份改词上下文：
         # 保留已试过的替换记录、被拒描述指纹与原始请求，从最后一次被拒描述继续改写；
         # 只重置本轮尝试计数，新一轮仍有完整重试预算。
-        resumable = (str(state.get("attempted_prompt") or "").strip()
-                     or state.get("rejected_prompts") or state.get("repair_history"))
-        try:
-            repair_policy = service.prompt_policy()
-            repair_enabled = bool(repair_policy.get("enabled", True)
-                                  and int(repair_policy.get("retry_limit", 0) or 0) > 0)
-        except Exception:
-            repair_enabled = False
-        if (resumable and repair_enabled
-                and not str(state.get("reason_code") or "").startswith("prompt_text_")):
-            state["prompt"] = str(state.get("attempted_prompt") or state.get("prompt") or "").strip()
-            state.pop("attempted_prompt", None)
-            state.pop("prompt_repair", None)
+        if str(state.get("reason_code") or "").startswith("prompt_text_"):
+            return result("waiting", failure=state)
+        state["prompt"] = str(state.get("attempted_prompt") or state.get("prompt") or "").strip()
+        state.pop("attempted_prompt", None)
+        state.pop("prompt_repair", None)
+        if not same_batch:
             count = 0
             state["prompt_retry_count"] = 0
-        else:
-            # 起稿/改词模型不可用（prompt_text_*）或旧回执没有可续写的描述：按新需求重新起稿。
-            for _k in ("prompt", "original_prompt", "attempted_prompt",
-                       "prompt_repair", "rejected_prompts", "repair_history"):
-                state.pop(_k, None)
-            count = 0
-            state["prompt_retry_count"] = 0
-            # 旧稿已弃用：kind 改回新一轮草稿，否则循环会把它当“待改词”而跳过生图。
-            state["kind"] = "adjusted_request"
 
     logger.warning("[LH-img] promise 恢复 kind=%s round=%s count=%s use_ref=%s prompt=%d history=%d req=%s",
                    state.get("kind"), round_no, count, bool(state.get("use_reference")),
@@ -159,9 +149,9 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
                         pid, round_no, intent["attempt"], count])
 
     async def complete_text(phase, slot, instruction, data, cache_context=()):
-        # Scheduler retries keep the same text slot; only a user-approved change starts a new round.
+        # 同一批次重启复用原调用，新一批允许基于新增历史继续调整。
         key = _digest(["promise-image-text", str(event.unified_msg_origin), str(event.get_sender_id()),
-                       pid, round_no, phase, slot, *cache_context])
+                       pid, round_no, intent["attempt"], phase, slot, *cache_context])
         return await service.prompt_text.complete(event, key, instruction, data, authorize=allowed,
                                                   read_legacy=read_legacy)
 
@@ -205,6 +195,8 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
             return result("unknown", reason="attempt_already_claimed")
         try:
             draft_data = {k: intent[k] for k in ("description", "detail", "context", "persona")}
+            draft_data.update({k: state[k] for k in ("attempt_history", "reference_baseline",
+                              "user_request", "repair_history") if state.get(k)})
             version, _, rules = service.direction.select(
                 f'{intent["description"]} {intent["detail"]}', "livinghello")
             draft_data["scene_rules"] = rules
@@ -234,10 +226,10 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
         return result("unavailable", reason="invalid_saved_prompt")
     original = state.get("original_prompt") or prompt
     rejected = list(state.get("rejected_prompts") or [])
-    if state.get("kind") == "content_rejected":
+    if state.get("kind") in REPAIRABLE:
         # An immediate handoff or an older checkpoint may have only the refused text.
         rejected.append(prompt_fingerprint(prompt))
-    rejected = list(dict.fromkeys(rejected))[-11:]
+    rejected = list(dict.fromkeys(rejected))[-111:]
     state["rejected_prompts"] = rejected
     event_id = event.message_obj.message_id
     event.set_extra("_livinghello_image_source_message_id", event_id)
@@ -245,7 +237,19 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
         "_livinghello_image_original_prompt", "_livinghello_prompt_retry_count",
         "_livinghello_image_prompt_repair", "_livinghello_promise_image_owned",
         "_livinghello_promise_rejected_prompts", "_livinghello_reference_asset",
-        "_livinghello_prompt_revise_history")}
+        "_livinghello_prompt_revise_history", "_livinghello_batch", "_livinghello_attempt_history",
+        "_livinghello_baseline", "_livinghello_chain_authorize")}
+    retry_batch = bool(intent.get("retry_batch", intent["attempt"] > 0))
+    # 限流明确说明上游没有执行，即使关闭改词，也可按 LE 退避授权重送一次。
+    batch_limit = policy.get("retry_limit", 0) + int(not retry_batch)
+    if state.get("kind") == "rate_limited":
+        batch_limit = max(1, batch_limit)
+    # 同一轮的断点恢复沿用已消耗次数。用户调整或 LE 另排一轮才获得新预算。
+    batch = {"index": intent["attempt"], "round": round_no, "used": used_before, "limit": batch_limit}
+    state["batch_progress"] = batch
+    event.set_extra("_livinghello_batch", batch)
+    event.set_extra("_livinghello_attempt_history", list(state.get("attempt_history") or []))
+    event.set_extra("_livinghello_baseline", state.get("reference_baseline", ""))
 
     def waiting():
         return result("waiting", failure={**state, "prompt": prompt, "original_prompt": original,
@@ -261,11 +265,9 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
     try:
         while await allowed():
             policy = service.prompt_policy()
-            limit = (min(policy.get("retry_limit", 0), intent["retry_budget"])
-                     if policy.get("enabled") else 0)
-            logger.warning("[LH-img] promise 轮次 kind=%s count=%s limit=%s enabled=%s budget=%s",
-                           state.get("kind"), count, limit, policy.get("enabled"),
-                           intent["retry_budget"])
+            limit = policy.get("retry_limit", 0) if policy.get("enabled") else 0
+            if batch["used"] >= batch["limit"]:
+                return exhausted()
             recipe = state.get("prompt_repair")
             if recipe and (not isinstance(recipe, dict) or count > limit
                            or recipe.get("scope") != policy.get("scope")):
@@ -281,26 +283,21 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
                 try:
                     answer = await complete_text(
                         "repair", count, REPAIR_INSTRUCTION,
-                        {"prompt": prompt, "reason": state["kind"],
+                        {"prompt": prompt, "reason": state["kind"], "original_prompt": original,
+                         "user_request": state.get("user_request", ""),
+                         "reference_image": bool(state.get("use_reference")),
+                         "reference_baseline": state.get("reference_baseline", ""),
                          "user_intent": {k: intent[k] for k in ("description", "detail", "context")},
                          "tested_pairs": service.learned_pairs() if not count else [],
-                         "previous_proposal_failed": bool(count),
-                         "previous_proposals": list(state.get("repair_history") or [])[-4:]},
-                        (hashlib.sha256(prompt.encode()).hexdigest()[:24],
-                         len(state.get("repair_history") or [])))
+                         "previous_proposal_failed": bool(state.get("repair_history")),
+                         "previous_proposals": list(state.get("repair_history") or []),
+                         "attempt_history": list(state.get("attempt_history") or [])},
+                        (_digest(prompt), len(state.get("repair_history") or [])))
                 except PromptTextUnavailable as exc:
                     if str(exc) == "prompt_text_authorization_changed" or not await allowed():
                         return result("rejected")
-                    # 改词模型空回复/失败也算消耗本轮预算；不能停在 count=0
-                    # 直接 waiting，否则 LE 会误以为还有重试额度。
-                    state.update(reason_code=str(exc))
-                    count += 1
-                    state["prompt_retry_count"] = count
-                    if count >= limit:
-                        return exhausted()
-                    if not await checkpoint("retry_ready", state):
-                        return result("unknown")
-                    continue
+                    state.update(kind="prompt_adjustment_required", reason_code=str(exc))
+                    return waiting()
                 if not await allowed():
                     return result("rejected")
                 count += 1
@@ -314,14 +311,14 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
                     proposal = None
                 repair = (service.prepare_prompt_repair(prompt, proposal, policy["scope"])
                           if isinstance(proposal, dict) else {})
-                entry = {"attempt": count,
+                entry = {"attempt": count, "batch": intent["attempt"],
                          "outcome": "applied" if repair.get("status") == "ready" else "rejected",
                          "reason": str(repair.get("notice") or repair.get("status") or
                                        ("" if isinstance(proposal, dict) else "invalid_json"))[:120]}
                 if isinstance(proposal, dict) and isinstance(proposal.get("substitutions"), list):
                     entry["substitutions"] = [dict(sub) for sub in proposal["substitutions"][:12]
                                               if isinstance(sub, dict)]
-                state["repair_history"] = (list(state.get("repair_history") or []) + [entry])[-6:]
+                state["repair_history"] = (list(state.get("repair_history") or []) + [entry])[-110:]
                 state.update(prompt=prompt, original_prompt=original, prompt_retry_count=count)
                 if repair.get("notice"):
                     state["notice"] = repair["notice"]
@@ -350,13 +347,16 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
             event.set_extra("_livinghello_promise_rejected_prompts", rejected)
             event.set_extra("_livinghello_reference_asset", str(state.get("reference_asset") or ""))
             event.set_extra("_livinghello_prompt_revise_history",
-                            list(state.get("repair_history") or [])[-6:])
+                            list(state.get("repair_history") or [])[-110:])
             event.set_extra(IMAGE_SUBJECT,
                             "livinghello" if state.get("uses_character_card") else "other")
             deferred = {"authorize": allowed}
             if restored_reference is not None:
                 deferred["reference"] = restored_reference
+            used = batch["used"]
             outcome = await plugin.generate_deferred_image(event, prompt, **deferred)
+            if batch["used"] == used:
+                batch["used"] += 1  # 兼容没有实现共享计数的执行器。
             if not isinstance(outcome, dict):
                 return result("unknown", reason="invalid_peer_receipt")
             if outcome.get("status") == "generated":
@@ -369,20 +369,30 @@ async def generate_promise_image(plugin, event, intent, *, resume, authorize,
                 return result("unknown", failure=failure, reason=outcome.get("reason"))
             if isinstance(failure, dict):
                 kind = failure.get("kind")
-                history = list(state.get("repair_history") or []) or list(
-                    failure.get("repair_history") or [])
-                failure = {**failure, "original_prompt": original,
-                           "use_reference": bool(state.get("use_reference")),
+                history = list(state.get("repair_history") or failure.get("repair_history") or [])
+                attempts = list(failure.get("attempt_history") or state.get("attempt_history") or [])
+                if not failure.get("attempt_history"):
+                    attempts.append({"batch": intent["attempt"], "attempt": batch["used"],
+                                     "prompt": failure.get("attempted_prompt") or prompt, "result": kind})
+                dropped = bool(event.get_extra("_livinghello_text_redrawn"))
+                if dropped:
+                    restored_reference = None
+                failure = {**failure, "original_prompt": original, "batch_progress": batch,
+                           "use_reference": bool(state.get("use_reference")) and not dropped,
                            "prompt_retry_count": count, "adjustment_round": round_no,
-                           "repair_history": history[-6:]}
+                           "repair_history": history[-110:], "attempt_history": attempts[-111:],
+                           "user_request": state.get("user_request") or failure.get("user_request", ""),
+                           "reference_baseline": failure.get("reference_baseline") or state.get("reference_baseline", ""),
+                           "verbatim_restores": state.get("verbatim_restores", 0),
+                           "handoff_version": 2}
                 if state.get("reference_asset"):
-                    failure["reference_asset"] = state.get("reference_asset")
+                    failure["reference_asset"] = state["reference_asset"]
                 if failure.get("failure_class") == "policy_rejected":
                     state = {**failure, "prompt": prompt, "rejected_prompts": rejected}
                     return exhausted()
                 if kind in REPAIRABLE:
                     prompt = failure.get("attempted_prompt") or failure.get("prompt") or prompt
-                    rejected = list(dict.fromkeys([*rejected, prompt_fingerprint(prompt)]))[-11:]
+                    rejected = list(dict.fromkeys([*rejected, prompt_fingerprint(prompt)]))[-111:]
                     state = {**failure, "prompt": prompt, "rejected_prompts": rejected}
                     if not await checkpoint("retry_ready", state):
                         return result("unknown")

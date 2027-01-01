@@ -18,12 +18,12 @@ class ImageIssueTests(unittest.IsolatedAsyncioTestCase):
         # 总尝试次数 = 1 + prompt_guard_retry_limit；内容拒绝无改写、
         # 鉴权/参数错误和无证据未知结果不重试。
         cases = (
-            (http_failure(400, '{"error":{"code":"content_policy_violation"}}'), 1),
-            (http_failure(429, "{}"), 6),
+            (http_failure(400, '{"error":{"code":"content_rejected"}}'), 1),
+            (http_failure(429, "{}"), 1),
             (http_failure(401, "{}"), 1),
-            (payload_failure(200, {"error": {"type": "upstream_error"}}), 6),
+            (payload_failure(200, {"error": {"type": "upstream_error"}}), 1),
             (payload_failure(200, {"error": {"message": "unknown"}}), 1),
-            (asyncio.TimeoutError(), 6),
+            (asyncio.TimeoutError(), 1),
         )
         for index, (failure, attempts) in enumerate(cases):
             with self.subTest(failure=type(failure).__name__, attempts=attempts):
@@ -40,8 +40,10 @@ class ImageIssueTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(event.get_extra("_livinghello_pending_image"))
 
     async def test_first_failure_retries_once_and_succeeds_without_new_task(self):
-        # 首次按原文请求超时；校验不改词，只按原描述再请求一次并走同一投递流程。
-        self.service._request.side_effect = [asyncio.TimeoutError(), (self.output, "cat")]
+        self.service.prompt_text.complete = AsyncMock(return_value=(
+            '{"changes_scene":false,"substitutions":[{"from":"cat","to":"kitten"}]}'))
+        self.service._request.side_effect = [
+            http_failure(400, '{"error":{"code":"content_rejected"}}'), (self.output, "kitten")]
         event = fixtures.Event()
         with patch("images.guard_image_settings.asyncio.sleep", new=AsyncMock()):
             result = await self.service.generate(event, "cat", _execute=True)
@@ -79,7 +81,7 @@ class ImageIssueTests(unittest.IsolatedAsyncioTestCase):
             "changes_scene": False,
             "substitutions": [{"from": "眼神撩", "to": "眼神柔媚"}],
         }, ensure_ascii=False))
-        rejection = http_failure(400, '{"error":{"code":"content_policy_violation"}}')
+        rejection = http_failure(400, '{"error":{"code":"content_rejected"}}')
         self.service._request.side_effect = [rejection, (self.output, "cat")]
         token = IMAGE_EVENT.set(event)
         try:
@@ -105,7 +107,7 @@ class ImageIssueTests(unittest.IsolatedAsyncioTestCase):
             "changes_scene": False,
             "substitutions": [{"from": "仰躺", "to": "侧躺"}],
         }, ensure_ascii=False))
-        rejection = http_failure(400, '{"error":{"code":"content_policy_violation"}}')
+        rejection = http_failure(400, '{"error":{"code":"content_rejected"}}')
         self.service._request.side_effect = [rejection, (self.output, "cat")]
         token = IMAGE_EVENT.set(event)
         try:

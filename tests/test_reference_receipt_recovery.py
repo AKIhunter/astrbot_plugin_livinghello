@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from astrbot.api.message_components import Image, Plain, Reply
 from images.guard_image_settings import ImageSettings
@@ -69,6 +69,7 @@ class ReceiptRecoveryTests(unittest.IsolatedAsyncioTestCase):
     def quoted_event(self, mid="m-quote", quote_id="-895395056", image_file="3881afe897249ea4c18c94d2bc88ec87.png"):
         quoted = Reply(id=quote_id, sender_id="bot", chain=[Image(file=image_file)])
         event = Event(mid=mid, components=[quoted])
+        event.set_extra("_livinghello_image_persona", "test-persona")
         event.set_extra("_livinghello_fragment_sources", (event,))
         return event
 
@@ -77,10 +78,80 @@ class ReceiptRecoveryTests(unittest.IsolatedAsyncioTestCase):
             db.execute(
                 "INSERT OR REPLACE INTO image_receipts(request_id, scope, status, payload, updated, settled) "
                 "VALUES(?,?,?,?,?,?)",
-                (request_id, "scope", "sent", json.dumps({
+                (request_id, self.service.receipt_scope(self.quoted_event()), "sent", json.dumps({
                     "request_id": request_id, "status": "sent",
                     "platform_message_id": platform_message_id,
                     "path": str(path)}, ensure_ascii=False), time.time(), 1))
+
+    def test_private_original_requires_unique_recent_image_in_same_dialogue(self):
+        def attach(mid, stamp, pieces, cid="one", sender="user-one"):
+            event = Event(mid, pieces)
+            event.message_obj.timestamp = stamp
+            event.get_sender_id = lambda: sender
+            event.set_extra("_livinghello_image_persona", "test-persona")
+            self.service.attach_receipts(event, SimpleNamespace(
+                conversation=SimpleNamespace(cid=cid), contexts=[]))
+            return event
+
+        first = Image(file="photo.png")
+        attach("image", 1000, [first])
+        for mid, stamp, cid, sender in (("late", 1601, "one", "user-one"),
+                                        ("other", 1100, "two", "user-one"),
+                                        ("sender", 1100, "one", "user-two")):
+            ev = attach(mid, stamp, [], cid, sender)
+            self.assertEqual(self.service.material_choices.recent_at_message(ev), [])
+        event = attach("request", 1600, [Plain("把窗帘改成蓝色")])
+        args = dict(material_choice="choose", prompt="蓝色窗帘")
+        self.assertIsNone(self.service.material_choices.resolve(event, args))
+        self.assertIs(event.get_extra(SELECTED).image, first)
+        attach("another", 1600, [Image(file="other.png")])
+        ambiguous = attach("multi", 1600, [])
+        self.assertTrue(self.service.material_choices.resolve(ambiguous, args))
+        self.assertIsNone(ambiguous.get_extra(SELECTED))
+
+    def test_material_after_text_resumes_only_in_window(self):
+        for elapsed in (599, 601):
+            choices = Choices()
+            text, image = Event("text"), Event("img", [Image(file="a.png")])
+            for event in (text, image):
+                event.set_extra(CID, "cid")
+            with patch("images.reference_choice.time.monotonic", return_value=100):
+                choices.unreadable(text, "换蓝色窗帘", "other")
+            args = {"material_choice": "resume"}
+            with patch("images.reference_choice.time.monotonic", return_value=100 + elapsed):
+                outcome = choices.resolve(image, args)
+            self.assertEqual(outcome is None, elapsed == 599)
+            self.assertEqual(args.get("prompt"), "换蓝色窗帘" if elapsed == 599 else None)
+
+    async def test_cached_baseline_then_tool_history_then_single_vision(self):
+        from images.guard_image_cache import ImageObservationCache
+        from images.image_history import TOOL_NAME, reference_id
+        from main import Main, POLICY_VERSION
+        cache = ImageObservationCache()
+        self.plugin.engine = SimpleNamespace(vision_label=lambda: "vision", image_cache_ttl=lambda: 300)
+        self.plugin._image_observation_cache = lambda: cache
+        self.plugin._cached_reference_summary = lambda ev, url: Main._cached_reference_summary(self.plugin, ev, url)
+        self.service.describe_reference = AsyncMock(return_value=("识别", "vision_once"))
+        url = "https://example.invalid/a.png"
+        event = Event("photo", [Image(file=url)])
+        cache.store(event.unified_msg_origin, "vision|" + POLICY_VERSION, [{"url": url}],
+                    [{"image": 1, "summary": "缓存", "needs_original": False}], "vision", 300)
+        self.assertEqual(await self.service.photo_baseline(event, None), ("缓存", "cache"))
+        event.unified_msg_origin += "-other"
+        self.assertEqual(await self.service.photo_baseline(event, None, allow_vision=False), ("", ""))
+        event.unified_msg_origin = Event.unified_msg_origin
+        other = url + "?v=2"
+        event.components = [Image(file=other)]
+        self.assertEqual(await self.service.photo_baseline(event, None, allow_vision=False), ("", ""))
+        self.service.attach_receipts(event, SimpleNamespace(conversation=SimpleNamespace(cid="one"),
+            contexts=[{"role": "tool", "content": json.dumps({
+                "kind": TOOL_NAME, "image_id": reference_id(other), "summary": "历史"})}]))
+        self.assertEqual(await self.service.photo_baseline(event, None), ("历史", "history"))
+        event.set_extra("_livinghello_history_summaries", {})
+        self.service.describe_reference.assert_not_awaited()
+        with patch.object(cache, "lookup", side_effect=OSError()):
+            self.assertEqual(await self.service.photo_baseline(event, None), ("识别", "vision_once"))
+        self.service.describe_reference.assert_awaited_once()
 
     async def test_prepare_recovers_quoted_bot_image_from_receipt(self):
         self.save_sent_receipt("req-0313", "-895395056", self.output)
@@ -384,7 +455,7 @@ class EarlyRecoveryAndCronToolTests(ReceiptRecoveryTests):
         self.assertEqual(event.get_extra("_livinghello_reference_fallbacks"), 1)
         failure = self.service._image_failure(event, {"prompt": "换一身黑裙子",
                                          "use_reference": True}, "provider_error")
-        self.assertTrue(failure["auto_reference_retry"])
+        self.assertFalse(failure["auto_reference_retry"])
 
     async def test_local_original_rejected_falls_back_to_text_redraw(self):
         from images import guard_image_settings as settings

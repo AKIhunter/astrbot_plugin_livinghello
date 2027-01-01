@@ -1,5 +1,6 @@
 """Offline model routing, migration, and request accounting."""
 import asyncio
+import gc
 import json
 from pathlib import Path
 import sys
@@ -37,10 +38,31 @@ class MultiApiRouterProvider:
         self.max_output_tokens = 120
 
 
+class PayloadTests(unittest.TestCase):
+    def test_recent_history_fits_without_mutating_original(self):
+        from images.guard_image_text import _prompt_payload
+        data = {"original_prompt": "蓝布上的猫", "attempt_history": [
+            {"attempt": i, "prompt": "窗台" * 200} for i in range(111)]}
+        before = json.dumps(data)
+        payload = _prompt_payload(data, "改写", 2500)
+        self.assertLessEqual(len(payload) + 2, 2500)
+        view = json.loads(payload)
+        self.assertEqual(view["original_prompt"], data["original_prompt"])
+        self.assertEqual(view["attempt_history"][-1], data["attempt_history"][-1])
+        self.assertGreater(view["omitted_history_entries"], 0)
+        self.assertEqual(before, json.dumps(data))
+
+    def test_oversized_target_is_not_silently_truncated(self):
+        from images.guard_image_text import _prompt_payload
+        with self.assertRaisesRegex(PromptTextUnavailable, "prompt_text_input_limit"):
+            _prompt_payload({"original_prompt": "猫" * 12000}, "", 50000)
+
+
 class ImagePromptTextTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
+        self.addCleanup(gc.collect)
         owner = "astrbot.core.provider.sources.openai_source"
         native = ModuleType(owner)
         native.ProviderOpenAIOfficial = ProviderOpenAIOfficial

@@ -163,7 +163,7 @@ class Choices:
         key = self.key(event)
         mid = str(getattr(getattr(event, "message_obj", None), "message_id", "") or "")
         if key and mid and not self.pending(event):
-            self.waiting[key] = (time.monotonic()+TTL, mid, prompt, subject, [])
+            self.waiting[key] = (time.monotonic()+RECENT_ORIGINAL_SECONDS, mid, prompt, subject, [])
 
     def resolve(self, event, args):
         mode = args.get("material_choice")
@@ -182,8 +182,10 @@ class Choices:
             return "本轮已经等待用户引用；不要换参数再次生图。"
         # 用户真的补了引用，只说“这张”时，附件比模型沿用的 previous 更可靠。
         pointing = user_words(event)
+        # 模型明确指定本次需要用户素材时也能使用唯一的近期原图。
+        needs_original = mode == "choose" or (mode is None and args.get("use_reference"))
         implicit = (private_chat(event) and not old and not candidates(event)
-                    and POINTS_BACK.search(pointing) and not BOT_IMAGE.search(pointing))
+                    and (needs_original or POINTS_BACK.search(pointing)) and not BOT_IMAGE.search(pointing))
         if implicit and mode in ("choose", "previous", "ask", None) and args.get("material_source") != "quoted":
             recent = event.get_extra(RECENT) or []
             if len(recent) == 1 and args.get("material_number") is None:
@@ -240,7 +242,7 @@ class Choices:
             prompt += "\n用户本次明确更新（冲突处以本次为准）：" + change
         if mode == "ask" or len(choices) != 1:
             if key and mid and (not old or mode != "resume"):
-                self.waiting[key] = (time.monotonic()+TTL, mid, waiting_prompt(event, prompt),
+                self.waiting[key] = (time.monotonic()+RECENT_ORIGINAL_SECONDS, mid, waiting_prompt(event, prompt),
                                      args.get("subject"), current)
             elif old:
                 self.waiting[key] = (old[0], old[1], prompt, old[3], current if has_material else old[4])

@@ -156,6 +156,37 @@ def _request(binding):
     return provider
 
 
+def _prompt_payload(data, instruction, char_limit):
+    """仅压缩调用视图，持久记录保留原文，优先保留本轮目标和最近的失败。"""
+    view = dict(data)
+    keys = ("attempt_history", "previous_proposals", "previous_attempts", "repair_history")
+    def dump():
+        return json.dumps(view, ensure_ascii=False, separators=(",", ":"))
+    def fits(value):
+        return (len(instruction) + len(value) <= char_limit
+                and len((instruction + value).encode()) + 256 <= MAX_INPUT_BYTES)
+    payload = dump()
+    if fits(payload):
+        return payload
+    for key in keys:
+        records = view.get(key)
+        if not isinstance(records, list) or not records:
+            continue
+        view[key] = [dict(item) if isinstance(item, dict) else item for item in records]
+        for item in view[key][:-1]:
+            if isinstance(item, dict) and len(str(item.get("prompt", ""))) > 100:
+                item["prompt"] = str(item["prompt"])[:96] + "…"
+    payload = dump()
+    while not fits(payload):
+        key = max(keys, key=lambda k: len(view[k]) if isinstance(view.get(k), list) else 0)
+        if not isinstance(view.get(key), list) or len(view[key]) <= 1:
+            raise PromptTextUnavailable("prompt_text_input_limit")
+        view[key].pop(0)
+        view["omitted_history_entries"] = view.get("omitted_history_entries", 0) + 1
+        payload = dump()
+    return payload
+
+
 class ImagePromptText:
     def __init__(self, settings):
         self.settings = settings
@@ -274,9 +305,7 @@ class ImagePromptText:
                 saved = self._saved(db, key)
             if saved is not None:
                 return saved
-            payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-            if len((instruction + payload).encode("utf-8")) + 256 > MAX_INPUT_BYTES:
-                raise PromptTextUnavailable("prompt_text_input_limit")
+            payload = _prompt_payload(data, instruction, MAX_INPUT_BYTES)
             self.settings.refresh()
             selector = self.settings.values["prompt_text_provider_id"]
             legacy = self._legacy(read_legacy if selector == LEGACY else None)
@@ -287,9 +316,7 @@ class ImagePromptText:
             # 与 Router 散节点顺序一致；底层 SDK 仅发一次，不再经过路由装配。
             if node_prompt:
                 instruction = f"{instruction}\n\n{node_prompt}" if instruction else node_prompt
-            if (len(instruction) + len(payload) > binding[2]
-                    or len((instruction + payload).encode("utf-8")) + 256 > MAX_INPUT_BYTES):
-                raise PromptTextUnavailable("prompt_text_input_limit")
+            payload = _prompt_payload(data, instruction, binding[2])
             try:
                 provider = _request(binding)
             except Exception:

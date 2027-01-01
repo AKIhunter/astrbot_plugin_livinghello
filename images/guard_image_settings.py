@@ -148,9 +148,8 @@ PROGRESS_KEYS = (
     "stage", "last_progress_at",
 )
 REFERENCE_PREFLIGHT_TIMEOUT = 15.0
-# 单次上游请求固定 45 秒；重试次数取现有 prompt_guard_retry_limit。
-# 工具级 execution_timeout 由配置计算，只覆盖生图工具，不改宿主全局 tool_call_timeout。
-IMAGE_REQUEST_TIMEOUT_SECONDS = 45.0
+# 兼容旧调用方导入。实际超时使用当前配置。
+IMAGE_REQUEST_TIMEOUT_SECONDS = 90.0
 IMAGE_RETRY_BASE_SECONDS = 1.5
 IMAGE_TOOL_TIMEOUT_MARGIN_SECONDS = 10.0
 # 改写模型如果返回拒绝说明，不能把它当成新的画面提示词继续请求。
@@ -172,10 +171,10 @@ FIELDS = {
     "follow_server_time": ("跟随服务器时间", "bool", "开启后每次生图自动把服务器当前时间（年月日、星期、时分）注入描述，让画面跟随现实昼夜、季节和节日；开启时始终注入，不因描述长度跳过；关闭则完全不附加。"),
     "prompt_guard_enabled": ("启用提示词映射", "bool", "开启后只在首次失败的重试前应用等义替换与成功用词；首次请求始终直接用模型原文。关闭则重试也沿用原文。开启后在本页设置映射表路径，修改JSON即可热生效。只做等义替换，不按长度拒绝或压缩画面；姿势、场景变化需用户确认。"),
     "prompt_guard_rules_path": ("提示词映射表路径", "string", "在插件数据目录放置image_prompt_rules.json；相对路径从该目录解析，也支持绝对路径。缺失使用内置规则，写坏保留有效规则。支持词语、简单正则、去重补充及调整提醒。"),
-    "prompt_guard_retry_limit": ("提示词自动调整次数", "int", "本页→AI生图设置0~10次，默认2；普通生图、cron、LE承诺图共用：首次直接用模型原文，之后每次失败复用现有校验/改写再试，总尝试次数=1+本值。0只请求一次；用尽后停止。每次上游请求固定45秒；生图工具的宿主超时按本值计算，只作用于生图工具，不改宿主全局工具超时。只对明确内容拒绝做同义重排：只替换可能触发过滤的词，不改变用户想要的画面，并非绕过审核；改写模型返回拒绝说明时不采用。每日额度只计确认发送的图片，上游计费以实际账单为准。"),
+    "prompt_guard_retry_limit": ("提示词自动调整次数", "int", "0~10 次。首轮最多请求 1+配置值次，后续每次 LE 重排最多请求配置值次。更换底图和降级也计入本轮。只在确认送达后扣图片额度。结果未知时暂停核对。"),
     "prompt_text_provider_id": ("提示词调整模型", "image_text_provider", "用于匹配到场景规则的普通生图、明确反馈重画、承诺图起稿与失败改词。留空使用目标会话的主对话模型，未设置主对话模型才跟随 AstrBot 当前会话。普通出图的起稿异常时沿用原描述。"),
     "prompt_guard_learn_enabled": ("记录并复用成功用词", "bool", "开启后按实际生图连接、模型及协议记录成功请求中使用的局部替换，后续自动复用；关闭停止记录与复用，保留已有数据。需开启提示词映射，记录保存在插件数据目录image_prompt_mappings.sqlite3。"),
-    "timeout_seconds": ("生图超时（秒）", "int", "10~500秒；保留用于参考图下载和底层HTTP会话上限。普通生图、cron、LE承诺图的每次上游请求固定45秒，不再由本项决定；重试次数取提示词自动调整次数。超时未确认发送不扣本地额度，上游仍可能收费；原自主回复时效仍生效。"),
+    "timeout_seconds": ("生图超时（秒）", "int", "10~500 秒。单次上游请求和参考图下载使用此上限。超时后结果未知，不自动重发。"),
 }
 DEFAULTS = dict(enabled=False, provider_id="", model="", protocol="images",
                 daily_limit=20, size="1024x1024",
@@ -679,11 +678,11 @@ class ImageSettings:
     def image_tool_timeout(self, values=None):
         """只给生图工具用的宿主超时；随 prompt_guard_retry_limit 变化。
 
-        每次请求 45 秒；每次重试额外预留一次改写模型调用与重试间隔，
+        每次请求使用配置时限；每次重试额外预留一次改写模型调用与重试间隔，
         再加参考图预检上限和宿主收尾余量。不改宿主全局 tool_call_timeout。
         """
         retries = self.retry_limit(values)
-        return (IMAGE_REQUEST_TIMEOUT_SECONDS * (retries + 1)
+        return (float((values or self.values).get("timeout_seconds", IMAGE_REQUEST_TIMEOUT_SECONDS)) * (retries + 1)
                 + (retries + 1) * PROMPT_TEXT_TIMEOUT_SECONDS
                 + retries * IMAGE_RETRY_BASE_SECONDS
                 + REFERENCE_PREFLIGHT_TIMEOUT
@@ -794,7 +793,8 @@ class ImageSettings:
             "handoff_version", "handoff_state", "handoff_attempts", "handoff_next_at",
             "handoff_promise_id", "handoff_error", "uses_character_card",
             "effective_prompt", "feedback_model", "reference_asset", "repair_history",
-            "rejected_prompts",
+            "rejected_prompts", "attempt_history", "reference_baseline", "user_request",
+            "lh_attempts", "reference_fallbacks", "auto_reference_retry", "reason_code",
             *PROGRESS_KEYS) if k in data}
         if chain := event.get_extra(cont.KEY):
             payload.update(chain)
@@ -861,7 +861,9 @@ class ImageSettings:
             "needs_notice", "interrupted_reason", "kind", "reason", "prompt",
             "use_reference", "source_message_id", "source_message", "promise_id",
             "upstream_requested", "generated", "path", "sending_started",
-            "reference_asset", "repair_history", "rejected_prompts",
+            "reference_asset", "repair_history", "rejected_prompts", "original_prompt",
+            "attempted_prompt", "attempt_history", "reference_baseline", "user_request",
+            "lh_attempts", "reference_fallbacks", "auto_reference_retry", "reason_code",
         }
         try:
             with self._connect() as db:
@@ -1123,6 +1125,9 @@ class ImageSettings:
         cid = str(getattr(getattr(req, "conversation", None), "cid", "") or "")
         event.set_extra(IMAGE_CONVERSATION, cid)
         self.material_choices.note_original(event)
+        from .image_history import tool_summaries
+        event.set_extra("_livinghello_history_summaries", tool_summaries(
+            getattr(req, "contexts", None) or []) if cid else {})
         # 热加载前已发的原图也可能在当前私聊上下文中。群聊不借用他人历史图片。
         if cid and ":FriendMessage:" in str(getattr(event, "unified_msg_origin", "")):
             from .image_history import image_reference, mapping
@@ -1405,7 +1410,7 @@ class ImageSettings:
                 ids.append(mid)
         return ids
 
-    def sent_photo(self, message_id):
+    def sent_photo(self, message_id, *, scope=""):
         """本插件发出且平台已受理的照片记录，按引用消息 ID 查；查不到返回 None。
 
         拍这张时用的画面描述随照片一起保存，被引用时直接用它，不需要重新看图。
@@ -1418,7 +1423,8 @@ class ImageSettings:
                 row = db.execute(
                     "SELECT payload FROM image_receipts WHERE status='sent' "
                     "AND json_extract(payload,'$.platform_message_id')=? "
-                    "ORDER BY updated DESC LIMIT 1", (mid,)).fetchone()
+                    "AND (?='' OR scope=?) ORDER BY updated DESC LIMIT 1",
+                    (mid, scope, scope)).fetchone()
         except (sqlite3.Error, OSError):
             return None
         try:
@@ -1438,22 +1444,57 @@ class ImageSettings:
                 return value.strip()
         return ""
 
-    async def photo_baseline(self, event, reference):
+    async def photo_baseline(self, event, reference, *, allow_vision=True):
         """降级成纯文字拍照前，取这张原图的画面描述；返回 (描述, 来源)。
 
         自己拍过的照片用发图记录里保存的描述；其次用本轮已有的看图结果；
         都没有时才单独看一次原图。返回空串表示拿不到描述。
         """
-        ids = [getattr(event.get_extra(SELECTED), "message", "")] if event.get_extra(SELECTED) else []
-        ids += [mid for mid in self.quoted_message_ids(event) if mid not in ids]
-        for mid in ids:
-            text = self.photo_description(self.sent_photo(mid))
+        chain = event.get_extra(cont.KEY) or {}
+        if chain.get("parent_image_id"):
+            parent = self.feedback_target(event, chain["parent_image_id"])
+            if parent and parent.get("uses_character_card") is (event.get_extra(IMAGE_SUBJECT) == "livinghello"):
+                text = self.photo_description(parent)
+                if text:
+                    return text, "receipt"
+        from .reference_choice import candidates
+        from .image_history import reference_id
+        chosen = event.get_extra(SELECTED)
+        current = candidates(event)
+        ids = ([chosen.message] if chosen and chosen.kind == "quoted" else
+               self.quoted_message_ids(event) if not chosen and len(current) <= 1 else [])
+        scope = self.receipt_scope(event)
+        for mid in ids if scope else ():
+            text = self.photo_description(self.sent_photo(mid, scope=scope))
             if text:
                 return text, "receipt"
+        saved = event.get_extra("_livinghello_baseline")
+        if isinstance(saved, str) and saved.strip():
+            return saved.strip(), "saved"
+        images = self.references(event)
+        if len(images) == 1:
+            url = str(getattr(images[0], "url", "") or getattr(images[0], "file", "") or "")
+            if url:
+                lookup = getattr(self.plugin, "_cached_reference_summary", None)
+                try:
+                    cached = lookup(event, url) if callable(lookup) else ""
+                except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
+                    self.plugin.logger.warning("[LH-img] 图片缓存不可用 type=%s", type(exc).__name__)
+                    cached = ""
+                if cached:
+                    return cached, "cache"
+                history = event.get_extra("_livinghello_history_summaries") or {}
+                if history.get(reference_id(url)):
+                    return history[reference_id(url)], "history"
         observation = event.get_extra("_livinghello_understanding")
         summary = getattr(observation, "vision_summary", "") if observation is not None else ""
-        if isinstance(summary, str) and summary.strip():
+        # 多图的整轮观察和本轮无关的旧图不能充当被选素材的逐图描述。
+        if (isinstance(summary, str) and summary.strip() and len(current) <= 1
+                and len(getattr(observation, "images", ()) or ()) <= 1
+                and (not chosen or chosen in current)):
             return summary.strip(), "vision"
+        if not allow_vision:
+            return "", ""
         return await self.describe_reference(event, reference)
 
     async def describe_reference(self, event, reference, timeout=30.0):
@@ -1879,7 +1920,7 @@ class ImageSettings:
             # 已被承诺接管的内部重试失败：回执标 owned，重启后 reconcile 不得再建重复承诺。
             failure.update(promise_id=str(owned_promise), handoff_state="owned")
         guard = event.get_extra("_livinghello_prompt_guard") or {}
-        # 本轮做过降级重试（换本地原图 / 去图重拍）却仍失败：交给 LE 自动调度。
+        # 降级次数仅供审计。凭据、参数等明确错误不能因本轮曾经降级而自动重发。
         fallbacks = int(event.get_extra("_livinghello_reference_fallbacks") or 0)
         if not fallbacks and (event.get_extra("_livinghello_reference_local_swap")
                               or event.get_extra("_livinghello_reference_dropped")):
@@ -1889,21 +1930,31 @@ class ImageSettings:
                        prompt_retry_count=int(event.get_extra("_livinghello_prompt_retry_count") or 0),
                        lh_attempts=int(event.get_extra("_livinghello_image_api_requests") or 0),
                        reference_fallbacks=fallbacks,
-                       auto_reference_retry=fallbacks > 0)
+                       auto_reference_retry=False)
+        failure.update(attempt_history=list(event.get_extra("_livinghello_attempt_history") or []),
+                       user_request=str(guard.get("request_text") or getattr(event, "message_str", "") or "")[:4000],
+                       reference_baseline=str(event.get_extra("_livinghello_baseline") or "")[:800])
+        if event.get_extra("_livinghello_text_redrawn"):
+            failure["use_reference"] = False
         asset = str(event.get_extra("_livinghello_reference_asset") or "")
         if asset:
             failure["reference_asset"] = asset
         history = [dict(item) for item in
-                   (event.get_extra("_livinghello_prompt_revise_history") or [])[-6:]
+                   (event.get_extra("_livinghello_prompt_revise_history") or [])[-110:]
                    if isinstance(item, dict)]
         if history:
             failure["repair_history"] = history
-        if kind == "content_rejected" and guard.get("prompt"):
-            failure["rejected_prompts"] = [prompt_fingerprint(guard["prompt"])]
+        if event.get_extra("_livinghello_repair_failure"):
+            failure["reason_code"] = event.get_extra("_livinghello_repair_failure")
+        if kind in {"content_rejected", "prompt_too_long", "prompt_adjustment_required"} and guard.get("prompt"):
+            failure["rejected_prompts"] = list(dict.fromkeys(
+                [prompt_fingerprint(item["prompt"]) for item in failure["attempt_history"]
+                 if item.get("result") in {"content_rejected", "prompt_too_long", "prompt_adjustment_required"} and item.get("prompt")]
+                + [prompt_fingerprint(guard["prompt"])]))
         if event.get_extra(cont.KEY) and kind in {"result_unknown", "delivery_unknown"}:
             failure["failure_class"] = kind  # LE must hold, not reschedule a possible success.
         if event.get_extra(cont.KEY) and guard.get("prompt"):
-            failure["prompt"] = failure["original_prompt"] = guard["prompt"]
+            failure["prompt"] = guard["prompt"]
         if guard.get("notice"):
             failure["notice"] = guard["notice"]
         # 把“这张图是否用固定人物卡”带给 LE 承诺，承诺重调度时据此拼人物卡
@@ -1911,6 +1962,14 @@ class ImageSettings:
             guard.get("uses_character_card") or job.get("subject") == "livinghello"))
         if job.get("subject") in ("livinghello", "other"):
             failure.setdefault("subject", job["subject"])
+        # 绑定到已有承诺时，首次 finish_image 就结算原事项，不经过新建交接入口。
+        if (owned_promise and not event.get_extra("_livinghello_promise_image_owned")
+                and kind in {"content_rejected", "prompt_too_long", "prompt_adjustment_required"}
+                and failure["failure_class"] != "policy_rejected"
+                and not str(failure.get("reason_code") or "").startswith("prompt_text_")
+                and (not failure["use_reference"] or asset)):
+            policy = self.prompt_policy()
+            failure["auto_prompt_retry"] = bool(policy.get("enabled") and policy.get("retry_limit", 0))
         event.set_extra("_livinghello_image_failure", failure)
         return failure
 
@@ -1933,8 +1992,11 @@ class ImageSettings:
         failure.setdefault("handoff_state", "pending")
         if failure.get("promise_id"):
             # 原承诺已由 LE 持有，LH 不再另建待办，也不发说明。
-            await self.finish_image(event, failure, "unknown" if failure["kind"] in {
-                "result_unknown", "delivery_unknown"} else "failed")
+            prior = event.get_extra("_livinghello_image_result") or {}
+            if prior.get("request_id") != failure["request_id"] or prior.get("status") not in {
+                    "failed", "unknown", "sent"}:
+                await self.finish_image(event, failure, "unknown" if failure["kind"] in {
+                    "result_unknown", "delivery_unknown"} else "failed")
             return
         # 先落回执再更新交接状态：预检失败（如参考图缺失）没有 reserve 过，
         # 不先插入回执会导致 update_receipt_handoff 找不到行、交接上下文丢失。
@@ -1967,7 +2029,8 @@ class ImageSettings:
         retry = (policy.get("enabled") and policy.get("retry_limit", 0) > 0
                  and failure["kind"] in {"content_rejected", "prompt_too_long"}
                  and failure.get("failure_class") != "policy_rejected"
-                 and not failure["use_reference"]
+                 and not str(failure.get("reason_code") or "").startswith("prompt_text_")
+                 and (not failure["use_reference"] or failure.get("reference_asset"))
                  and await image_prompt_retry_ready(
                      self.context, event, getattr(self.plugin, "config", None)))
         if self.blocked(event):
@@ -2388,8 +2451,12 @@ class ImageSettings:
                 asset = self.save_reference_asset(request_id, reference)
                 if asset:
                     event.set_extra("_livinghello_reference_asset", asset)
+            if reference and not event.get_extra("_livinghello_baseline"):
+                baseline, _ = await self.photo_baseline(event, reference, allow_vision=False)
+                if baseline:
+                    event.set_extra("_livinghello_baseline", baseline[:800])
             original = prompt.strip()
-            effective_prompt = original
+            effective_prompt = guarded["prompt"]
             correction = ""
             feedback = event.get_extra("_livinghello_image_feedback")
             subject = "livinghello" if guarded["uses_character_card"] else "other"
@@ -2436,9 +2503,8 @@ class ImageSettings:
                                          promise_id=event.get_extra("_livinghello_requested_promise")),
                               "generating")
             self.image_progress(event, request_id=request_id, upstream_requested=True)
-            if chain:
-                event.set_extra("_livinghello_chain_authorize", _authorize)
-                event.set_extra("_livinghello_chain_reservation", request_id)
+            event.set_extra("_livinghello_chain_authorize", _authorize)
+            event.set_extra("_livinghello_chain_reservation", request_id)
             image, revised = await self._request_with_retry(
                 values, connection, effective_prompt, reference)
             self.image_progress(event, generated=True, path=str(image))
@@ -2476,7 +2542,7 @@ class ImageSettings:
                 "path": str(image),
                 "request_id": request_id,
                 "prompt": prompt.strip(),
-                "use_reference": use_reference,
+                "use_reference": use_reference and not event.get_extra("_livinghello_text_redrawn"),
                 "created": time.time(),
                 "revised": revised,
                 "promise_id": event.get_extra("_livinghello_requested_promise"),
@@ -2565,7 +2631,7 @@ class ImageSettings:
                 provider_status=getattr(exc, "status", 0) or 0,
                 provider_code=getattr(exc, "code", "") or "",
                 error_type=getattr(exc, "error_type", "") or "")
-            failure.update(exception_type=type(exc).__name__, reason_code=terminal_reason,
+            failure.update(exception_type=type(exc).__name__, reason_code=failure.get("reason_code") or terminal_reason,
                            requested=bool(request_id))
             await self.finish_image(event, failure, "unknown" if kind in {
                 "result_unknown", "delivery_unknown"} else "failed")
@@ -2752,65 +2818,12 @@ class ImageSettings:
             return prompt
         return prompt + "\n" + style
 
-    @staticmethod
-    def _retryable_image_error(exc):
-        """沿用当前有限重试策略；带错误码/类型的错误体与无信息的未知结果区分。
-
-        可重试不代表上游免计费；计费与请求幂等性由实际连接决定。
-        内容拒绝是否改写由外层失败后的校验步骤决定。"""
-        if isinstance(exc, asyncio.CancelledError):
-            return False
-        kind = getattr(exc, "kind", None)
-        if kind == "content_rejected":
-            return False
-        if kind == "result_unknown" and (
-                getattr(exc, "code", None) or getattr(exc, "error_type", None)):
-            return True
-        if kind == "rate_limited":
-            return True
-        if kind == "provider_error":
-            # 4xx 参数/鉴权类错误重试也不会变好。
-            return False
-        status = getattr(exc, "status", None)
-        if isinstance(status, int) and status >= 500:
-            return True
-        if isinstance(exc, (asyncio.TimeoutError, ConnectionError, OSError)):
-            return True
-        name = type(exc).__name__
-        return any(token in name for token in (
-            "ClientError", "ClientConnector", "ServerDisconnected",
-            "ClientOSError", "ClientPayloadError"))
-
     async def _request_with_retry(self, values, connection, prompt, reference):
-        """普通聊天、定时任务与 LE 承诺图共用的唯一上游请求入口。
-
-        首次直接用模型原文；失败后复用现有校验（_prepare_guarded_prompt）
-        与现有改写（_revise_after_reject）得到下一次描述。
-        重试次数取 prompt_guard_retry_limit：总尝试次数 = 1 + 该配置值。
-        每次上游请求固定 45 秒；最后一次仍是超时时抛 ImageTimeoutError，
-        由上层落明确的 timeout 失败回执，而不是 result_unknown。
-        校验认为改词会改变姿势/表情/衣着时抛 PromptReviewError，由上层询问用户
-        或（定时任务无人确认时）停手，不再发下一次请求。
-        LE 承诺图片的内容拒绝/限流仍沿用现有移交；超时允许在该链路内重试。
-        无错误码/类型且无法确认结果的响应不自动重发。"""
-        current = prompt
-        fallbacks = 0
-        while True:
-            try:
-                return await self._request_round(values, connection, current, reference)
-            except (asyncio.CancelledError, ImageTimeoutError):
-                raise
-            except Exception as exc:
-                if fallbacks >= 2:
-                    raise
-                action = await self._reference_fallback(values, connection, current, reference, exc)
-                if action is None:
-                    raise
-                current, reference = action
-                fallbacks += 1
-                event = IMAGE_EVENT.get()
-                if event:
-                    event.set_extra("_livinghello_reference_fallbacks", fallbacks)
+        """每个上游请求占一个槽位，包括切换素材和降级。"""
+        event = IMAGE_EVENT.get()
+        if event:
+            event.set_extra("_livinghello_prompt_retry_count", 0)
+        return await self._request_round(values, connection, prompt, reference)
 
     async def _reference_fallback(self, values, connection, current, reference, exc):
         """带原图被上游拒绝（请求无效）时，不问用户先换办法重试。
@@ -2825,6 +2838,17 @@ class ImageSettings:
                 or getattr(exc, "failure_class", "") != "provider_error"
                 or describe_failure(exc, requested=True)[0] in {"result_unknown", "delivery_unknown"}):
             return None
+        code = str(getattr(exc, "code", "")).lower()
+        category = getattr(exc, "error_type", "")
+        if (getattr(exc, "status", 0) in (401, 403)
+                or code in {"invalid_api_key", "authentication_error", "permission_denied", "model_not_found"}
+                or category in {"authentication_error", "permission_error"}):
+            return None
+        unsupported = cont.unsupported(exc, values["protocol"])
+        if not (unsupported or code in {"invalid_request_error", "invalid_image", "invalid_image_format",
+                                         "image_parse_error", "invalid_image_url", "invalid_image_data"}
+                or category == "invalid_request_error"):
+            return None
         authorize = event.get_extra("_livinghello_chain_authorize")
         self.refresh()
         if (event.get_extra("_livinghello_text_redrawn")
@@ -2833,7 +2857,7 @@ class ImageSettings:
                 or not self.renew_reservation(event.get_extra("_livinghello_chain_reservation"))):
             return None
         # 1) 下载版本被拒：改用发图记录里的本地原图；字节相同说明本来就是本地原图。
-        if not event.get_extra("_livinghello_reference_local_swap"):
+        if not unsupported and not event.get_extra("_livinghello_reference_local_swap"):
             local = self.receipt_reference(event)
             if local and local[0] != reference[0]:
                 event.set_extra("_livinghello_reference_local_swap", True)
@@ -2848,13 +2872,15 @@ class ImageSettings:
         chain = event.get_extra(cont.KEY) or {}
         if chain.get("reference_required"):
             return None
-        event.set_extra("_livinghello_reference_dropped", True)
         baseline, source = await self.photo_baseline(event, reference)
         if not baseline:
             return None
+        event.set_extra("_livinghello_reference_dropped", True)
+        event.set_extra("_livinghello_baseline", baseline[:800])
         merged = ("以原图为基准（人物、姿势、构图、场景保持不变）："
                   + baseline[:800] + "\n在此基础上修改：" + current)
         guard = event.get_extra("_livinghello_prompt_guard") or {}
+        event.set_extra("_livinghello_image_prompt_repair", None)
         event.set_extra("_livinghello_prompt_guard", self._prepare_guarded_prompt(
             event, values, connection, merged,
             guard.get("character_card", "") if isinstance(guard, dict) else "", review=False))
@@ -2868,65 +2894,48 @@ class ImageSettings:
 
     async def _request_round(self, values, connection, prompt, reference):
         """一轮请求：首次原文，之后按现有校验/改写重试（总次数 1+prompt_guard_retry_limit）。"""
+        event = IMAGE_EVENT.get()
+        batch = event.get_extra("_livinghello_batch") if event else None
         attempts = self.image_attempts(values)
+        if batch is not None:
+            attempts = min(attempts, batch["limit"] - batch["used"])
         current = prompt
         retries = 0
         for attempt in range(1, attempts + 1):
+            if batch is not None:
+                batch["used"] += 1
             try:
                 return await asyncio.wait_for(
                     self._request(values, connection, current, reference),
-                    IMAGE_REQUEST_TIMEOUT_SECONDS)
+                    float(values.get("timeout_seconds", IMAGE_REQUEST_TIMEOUT_SECONDS)))
             except asyncio.CancelledError:
                 raise
-            except ImageTimeoutError:
-                raise
             except Exception as exc:
-                event = IMAGE_EVENT.get()
                 reason = getattr(exc, "kind", None) or type(exc).__name__
-                chain = event.get_extra(cont.KEY) if event else None
-                if chain:
-                    if describe_failure(exc, requested=True)[0] in {"result_unknown", "delivery_unknown"}:
-                        raise
-                    if (reference and not chain["reference_required"] and attempt < attempts
-                            and cont.unsupported(exc, values["protocol"])):
-                        authorize = event.get_extra("_livinghello_chain_authorize")
-                        self.refresh()
-                        if ((authorize and not await authorize()) or self.blocked(event)
-                                or self.drain_requested() or self.values != values
-                                or not self.renew_reservation(event.get_extra("_livinghello_chain_reservation"))):
-                            raise
-                        # 接口不支持按原图改：先用原图的画面描述作为基准，再在这张基础上修改。
-                        # 自己拍过的照片直接用发图记录里保存的描述；都没有时不降级，保留原失败。
-                        baseline, source = await self.photo_baseline(event, reference)
-                        if baseline:
-                            current = ("以原图为基准（人物、姿势、构图、场景保持不变）："
-                                       + baseline[:800] + "\n在此基础上修改：" + current)
-                            guard = event.get_extra("_livinghello_prompt_guard") or {}
-                            event.set_extra("_livinghello_prompt_guard", self._prepare_guarded_prompt(
-                                event, values, connection, current,
-                                guard.get("character_card", "") if isinstance(guard, dict) else "",
-                                review=False))
-                        reference = None
-                        # 没有续集（chain）时也要标文字重拍，供工具返回如实说明。
-                        if chain:
-                            chain["generation_mode"] = "text_unsupported"
-                        event.set_extra("_livinghello_text_redrawn", True)
+                kind = describe_failure(exc, requested=True)[0]
+                if event:
+                    history = list(event.get_extra("_livinghello_attempt_history") or [])
+                    history.append(dict(batch=batch["index"] if batch else 0,
+                                        attempt=batch["used"] if batch else attempt,
+                                        prompt=current, reference=bool(reference), result=kind,
+                                        status=getattr(exc, "status", 0),
+                                        code=str(getattr(exc, "code", ""))[:80]))
+                    event.set_extra("_livinghello_attempt_history", history[-111:])
+                # 上游可能已受理，任何本地等待超时都不能证明失败。
+                if kind in {"result_unknown", "delivery_unknown", "timeout"}:
+                    raise
+                if reference and attempt < attempts:
+                    action = await self._reference_fallback(values, connection, current, reference, exc)
+                    if action is not None:
+                        current, reference = action
+                        event.set_extra("_livinghello_reference_fallbacks",
+                                        int(event.get_extra("_livinghello_reference_fallbacks") or 0) + 1)
                         retries += 1
                         self._record_retry(event, revised=False, retried=retries)
-                        self.plugin.logger.warning(
-                            "[LH-img] 接口不支持按原图改，改用文字拍照 baseline=%s", source or "none")
-                        emit(event, "image_retry", "retry", attempt=attempt + 1,
-                             reason="image_input_unsupported", baseline=source)
                         continue
-                # LE 的延迟图片有持久执行阶段：未知结果不在内部重发；
-                # 但超时是明确的本地等待失败，允许按配置继续重试。
-                if (event and event.get_extra("livingemotion:promise_id")
-                        and not isinstance(exc, asyncio.TimeoutError)
-                        and describe_failure(exc, requested=True)[0] in {
-                            "result_unknown", "delivery_unknown"}):
-                    raise
-                if (event and event.get_extra("_livinghello_promise_image_owned")
-                        and reason in {"content_rejected", "rate_limited"}):
+                if reason == "rate_limited":
+                    raise  # 交由 LE 退避，不在本地连续命中限流。
+                if event and event.get_extra("_livinghello_promise_image_owned"):
                     # LH may prepare a new candidate; LE schedules an explicit rate limit.
                     raise
                 if (getattr(exc, "failure_class", "") == "policy_rejected"
@@ -2936,20 +2945,17 @@ class ImageSettings:
                     # 绕过审核。直接交给 LE 的“调整画面还是算了”终态。
                     self._record_retry(event, revised=False, retried=False)
                     raise
-                # 只有还可能成功的失败才值得在校验后重试；鉴权/参数错误与下载失败
-                # 重发只会重复收费，直接保留现有失败处理。
-                if not (reason == "content_rejected" or self._retryable_image_error(exc)
-                        or self._missing_image(exc)):
-                    self._record_retry(event, revised=False, retried=False)
-                    raise
-                if attempt >= attempts:
-                    # 最后一次仍是超时：转成明确 timeout，不能让上层落成 result_unknown。
-                    if isinstance(exc, asyncio.TimeoutError):
-                        raise ImageTimeoutError() from None
+                if reason not in {"content_rejected", "prompt_too_long", "prompt_adjustment_required"} or attempt >= attempts:
                     raise
                 candidate, revised = await self._review_failed_prompt(
                     event, values, connection, current, exc, attempt)
-                if reason == "content_rejected" and not revised:
+                if revised and event and any(
+                        item.get("result") in {"content_rejected", "prompt_too_long", "prompt_adjustment_required"} and
+                        prompt_fingerprint(item["prompt"]) == prompt_fingerprint(candidate)
+                        for item in event.get_extra("_livinghello_attempt_history") or []):
+                    self._write_prompt_guard(event, values, current)
+                    raise
+                if not revised:
                     # 内容拒绝且没有可用改写：同句重发只会重复收费，不再请求。
                     self._record_retry(event, revised=False, retried=False)
                     raise
@@ -2983,7 +2989,7 @@ class ImageSettings:
         candidate = str(guarded.get("prompt") or "").strip() or prompt
         if candidate != prompt.strip():
             return candidate, True
-        if getattr(exc, "kind", None) != "content_rejected":
+        if getattr(exc, "kind", None) not in {"content_rejected", "prompt_too_long", "prompt_adjustment_required"}:
             return candidate, False
         try:
             policy = self.prompt_policy()
@@ -3011,16 +3017,14 @@ class ImageSettings:
 
     @staticmethod
     def _record_retry(event, *, revised, retried):
-        """记录本轮是否改写、是否发生过第二次请求；供回执与失败说明使用。"""
+        """累计改写次数并记录实际重试次数，供回执与失败说明使用。"""
         if not event:
             return
-        event.set_extra("_livinghello_prompt_retry_count", int(revised))
-        event.set_extra("_livinghello_image_local_retries", int(retried))
-
-    @staticmethod
-    def _missing_image(exc):
-        """上游返回成功却没有可用图片：属于首次失败，可按校验后的描述再试一次。"""
-        return isinstance(exc, EmptyImageError)
+        if revised:
+            count = int(event.get_extra("_livinghello_prompt_retry_count") or 0)
+            event.set_extra("_livinghello_prompt_retry_count", count + 1)
+        if retried:
+            event.set_extra("_livinghello_image_local_retries", int(retried))
 
     def _remember_revise(self, event, attempt, outcome, proposal=None, reason=""):
         """同一次生图任务内保存改词历史，后续重试可看到已试过且无效的替换。"""
@@ -3033,31 +3037,32 @@ class ImageSettings:
                 item["substitutions"] = [dict(sub) for sub in proposal["substitutions"][:12]
                                          if isinstance(sub, dict)]
             history.append(item)
-            event.set_extra("_livinghello_prompt_revise_history", history[-6:])
+            event.set_extra("_livinghello_prompt_revise_history", history[-110:])
         except Exception:
             pass
 
     async def _revise_after_reject(self, event, values, connection, prompt, attempt):
-        """内容审核拒绝后，交给提示词调整模型按用户目的重写整段提示词；不可用时返回 None。"""
+        """仅对可调整的描述错误生成局部修改，保留用户原目标。"""
         if not event or not getattr(self, "prompt_text", None):
             return None
         try:
             guard = event.get_extra("_livinghello_prompt_guard") or {}
             job = event.get_extra("_livinghello_image_job") or {}
             user_text = str(guard.get("request_text")
-                            or getattr(event, "message_str", "") or "")[:400]
-            original_request = str(job.get("prompt") or guard.get("original") or "")[:400]
+                            or getattr(event, "message_str", "") or "")[:4000]
+            history = event.get_extra("_livinghello_attempt_history") or []
+            original_request = str(job.get("prompt") or event.get_extra("_livinghello_image_original_prompt")
+                                   or (history and history[0].get("prompt")) or guard.get("original") or prompt)[:4000]
             previous_attempts = [dict(item) for item in
-                                 (event.get_extra("_livinghello_prompt_revise_history") or [])][-4:]
+                                 (event.get_extra("_livinghello_prompt_revise_history") or [])][-110:]
             max_attempts = self.image_attempts(values)
-            reference_image = bool(job.get("use_reference"))
+            reference_image = bool(history[-1].get("reference")) if history else bool(job.get("use_reference"))
         except Exception:
             user_text, original_request, previous_attempts, max_attempts, reference_image = (
                 "", "", [], 1, False)
         instruction = (
-            "你是生图提示词的措辞重排助手。当前提示词可能触发上游过滤，"
-            "但这只是措辞重排，并非绕过审核，也不能改变用户想看的画面。"
-            "请只替换可能触发过滤的词：同义词、近义词、变体或更中性的同义描述。"
+            "任务是修正生图描述，并非绕过审核。结合最近失败原因和已试过的方案，消除歧义、冗余和表达冲突。"
+            "描述过长时优先精简重复词句。明确策略拒绝时停止，返回空 substitutions。"
             "保持人物身份、年龄、动作、姿势、场景、构图、情绪、衣着覆盖度和风格完全不变。"
             + IMAGE_REPAIR_PRESENTATION_RULE +
             "不得新增、删除、弱化或扩大用户要求的画面要素；如果找不到合适替换，"
@@ -3066,22 +3071,24 @@ class ImageSettings:
             "rejected_prompt 是当前被拒的完整描述，previous_attempts 是之前试过但未通过的替换及原因；"
             "不要重复这些无效替换，保持其余画面要点不变。"
             "每条替换的 from/to 只写一处局部词句（各不超过60字），不要整段重写，替换后全文仍要通顺。"
-            "只改可能触发过滤的词，其余文字尽量保持原样，不要做无意义的同义改写。"
-            "不要解释审核规则，不要拒绝，不要输出「不能帮你」「绕过审核」之类说明。"
+            "只做有依据的局部调整，已失败的表达不要反复尝试。"
             "只输出 JSON：{\"changes_scene\": false, \"substitutions\":"
             " [{\"from\": \"原词\", \"to\": \"等义词\"}]}。"
         )
         data = {"user_request": user_text, "original_request": original_request,
-                "rejected_prompt": prompt[:1400], "attempt": attempt,
+                "rejected_prompt": prompt, "attempt": attempt,
                 "max_attempts": max_attempts, "reference_image": reference_image,
-                "previous_attempts": previous_attempts}
+                "previous_attempts": previous_attempts,
+                "attempt_history": list(event.get_extra("_livinghello_attempt_history") or []),
+                "reference_baseline": event.get_extra("_livinghello_baseline") or ""}
 
         async def _allow():
-            return True
+            guard = event.get_extra("_livinghello_chain_authorize")
+            return not self.blocked(event) and (not guard or await guard())
 
         # 改词现在依赖用户诉求；相同绘图描述也不能复用另一会话的改词结果。
         scope = [str(event.unified_msg_origin), str(event.get_sender_id()), self.receipt_scope(event)]
-        sha = hashlib.sha256(json.dumps([scope, prompt, user_text], ensure_ascii=False).encode()).hexdigest()[:24]
+        sha = hashlib.sha256(json.dumps([scope, str(event.message_obj.message_id), prompt, user_text, previous_attempts], ensure_ascii=False).encode()).hexdigest()[:24]
         keys = ("img-revise:%s:%d" % (sha, attempt),
                 "img-revise:%s:%d:r1" % (sha, attempt))
         proposal = None
@@ -3091,6 +3098,7 @@ class ImageSettings:
                     event, key, instruction, data, authorize=_allow, read_legacy=None)
             except Exception as exc:
                 self.plugin.logger.warning("[LH-img] 描述重写不可用 %s", type(exc).__name__)
+                event.set_extra("_livinghello_repair_failure", "prompt_text_unavailable")
                 self._remember_revise(event, attempt, "unavailable", reason=type(exc).__name__)
                 return None
             if not isinstance(answer, str):

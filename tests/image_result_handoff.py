@@ -20,7 +20,7 @@ class ImageResultHandoffTests(unittest.IsolatedAsyncioTestCase):
         from astrbot_plugin_livingemotion.contracts import Context, Relationship
         self.Message, self.Context = Message, Context
         self.app, _, _ = await application(Path(self.folder.name) / "emotion", {
-            "relationship_image_refusal_close": 0})
+            "promise_retry_limit": 1, "relationship_image_refusal_close": 0, "relationship_image_refusal_unfamiliar": 0})
         self.addAsyncCleanup(self.app.terminate)
         self.app.current_relationship = AsyncMock(return_value=Relationship(score=500))
         self.app.promise_actions_active = lambda: True
@@ -107,12 +107,16 @@ class ImageResultHandoffTests(unittest.IsolatedAsyncioTestCase):
         pid = await self.promise()
         self.service.values["prompt_guard_enabled"] = False
         self.service._request.side_effect = http_failure(
-            400, '{"error":{"code":"content_policy_violation"}}')
+            400, '{"error":{"code":"content_rejected"}}')
         await self.run_image(pid)
         row = await self.app._promises().promises.get(pid)
         self.assertEqual(row["status"], "waiting")
-        self.assertEqual(row["adjustment_notice_state"], "sent")
-        self.assertTrue(self.event.send.await_args.args[0].chain[0].text)
+        self.app.send_promise_notice = AsyncMock(return_value="sent")
+        self.app.purpose_model = AsyncMock(return_value="需要调整吗？")
+        await self.app._promises().run_due()
+        await self.app._promises().run_due()
+        self.app.send_promise_notice.assert_awaited_once()
+        self.event.send.assert_not_awaited()
 
     async def test_lost_binding_receipt_never_charges(self):
         pid = await self.promise()
@@ -137,8 +141,11 @@ class ImageResultHandoffTests(unittest.IsolatedAsyncioTestCase):
         self.plugin.prepare_image_prompt_repair = lambda prompt, proposal, **kwargs: (
             fixtures.Main.prepare_image_prompt_repair(self.plugin, prompt, proposal, **kwargs))
         self.app.bridge.discover = lambda _: self.plugin
-        self.service.prompt_text.complete = AsyncMock(return_value=json.dumps({
-            "changes_scene": False, "substitutions": [{"from": "blouse", "to": "shirt"}]}))
+        self.service.values["prompt_guard_retry_limit"] = 2
+        self.service.direction.select = lambda *args, **kwargs: ("test", [], [])
+        self.service.prompt_text.complete = AsyncMock(side_effect=[
+            json.dumps({"changes_scene": False, "substitutions": [{"from": src, "to": dst}]})
+            for src, dst in (("blouse", "shirt"), ("shirt", "top"), ("top", "tunic"), ("tunic", "coat"))])
         self.app.purpose_model = AsyncMock(return_value="这张暂时还没弄好。")
         self.service.values["daily_limit"] = 10
         self.clock = [self.app.store.clock()]
@@ -164,9 +171,9 @@ class ImageResultHandoffTests(unittest.IsolatedAsyncioTestCase):
         from astrbot_plugin_livingemotion.runtime.promise_actions import ImagePromiseAction
         self.deferred_peer()
         self.service._request.side_effect = [
-            http_failure(400, '{"error":{"code":"content_policy_violation"}}'),
-            http_failure(400, '{"error":{"code":"content_policy_violation"}}'),
-            http_failure(400, '{"error":{"code":"content_policy_violation"}}'),
+            http_failure(400, '{"error":{"code":"content_rejected"}}'),
+            http_failure(400, '{"error":{"code":"content_rejected"}}'),
+            http_failure(400, '{"error":{"code":"content_rejected"}}'),
             (self.output, "blue shirt")]
         pid = await self.promise()
         await self.mapped_failure(pid)
@@ -181,14 +188,13 @@ class ImageResultHandoffTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await store.get(pid))["status"], "sent")
         self.assertEqual(self.service._request.await_count, 4)
         self.context.send_message.assert_awaited_once()
-        # 即时失败只说明一次；重试的图片走统一延迟投递出口。
-        self.event.send.assert_awaited_once()
-        self.assertTrue(self.event.send.await_args.args[0].chain[0].text)
-        self.service.prompt_text.complete.assert_awaited_once()
+        self.event.send.assert_not_awaited()
+        self.assertEqual(self.service.prompt_text.complete.await_count, 3)
+        self.assertEqual(len(self.service.prompt_text.complete.await_args.args[3]["attempt_history"]), 3)
         self.app.purpose_model.assert_not_awaited()
         connection = self.service.connection(self.service.values)
-        mapped = self.service.prompt_mapping.apply(self.service.values, connection, "red blouse")
-        self.assertEqual(mapped["prompt"], "red shirt")
+        mapped = self.service.prompt_mapping.apply(self.service.values, connection, "red top")
+        self.assertEqual(mapped["prompt"], "red tunic")
         self.assertFalse(await store.active())
 
     async def test_real_facades_retry_limit_survives_restart(self):
@@ -196,10 +202,7 @@ class ImageResultHandoffTests(unittest.IsolatedAsyncioTestCase):
         from astrbot_plugin_livingemotion.runtime.promise_service import PromiseService
         self.deferred_peer()
         self.service._request.side_effect = http_failure(
-            400, '{"error":{"code":"content_policy_violation"}}')
-        self.service.prompt_text.complete.side_effect = [
-            json.dumps({"changes_scene": False, "substitutions": [{"from": "blouse", "to": "shirt"}]}),
-            json.dumps({"changes_scene": False, "substitutions": [{"from": "blue", "to": "azure"}]})]
+            400, '{"error":{"code":"content_rejected"}}')
         pid = await self.promise()
         await self.mapped_failure(pid)
         self.clock[0] += 301
@@ -207,8 +210,8 @@ class ImageResultHandoffTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(ImagePromiseAction, "make_event", side_effect=self.deferred_event):
             self.assertEqual(await self.app._promises().run_due(), 0)
         row = await self.app._promises().promises.get(pid)
-        self.assertEqual((row["status"], row["action_state"]), ("waiting", "held"))
-        self.assertEqual(json.loads(row["action_result_json"])["prompt_retry_count"], 2)
+        self.assertEqual((row["status"], row["last_error"]), ("waiting", "retry_exhausted"))
+        self.assertEqual(len(json.loads(row["action_result_json"])["attempt_history"]), 5)
         # 即时链原有三次请求；转为承诺后改两次，各请求一次。
         self.assertEqual(self.service._request.await_count, 5)
         self.app.send_promise_notice.assert_awaited_once()
@@ -223,7 +226,7 @@ class ImageResultHandoffTests(unittest.IsolatedAsyncioTestCase):
         from astrbot_plugin_livingemotion.runtime.promise_actions import ImagePromiseAction
         self.deferred_peer()
         self.service._request.side_effect = http_failure(
-            400, '{"error":{"code":"content_policy_violation"}}')
+            400, '{"error":{"code":"content_rejected"}}')
         pid = await self.promise()
         await self.mapped_failure(pid)
         self.clock[0] += 301

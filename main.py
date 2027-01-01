@@ -795,6 +795,7 @@ class Main(Star):
             "contract": "livinghello.deferred-image.v1",
             "delivery_contract": "livinghello.deferred-image-delivery.v1",
             "promise_contract": PROMISE_IMAGE_CONTRACT,
+            "batch_timeout_seconds": service.image_tool_timeout(),
             "available": bool(
                 not service._closed and not service.error and not service.drain_requested()
                 and service.values["enabled"] and service.values["daily_limit"] > 0),
@@ -4013,6 +4014,15 @@ class Main(Star):
                          "uncertainty": "本轮多图整体观察，非逐图摘要",
                          "needs_original": True}]
         return []
+
+    def _cached_reference_summary(self, event, url):
+        """只按原始图片引用、当前会话及现行视觉策略复用逐图观察。"""
+        rows = self._image_observation_cache().lookup(
+            str(event.unified_msg_origin or ""), self.engine.vision_label() + "|" + POLICY_VERSION,
+            [{"url": url}], self.engine.image_cache_ttl())
+        if len(rows) != 1 or rows[0].get("needs_original") or rows[0].get("uncertainty"):
+            return ""
+        return str(rows[0].get("summary") or "").strip()
 
     def _image_observation_cache(self):
         if not hasattr(self, "image_cache"):

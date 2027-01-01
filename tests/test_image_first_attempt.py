@@ -8,7 +8,7 @@ import test_image_generation as fixtures
 from images.guard_image_failure import EmptyImageError, http_failure
 from images.guard_image_prompt import PromptReviewError
 
-CONTENT_REJECTION = '{"error":{"code":"content_policy_violation"}}'
+CONTENT_REJECTION = '{"error":{"code":"content_rejected"}}'
 REVISE = json.dumps({"changes_scene": False,
                      "substitutions": [{"from": "眼神撩", "to": "眼神柔媚"}]},
                     ensure_ascii=False)
@@ -97,7 +97,7 @@ class FirstAttemptTests(unittest.IsolatedAsyncioTestCase):
     async def test_rule_mapping_applies_only_on_the_retry(self):
         self.rules([{"id": "collar", "type": "token", "from": "neckline", "to": "collar"}])
         self.service.prompt_text.complete = AsyncMock(return_value=REVISE)
-        self.service._request.side_effect = [http_failure(502, "{}"), (self.output, "cat")]
+        self.service._request.side_effect = [http_failure(400, CONTENT_REJECTION), (self.output, "cat")]
         event = fixtures.Event()
         with patch("images.guard_image_settings.asyncio.sleep", new=AsyncMock()):
             result = await self.service.generate(event, "a cat with a neckline", _execute=True)
@@ -151,25 +151,24 @@ class FirstAttemptTests(unittest.IsolatedAsyncioTestCase):
         self.context.send_message.assert_not_awaited()
         self.assertEqual(self.service.used(), 0)
 
-    async def test_empty_image_is_first_failure_and_retries_once(self):
+    async def test_empty_image_without_receipt_is_unknown(self):
         self.service._request.side_effect = [
             EmptyImageError("生图响应中没有图片"), (self.output, "cat")]
         event = fixtures.Event()
         with patch("images.guard_image_settings.asyncio.sleep", new=AsyncMock()):
             result = await self.service.generate(event, "画猫", _execute=True)
-        self.assertIn("照片已经拍好了", result)
-        self.assertEqual(len(self.sent_prompts()), 2)
-        await self.deliver(event)
-        self.assertEqual(event.send.await_count, 1)
-        self.assertEqual(self.service.used(), 1)
+        self.assertIn("没有确认发送", result)
+        self.assertEqual(len(self.sent_prompts()), 1)
+        event.send.assert_not_awaited()
+        self.assertEqual(self.service.used(), 0)
 
-    async def test_two_empty_images_stop_without_sending(self):
+    async def test_empty_image_stops_without_sending(self):
         self.service.values["prompt_guard_retry_limit"] = 1
         self.service._request.side_effect = EmptyImageError("生图响应中没有图片")
         event = fixtures.Event()
         with patch("images.guard_image_settings.asyncio.sleep", new=AsyncMock()):
             await self.service.generate(event, "画猫", _execute=True)
-        self.assertEqual(len(self.sent_prompts()), 2)
+        self.assertEqual(len(self.sent_prompts()), 1)
         self.assertIsNone(event.get_extra("_livinghello_pending_image"))
         event.send.assert_not_awaited()
         self.assertEqual(self.service.used(), 0)

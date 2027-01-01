@@ -1,5 +1,6 @@
 """独立生图的配置/共享额度/重复与取消，以及本地HTTP协议回归。"""
 import asyncio
+import gc
 import base64
 import importlib.util
 import json
@@ -43,6 +44,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.folder=TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
+        self.addCleanup(gc.collect)  # Windows 释放 SQLite 文件句柄
         self.native=SimpleNamespace(provider_config=dict(id="native-image",type="openai",
             api_base="https://example.invalid/v1",key=["secret-marker"]),
             get_model=lambda:"image-one")
@@ -93,13 +95,12 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         event = Event()
         event.set_extra("livingemotion:promise_id", "deferred-timeout")
         result = await Main.generate_deferred_image(self.plugin, event, "猫")
-        self.assertEqual(result["status"], "failed")
-        self.assertEqual(result["failure"]["kind"], "timeout")
-        self.assertEqual(result["failure"]["failure_class"], "timeout")
-        self.assertEqual(result["failure"]["exception_type"], "ImageTimeoutError")
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(result["failure"]["kind"], "result_unknown")
+        self.assertEqual(result["failure"]["failure_class"], "result_unknown")
+        self.assertEqual(result["failure"]["exception_type"], "TimeoutError")
         self.assertTrue(result["failure"]["requested"])
-        # 配置的 2 次重试全部用满后返回明确 timeout，不自动领取投递。
-        self.assertEqual(self.service._request.await_count, 3)
+        self.service._request.assert_awaited_once()
 
     async def test_deferred_fixed_id_keeps_paid_call_idempotent(self):
         self.plugin.get_deferred_image_contract = lambda: Main.get_deferred_image_contract(self.plugin)
@@ -171,8 +172,37 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
             resume=resume or {}, authorize=authorize or AsyncMock(return_value=True),
             checkpoint=checkpoint or AsyncMock(return_value=True))
 
+    async def test_restart_in_same_batch_preserves_request_and_rewrite_slots(self):
+        self.service.values.update(prompt_guard_retry_limit=2)
+        self.service._request.side_effect = ImageRequestError(400, "content_rejected")
+        model = AsyncMock(side_effect=[
+            '{"changes_scene":false,"substitutions":[{"from":"blouse","to":"shirt"}]}',
+            '{"changes_scene":false,"substitutions":[{"from":"shirt","to":"top"}]}',
+        ])
+        saved = {}
+
+        async def interrupt(phase, state):
+            if phase == "retry_ready" and state.get("kind") == "content_rejected":
+                saved.update(json.loads(json.dumps(state)))
+                return False
+            return True
+
+        await self.generate_promise(self.promise_event(), model, attempt=1, checkpoint=interrupt,
+                                    resume={"kind": "content_rejected", "prompt": "blue blouse"})
+        self.assertEqual(saved["batch_progress"]["used"], 1)
+        result = await self.generate_promise(self.promise_event(), model, attempt=1, resume=saved)
+        self.assertEqual(result["status"], "exhausted")
+        self.assertEqual(result["failure"]["prompt_retry_count"], 2)
+        self.assertEqual(result["failure"]["batch_progress"]["used"], 2)
+        self.assertEqual(self.service._request.await_count, 2)
+        self.assertEqual(model.await_count, 2)
+        again = await self.generate_promise(self.promise_event(), model, attempt=1, resume=result["failure"])
+        self.assertEqual(again["status"], "exhausted")
+        self.assertEqual(self.service._request.await_count, 2)
+        self.assertEqual(model.await_count, 2)
+
     async def test_promise_only_retries_with_different_effective_prompt(self):
-        self.service._request.side_effect = [ImageRequestError(451, "content_rejected"),
+        self.service._request.side_effect = [ImageRequestError(400, "content_rejected"),
                                              (self.output, "")]
         model = AsyncMock(side_effect=[
             "cat in a blue blouse",
@@ -214,7 +244,8 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(model.await_args_list[1].args[2]["user_intent"]["description"], "蓝衣猫自拍")
 
     async def test_promise_candidate_that_maps_back_to_refused_prompt_never_requests(self):
-        self.service._request.side_effect = ImageRequestError(451, "content_rejected")
+        self.service.values["prompt_guard_retry_limit"] = 1
+        self.service._request.side_effect = ImageRequestError(400, "content_rejected")
         model = AsyncMock(side_effect=[
             "cat in a coat with a collar",
             '{"changes_scene":false,"substitutions":[{"from":"collar","to":"neckline"}]}',
@@ -226,8 +257,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.service._request.assert_awaited_once()
 
     async def test_promise_prompt_text_failure_on_redraft_pauses(self):
-        # 内容被拒的恢复态会清掉旧稿重新起稿；起稿模型不可用时立刻交还等待说明，
-        # 不再用旧 prompt 继续消耗生图请求（由 LE 识别 prompt_text_* 后暂停告知）。
+        # 改词模型结果未知时先停，不继续发起付费调用。
         model = AsyncMock(side_effect=[
             PromptTextUnavailable("prompt_text_result_unknown"),
             PromptTextUnavailable("prompt_text_result_unknown"),
@@ -252,7 +282,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.service._request.assert_not_awaited()
 
     async def test_promise_new_adjustment_round_resets_prompt_budget(self):
-        self.service._request.side_effect = [ImageRequestError(451, "content_rejected"),
+        self.service._request.side_effect = [ImageRequestError(400, "content_rejected"),
                                              (self.output, "")]
         model = AsyncMock(side_effect=[
             '{"changes_scene":false,"substitutions":[{"from":"blouse","to":"shirt"}]}',
@@ -375,7 +405,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         async def request(*_):
             sent.append(IMAGE_EVENT.get().get_extra("_livinghello_prompt_guard")["prompt"])
             if len(sent) == 1:
-                raise ImageRequestError(451, "content_rejected")
+                raise ImageRequestError(400, "content_rejected")
             return self.output, ""
 
         self.service._request.side_effect = request
@@ -414,7 +444,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         async def request(*_):
             sent.append(1)
             if len(sent) == 1:
-                raise ImageRequestError(451, "content_rejected")
+                raise ImageRequestError(400, "content_rejected")
             return self.output, ""
 
         self.service._request.side_effect = request
@@ -442,7 +472,8 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         key = "b" * 32
         png = b"\x89PNG\r\n\x1a\n" + b"reference"
         self.assertEqual(self.service.save_reference_asset(key, (png, "image/png")), key)
-        self.service._request.side_effect = ImageRequestError(451, "content_rejected")
+        self.service.values["prompt_guard_retry_limit"] = 1
+        self.service._request.side_effect = ImageRequestError(400, "content_rejected")
         model = AsyncMock(return_value=(
             '{"changes_scene":false,"substitutions":[{"from":"blouse","to":"shirt"}]}'))
         prior = [{"attempt": 1, "outcome": "applied",
@@ -505,7 +536,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.service._request.side_effect = TimeoutError()
         model = AsyncMock(return_value="橙色猫的自拍")
         outcome = await self.generate_promise(self.promise_event(), model)
-        self.assertEqual((outcome["status"], outcome["failure"]["kind"]), ("waiting", "timeout"))
+        self.assertEqual((outcome["status"], outcome["failure"]["kind"]), ("unknown", "result_unknown"))
         restored = ImageSettings(self.plugin)
         restored.values.update(self.service.values)
         self.plugin._image_generation = lambda: restored
@@ -514,7 +545,7 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((replay["status"], replay["reason"]), ("unknown", "attempt_already_claimed"))
         model.assert_awaited_once()
         replay_model.assert_not_awaited()
-        self.assertEqual(self.service._request.await_count, 3)
+        self.service._request.assert_awaited_once()
         self.context.send_message.assert_not_awaited()
 
     async def test_promise_delivery_and_receipt_reject_other_bindings(self):
@@ -1104,15 +1135,14 @@ class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.service.renew_reservation(first, sending=True))
         self.assertEqual(self.service.used(), 0)
 
-    async def test_upstream_failure_releases_quota_and_retries_locally(self):
+    async def test_unknown_releases_quota_and_stops(self):
         self.service.values["daily_limit"]=1
         self.service._request.side_effect=TimeoutError("secret-marker")
         result=await self.service.generate(Event(),"画猫")
         self.assertNotIn("secret-marker",result)
         self.assertEqual(self.service.used(),0)
         self.assertIsNone(self.service.quota_reason())
-        # 首次按原文请求失败后，校验不改词，按配置的 2 次重试共三次请求。
-        self.assertEqual(self.service._request.await_count,3)
+        self.service._request.assert_awaited_once()
 
     async def test_missing_reference_never_requests_or_consumes(self):
         self.assertIn("重新发我一下原图",await self.service.generate(Event(),"换背景",True))
@@ -1294,8 +1324,7 @@ class ImageHttpTests(unittest.IsolatedAsyncioTestCase):
             await self.service.generate(first, "API失败")
             row = await trace.get(first.get_extra(ID_KEY))
             self.assertEqual(row["features"]["image_api"]["status"], "failed")
-            # 503 属于可重试失败：首次 + 配置的 2 次重试，共三次请求。
-            self.assertEqual(row["summary"]["image_api_calls"], 3)
+            self.assertEqual(row["summary"]["image_api_calls"], 1)
             self.http_status = 200
             self.response_payload = {"data": [{"url": self.base.removesuffix("/v1") + "/image.png"}]}
             second = Event(mid="download-failure")
