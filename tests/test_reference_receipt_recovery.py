@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+import asyncio
 from unittest.mock import AsyncMock
 
 from astrbot.api.message_components import Image, Plain, Reply
@@ -278,6 +279,80 @@ class EarlyRecoveryAndCronToolTests(ReceiptRecoveryTests):
         self.assertTrue(captured["use_reference"], reply)
         self.assertTrue(captured["selected"], reply)
         self.assertTrue(any("工具调用 args=" in line for line in captured_logs.output))
+
+    def test_sent_photo_is_the_anchor_for_a_quoted_bot_image(self):
+        self.save_sent_receipt("req-0313", "-895395056", self.output)
+        with self.service._connect() as db:
+            payload = json.loads(db.execute(
+                "SELECT payload FROM image_receipts WHERE request_id='req-0313'").fetchone()[0])
+            payload.update(effective_prompt="浅色地毯上W形坐，白色连裤丝袜，白布幕前。", original_prompt="换个姿势")
+            db.execute("UPDATE image_receipts SET payload=? WHERE request_id='req-0313'",
+                       (json.dumps(payload, ensure_ascii=False),))
+        self.assertIsNone(self.service.sent_photo("-1"))
+        self.assertEqual(self.service.photo_description(self.service.sent_photo("-895395056")),
+                         "浅色地毯上W形坐，白色连裤丝袜，白布幕前。")
+        # 看图模块直接取发图记录里的描述，不回查原图、不看图。
+        from input.guard_understanding import Understanding
+        self.assertIn("W形坐", Understanding._sent_photo(SimpleNamespace(plugin=self.plugin), "-895395056"))
+        self.assertEqual(Understanding._sent_photo(SimpleNamespace(plugin=self.plugin), "-1"), "")
+
+    def test_photo_baseline_prefers_receipt_then_vision(self):
+        from images.reference_choice import Candidate, SELECTED
+        self.save_sent_receipt("req-0313", "-895395056", self.output)
+        with self.service._connect() as db:
+            payload = json.loads(db.execute(
+                "SELECT payload FROM image_receipts WHERE request_id='req-0313'").fetchone()[0])
+            payload.update(effective_prompt="浅色地毯上W形坐，白布幕前。")
+            db.execute("UPDATE image_receipts SET payload=? WHERE request_id='req-0313'",
+                       (json.dumps(payload, ensure_ascii=False),))
+        event = self.quoted_event()
+        event.set_extra(SELECTED, Candidate("quoted", "-895395056", 1, object()))
+        event.set_extra("_livinghello_understanding", SimpleNamespace(vision_summary="看图得到的描述"))
+        # 有发图记录时直接用记录里的描述，不看图。
+        self.assertEqual(asyncio.run(self.service.photo_baseline(event, None)),
+                         ("浅色地毯上W形坐，白布幕前。", "receipt"))
+        # 记录查不到时，用本轮已经看图得到的描述，不重复看图。
+        bare = Event(mid="m-bare")
+        bare.set_extra("_livinghello_understanding", SimpleNamespace(vision_summary="看图得到的描述"))
+        self.assertEqual(asyncio.run(self.service.photo_baseline(bare, None)), ("看图得到的描述", "vision"))
+
+    async def test_unsupported_image_input_redraws_from_photo_record(self):
+        from images import guard_image_settings as settings
+        from images.guard_image_failure import http_failure
+        from images.continuation import KEY
+        self.save_sent_receipt("req-0313", "-895395056", self.output)
+        with self.service._connect() as db:
+            payload = json.loads(db.execute(
+                "SELECT payload FROM image_receipts WHERE request_id='req-0313'").fetchone()[0])
+            payload.update(effective_prompt="浅色地毯上W形坐，白布幕前。")
+            db.execute("UPDATE image_receipts SET payload=? WHERE request_id='req-0313'",
+                       (json.dumps(payload, ensure_ascii=False),))
+        event = self.quoted_event()
+        event.set_extra(KEY, dict(parent_image_id="req-0313", root_image_id="req-0313",
+                                  reference_required=False, generation_mode="image_to_image"))
+        calls = []
+
+        async def flaky(values, connection, prompt, reference):
+            calls.append((prompt, reference))
+            if len(calls) == 1:
+                raise http_failure(400, json.dumps({"error": {
+                    "code": "image_edit_not_supported", "type": "invalid_request_error", "message": "no"}}))
+            return (self.output, "")
+
+        self.service._request = flaky
+        self.service.renew_reservation = lambda rid: True
+        token = settings.IMAGE_EVENT.set(event)
+        try:
+            result = await self.service._request_with_retry(
+                self.service.values, self.service.connection(self.service.values), "换一身黑裙子", (b"\x89PNG\r\n\x1a\n", "image/png"))
+        finally:
+            settings.IMAGE_EVENT.reset(token)
+        self.assertEqual(len(calls), 2)
+        second_prompt, second_reference = calls[1]
+        self.assertIsNone(second_reference)
+        self.assertIn("以原图为基准", second_prompt)
+        self.assertIn("W形坐", second_prompt)
+        self.assertIn("在此基础上修改", second_prompt)
 
     def test_nested_quote_without_any_source_stays_unresolved(self):
         from images.reference_choice import RECOVERED, candidates

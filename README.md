@@ -5,7 +5,7 @@
 ![LivingHello 像素机器人与消息判断](.github/img/Banner.png)
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-4.29.1%E2%80%934.31.x-3a8060)](https://docs.astrbot.app/)
-[![Version](https://img.shields.io/badge/version-2.11.58-3a8060)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.59-3a8060)](CHANGELOG.md)
 
 **简体中文** · [English](README.en.md)
 
@@ -134,6 +134,8 @@ QQ撤回保护需收到OneBot撤回通知，并处于碎片等待窗口。
 <a id="release-notes"></a>
 
 ## 📜 更新日志
+
+**2.11.59** 发图记录成为照片的锚点：引用自己发过的照片时直接使用当时保存的画面描述，不再看图；接口不支持按原图改时，先把原图描述（发图记录 → 已有看图结果 → 单独看一次）并入画面描述再文字拍照，并如实说明是重拍。详见[更新日志](CHANGELOG.md)。
 
 **2.11.58** 引用自己发过的照片改图时优先使用本地原图，不再因为上游拒收平台转存版本而失败；上游返回错误时记录错误说明。详见[更新日志](CHANGELOG.md)。
 

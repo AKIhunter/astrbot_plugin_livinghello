@@ -61,7 +61,7 @@ from .execution_audit import observe
 
 IMAGE_INTENT = "_livinghello_immediate_image"
 from . import continuation as cont
-from .reference_choice import QUOTED_IMAGES
+from .reference_choice import QUOTED_IMAGES, SELECTED
 
 IMAGE_CONVERSATION = "_livinghello_image_conversation"
 PREVIOUS_IMAGE_SUBJECT = "_livinghello_previous_image_subject"
@@ -1405,6 +1405,89 @@ class ImageSettings:
                 ids.append(mid)
         return ids
 
+    def sent_photo(self, message_id):
+        """本插件发出且平台已受理的照片记录，按引用消息 ID 查；查不到返回 None。
+
+        拍这张时用的画面描述随照片一起保存，被引用时直接用它，不需要重新看图。
+        """
+        mid = str(message_id or "")
+        if not mid or not self.ledger or not self.ledger.is_file():
+            return None
+        try:
+            with closing(sqlite3.connect(self.ledger.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                row = db.execute(
+                    "SELECT payload FROM image_receipts WHERE status='sent' "
+                    "AND json_extract(payload,'$.platform_message_id')=? "
+                    "ORDER BY updated DESC LIMIT 1", (mid,)).fetchone()
+        except (sqlite3.Error, OSError):
+            return None
+        try:
+            item = json.loads(row[0]) if row else None
+        except (ValueError, TypeError):
+            return None
+        return item if isinstance(item, dict) else None
+
+    @staticmethod
+    def photo_description(item):
+        """照片对应的画面描述：优先上游实际画法，其次是当时发出去的完整描述。"""
+        if not isinstance(item, dict):
+            return ""
+        for key in ("revised", "effective_prompt", "attempted_prompt", "prompt", "original_prompt"):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return ""
+
+    async def photo_baseline(self, event, reference):
+        """降级成纯文字拍照前，取这张原图的画面描述；返回 (描述, 来源)。
+
+        自己拍过的照片用发图记录里保存的描述；其次用本轮已有的看图结果；
+        都没有时才单独看一次原图。返回空串表示拿不到描述。
+        """
+        ids = [getattr(event.get_extra(SELECTED), "message", "")] if event.get_extra(SELECTED) else []
+        ids += [mid for mid in self.quoted_message_ids(event) if mid not in ids]
+        for mid in ids:
+            text = self.photo_description(self.sent_photo(mid))
+            if text:
+                return text, "receipt"
+        observation = event.get_extra("_livinghello_understanding")
+        summary = getattr(observation, "vision_summary", "") if observation is not None else ""
+        if isinstance(summary, str) and summary.strip():
+            return summary.strip(), "vision"
+        return await self.describe_reference(event, reference)
+
+    async def describe_reference(self, event, reference, timeout=30.0):
+        """记录和已有看图结果都没有时，单独看一次原图；失败返回空串，不阻断原流程。"""
+        if not reference or not isinstance(reference, (tuple, list)) or len(reference) != 2:
+            return "", ""
+        try:
+            from .guard_image_budget import fit_sync
+            from ..input.guard_understanding import Observation
+        except ImportError:
+            try:
+                from images.guard_image_budget import fit_sync
+                from input.guard_understanding import Observation
+            except ImportError:
+                return "", ""
+        try:
+            kept, _ = await asyncio.to_thread(fit_sync, [reference[0]])
+            if not kept:
+                return "", ""
+            flag = "_livinghello_understanding_enriched"
+            previous = event.get_extra(flag)
+            event.set_extra(flag, False)  # enrich 每轮只跑一次，这里是需要单独再看一张的例外。
+            observation = Observation(images=[kept[0]])
+            try:
+                await asyncio.wait_for(
+                    self.plugin._understanding().enrich(event, observation, roles=("vision",)), timeout)
+            finally:
+                event.set_extra(flag, previous)
+            summary = str(getattr(observation, "vision_summary", "") or "").strip()
+            return (summary[:1200], "vision_once") if summary and "未" not in summary[:12] else ("", "")
+        except Exception as exc:
+            self.plugin.logger.warning("[LH-img] 原图描述单独看图未完成 type=%s", type(exc).__name__)
+            return "", ""
+
     def receipt_path(self, event):
         """按引用消息 ID 找回本插件已发成图的本地路径；返回 (路径, 引用消息ID)。"""
         ids = self.quoted_message_ids(event)
@@ -2414,7 +2497,10 @@ class ImageSettings:
             # 把服务端改写后的画法回传：主模型据此知道自己真正画了什么，
             # 后续追问不至于全靠猜；明确禁止复述，避免把画法念给用户听。
             drawn = f"服务端实际按「{revised}」绘制。" if revised else ""
-            return ("照片已经拍好了。" + drawn
+            chain = event.get_extra(cont.KEY) or {}
+            redrawn = ("这张是照着原图的描述重新拍的，和原图会有差别；如实告诉对方，"
+                       "不要说成是在原图上改的。" if chain.get("generation_mode") == "text_unsupported" else "")
+            return ("照片已经拍好了。" + drawn + redrawn
                     + "会在本条回复发出之后作为独立消息自动发送。"
                     "请用一句符合人设的口语承接（说拍好了、拍给你了这类），"
                     "不要用「生成」这种机器词，不要复述画法，也不要再调用本工具。")
@@ -2722,11 +2808,25 @@ class ImageSettings:
                                 or self.drain_requested() or self.values != values
                                 or not self.renew_reservation(event.get_extra("_livinghello_chain_reservation"))):
                             raise
+                        # 接口不支持按原图改：先用原图的画面描述作为基准，再在这张基础上修改。
+                        # 自己拍过的照片直接用发图记录里保存的描述；都没有时不降级，保留原失败。
+                        baseline, source = await self.photo_baseline(event, reference)
+                        if baseline:
+                            current = ("以原图为基准（人物、姿势、构图、场景保持不变）："
+                                       + baseline[:800] + "\n在此基础上修改：" + current)
+                            guard = event.get_extra("_livinghello_prompt_guard") or {}
+                            event.set_extra("_livinghello_prompt_guard", self._prepare_guarded_prompt(
+                                event, values, connection, current,
+                                guard.get("character_card", "") if isinstance(guard, dict) else "",
+                                review=False))
                         reference = None
                         chain["generation_mode"] = "text_unsupported"
                         retries += 1
                         self._record_retry(event, revised=False, retried=retries)
-                        emit(event, "image_retry", "retry", attempt=attempt + 1, reason="image_input_unsupported")
+                        self.plugin.logger.warning(
+                            "[LH-img] 接口不支持按原图改，改用文字拍照 baseline=%s", source or "none")
+                        emit(event, "image_retry", "retry", attempt=attempt + 1,
+                             reason="image_input_unsupported", baseline=source)
                         continue
                 # LE 的延迟图片有持久执行阶段：未知结果不在内部重发；
                 # 但超时是明确的本地等待失败，允许按配置继续重试。

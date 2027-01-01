@@ -550,6 +550,16 @@ class Understanding:
                         if author_id and not allowed(data, author_id):
                             lines.append("[引用来源受名单限制，未展开]")
                             continue
+                        known = self._sent_photo(read(data, "id"))
+                        if known:
+                            # 自己拍过的照片：拍的时候用了什么画面描述是已知的，
+                            # 直接用发图记录，不回查原图，也不再看图。
+                            text = ("[引用·你] 这是你之前拍好发给对方的照片。"
+                                    "下面是当时拍这张用的画面描述，可直接据此回答或修改：\n" + known)
+                            text = text[:remaining_chars]
+                            remaining_chars -= len(text)
+                            lines.append(text)
+                            continue
                         content = read(data, "chain", "content", default=[])
                         fallback = "" if self.plugin._policy().black_active else str(read(data, "message_str", "text"))
                         origin = data
@@ -749,6 +759,17 @@ class Understanding:
             return f"找不到 {selected or '(未配置)'} 对应的 Provider，检查模型名称是否写对。"
         label = type(exc).__name__
         return f"{label} {reason}"[:200] if reason else label
+
+    def _sent_photo(self, message_id):
+        """引用的是本插件发过的照片时，返回它的画面描述；否则返回空串。"""
+        try:
+            getter = getattr(self.plugin, "_image_generation", None)
+            service = getter() if callable(getter) else None
+            if service is None or not callable(getattr(service, "sent_photo", None)):
+                return ""
+            return type(service).photo_description(service.sent_photo(message_id))[:1200]
+        except Exception:
+            return ""
 
     async def resolve(self, selected, event, role):
         context = self.plugin.context
