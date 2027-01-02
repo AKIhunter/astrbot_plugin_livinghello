@@ -15,7 +15,6 @@ import inspect
 import json
 import math
 import re
-import sys
 import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -59,7 +58,6 @@ except ImportError:
     from reply.guard_reply_fallback import ReplyFallback
     from reply.guard_prompt_injection import catalog as prompt_catalog, validate as validate_prompts, TEXT_KEYS as PROMPT_TEXT_KEYS, BOOL_KEYS as PROMPT_BOOL_KEYS
     from integrations.guard_native_settings import NativeSettings
-    from images.guard_image_settings import ImageSettings
     from images import guard_image_rule_editor
     from console.guard_flow import build_flow
     from console.guard_onboarding import complete as complete_onboarding, snapshot as onboarding_snapshot
